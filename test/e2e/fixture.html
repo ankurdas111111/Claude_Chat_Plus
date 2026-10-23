@@ -10,6 +10,7 @@
   pre { background: #1e1e1e; color: #ddd; padding: 12px; border-radius: 8px; overflow: auto; }
   fieldset { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); width: min(720px, 90vw); border: 1px solid #ccc; border-radius: 16px; background: #fff; padding: 10px; display: flex; gap: 8px; }
   .ProseMirror { flex: 1; min-height: 40px; outline: none; white-space: pre-wrap; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 </style>
 </head>
 <body>
@@ -70,10 +71,11 @@ public class Main {
       <li><p>True or false: an abstract class can have a constructor?</p></li>
       <li><p>When would you choose an abstract class over an interface?</p></li>
     </ol>
+    <h3 class="sr-only">Claude responded: Quiz: interfaces vs abstract classes</h3>
     <p>Here is a quick example you can run:</p>
-    <pre><code class="language-java">List&lt;Integer&gt; xs = new ArrayList&lt;&gt;(List.of(3, 1, 2));
+    <div class="relative group/copy"><div></div><div>java</div><div class="overflow-x-auto"><pre class="code-block__code"><code class="language-java">List&lt;Integer&gt; xs = new ArrayList&lt;&gt;(List.of(3, 1, 2));
 Collections.sort(xs);
-System.out.println(xs);</code></pre>
+System.out.println(xs);</code></pre></div></div>
   </div>
 </main>
 <fieldset>

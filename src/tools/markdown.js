@@ -15,6 +15,14 @@ function children(node, ctx) {
   return s;
 }
 
+/** An element around exactly one <pre> whose only other text is a short label ("java", "Copy"). */
+function isCodeWrapper(node) {
+  const pres = node.querySelectorAll?.('pre') ?? [];
+  if (pres.length !== 1 || node.querySelector('p, h1, h2, h3, h4, li, table')) return false;
+  const extra = (node.textContent ?? '').length - (pres[0].textContent ?? '').length;
+  return extra > 0 && extra <= 24;
+}
+
 /** A <pre> block's language (from its language-* class) and text without trailing newlines. */
 function codeBlock(pre) {
   const code = pre.querySelector?.('code') ?? pre;
@@ -34,6 +42,10 @@ function render(node, ctx) {
   const tag = node.tagName.toUpperCase();
   if (SKIP.test(tag) || node.getAttribute?.('aria-hidden') === 'true' || node.hidden) return '';
   if (node.dataset?.ccpSkip !== undefined) return '';
+  // Screen-reader-only text (claude.ai adds a hidden "Claude responded: …" heading).
+  if (node.classList?.contains('sr-only')) return '';
+  // claude.ai wraps each code block with its own language label and copy button: keep only the code.
+  if (tag !== 'PRE' && isCodeWrapper(node)) return render(node.querySelector('pre'), ctx);
   switch (tag) {
     case 'H1': case 'H2': case 'H3': case 'H4': case 'H5': case 'H6':
       return `\n\n${'#'.repeat(Number(tag[1]))} ${inlineText(node, ctx).trim()}\n\n`;

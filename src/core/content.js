@@ -5,8 +5,8 @@ import { selfCheck } from "../tools/selfcheck.js";
 import { runCodeBlock } from "../tools/runblock.js";
 import { looksLikeJava } from "../tools/snippet.js";
 import { quizSubmitted, recordRunResult, recordReview } from "../tools/learn.js";
-import { listTurns } from "../tools/page.js";
-import { mergeFromChat } from "../prep/collect.js";
+import { listTurns, isStreaming } from "../tools/page.js";
+import { mergeFromChat, applySnapshot, SNAPSHOT_PROMPT } from "../prep/collect.js";
   function m(i, e = {}, ...t) {
     let n = document.createElement(i);
     for (let [s, r] of Object.entries(e ?? {}))
@@ -28349,8 +28349,8 @@ ${qe(s)}
           m("span", { class: "sep" }),
           j("\u21E3 Collect", {
             class: "btn small ghost",
-            title: "Add every Java class from this chat to the project: one file per class, latest version wins, your edits are kept",
-            onClick: () => this.ctx.collectFromChat({ silent: !1 }),
+            title: "Ask Claude for the complete code written so far; its reply loads here (one file per class) and compiles",
+            onClick: () => this.ctx.requestSnapshot(),
           }),
           j("Compare", {
             class: "btn small ghost",
@@ -29973,7 +29973,11 @@ ${this.contextFor(e.file, e.line)}`
           o.language ?? "",
         ) || /output\s*:?\s*$/i.test((o.before ?? "").trim()),
       r = i.filter((o) => !s(o));
-    return r.length ? r[r.length - 1] : i[i.length - 1];
+    if (!r.length) return i[i.length - 1];
+    let l = r[r.length - 1].message,
+      a = r.filter((o) => o.message === l),
+      c = (o) => /\bTODO\b|YOUR TASK|your code here|\/\/\s*\d+\.\s|throw new UnsupportedOperationException/i.test(o.text);
+    return a.findLast(c) ?? a.findLast((o) => Fo(o.text).length) ?? r[r.length - 1];
   }
   function Ms() {
     return yb(hk, () => !0);
@@ -31814,7 +31818,7 @@ ${n}`;
       includeContext: !0,
       runTimeoutSec: 10,
       pushChat: !0,
-      autoCollect: !0,
+      autoCollect: !1,
     };
   function Xn(i) {
     let e = 2166136261;
@@ -33327,6 +33331,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           updateTitle: () => e.updateTitle(),
           importBlock: (t, n) => e.importBlock(t, n),
           collectFromChat: (t) => e.collectFromChat(t),
+          requestSnapshot: () => e.requestSnapshot(),
           importFiles: (t) => e.importFiles(t),
           mistakes: () => e.views.review.mistakes,
           projectKey: () => e.key,
@@ -33398,10 +33403,87 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.renderInterview(),
           this.updateTitle(),
           this.setStatus(s ? "Draft restored" : "New exercise"),
-          this.prefs.autoCollect !== !1 && this.collectFromChat(),
+          this.prefs.autoCollect === !0 && this.collectFromChat(),
           s ||
             (t && (await this.views.exercise.detect({ interactive: !1 })),
             await this.saveNow(!1)));
+      }
+      async requestSnapshot() {
+        let e = this.project;
+        if (!e) return;
+        try {
+          await ei(SNAPSHOT_PROMPT);
+        } catch (n) {
+          this.toast(n.message, "error", 7e3);
+          return;
+        }
+        ((e.pendingSnapshot = {
+          at: Date.now(),
+          assistants: listTurns().filter((n) => n.role === "assistant").length,
+        }),
+          this.changed("snapshot"),
+          await this.saveNow(!1));
+        let t = await aa();
+        this.toast(
+          t
+            ? "Asked Claude for the full code. It loads here and compiles when the answer finishes."
+            : "The request is in Claude's message box: press Send. The code loads here when Claude answers.",
+          "ok",
+          7e3,
+        );
+      }
+      async applyPendingSnapshot() {
+        let e = this.project,
+          t = e?.pendingSnapshot;
+        if (!t || isStreaming()) return;
+        if (Date.now() - t.at > 15 * 6e4) {
+          ((e.pendingSnapshot = null), this.changed("snapshot"));
+          return;
+        }
+        let n = listTurns().filter((a) => a.role === "assistant");
+        if (n.length <= t.assistants) return;
+        // Read the reply's own code blocks: Mi() drops blocks whose text appeared earlier in the chat,
+        // and an unchanged class repeated in the full-code reply must still be loaded.
+        let s = n[t.assistants].el,
+          r = [...s.querySelectorAll("pre code")].map((a) => ({
+            text: (a.textContent ?? "").replace(/\s+$/, ""),
+            language: [...a.classList].find((l) => l.startsWith("language-"))?.slice(9) ?? "",
+          }));
+        if (((e.pendingSnapshot = null), !r.length)) {
+          (this.changed("snapshot"), this.toast("Claude's reply had no code blocks. Press \u21E3 Collect to ask again.", "warn", 7e3));
+          return;
+        }
+        let o = applySnapshot(
+          r.map((a) => ({ text: a.text, language: a.language })),
+          e.files,
+        );
+        if (!o.total) {
+          (this.changed("snapshot"), this.toast("No Java classes found in Claude's reply.", "warn", 7e3));
+          return;
+        }
+        for (let a of o.replaced) {
+          let l = e.files.find((h) => h.name === a),
+            c = `${a.replace(/\.java$/, "")} (before Collect).java`,
+            d = e.references.find((h) => h.name === c);
+          l && (d ? (d.content = l.content) : e.references.push({ name: c, content: l.content, kind: "reference" }));
+        }
+        ((e.files = o.files),
+          (e.synced = Object.fromEntries(o.files.map((a) => [a.name, a.content]))),
+          this.changed("files"),
+          this.panel.hidden && (await this.openPanel({ focus: !1 })),
+          this.openTab("code"),
+          this.views.code.load(),
+          this.toast(
+            [
+              `Loaded ${o.total} file${o.total === 1 ? "" : "s"} from Claude`,
+              o.added.length ? `new: ${o.added.join(", ")}` : "",
+              o.replaced.length ? `updated: ${o.replaced.join(", ")} (your previous version is under References)` : "",
+              o.kept.length ? `kept: ${o.kept.join(", ")}` : "",
+            ].filter(Boolean).join(" \xB7 "),
+            "ok",
+            9e3,
+          ),
+          await this.views.code.run("compile"));
       }
       collectFromChat({ silent: e = !0 } = {}) {
         let t = this.project;
@@ -34179,8 +34261,7 @@ ${c.content}`,
             this.views.exercise.renderBlocks(),
           this.project &&
             this.loadedConversation === ji() &&
-            this.prefs.autoCollect !== !1 &&
-            this.collectFromChat(),
+            (this.applyPendingSnapshot(), this.prefs.autoCollect === !0 && this.collectFromChat()),
           this.checkSuggestion());
       }
       async onRouteChange() {

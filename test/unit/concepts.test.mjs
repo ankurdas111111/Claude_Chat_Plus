@@ -45,6 +45,18 @@ test('parseGrading reads common grading formats', () => {
   ]);
   assert.deepEqual(parseGrading('| 1 | ✅ |\n| 2 | ❌ |', 2), [{ q: 1, verdict: 'right' }, { q: 2, verdict: 'wrong' }]);
   assert.deepEqual(parseGrading('Thanks! Let me look at these.', 3), []);
+  // real claude.ai grading (24-Oct live report)
+  const live = `### Claude responded: Q1 — correct.
+
+**Q1 — correct.** \`private final PricingStrategy pricing;\` ✅
+
+**Q2 — "irrelevant" is right in spirit, but name it precisely.** \`pricy\` is declared as PricingStrategy.
+
+**Q3 — "not sure" is fine; here's the convention.** Name a field for what it is.`;
+  assert.deepEqual(parseGrading(live, 3), [
+    { q: 1, verdict: 'right' },
+    { q: 2, verdict: 'partial' },
+  ]);
 });
 
 test('summarize: strength, auto status, decay, manual ticks and revision flag', () => {

@@ -150,6 +150,9 @@ await check('export: Markdown download keeps headings, lists, tables and fenced 
   assert(md.includes('- Watch out for *overflow*\n   - use long'), `nested list wrong:\n${md.slice(md.indexOf('Scanner') - 40, md.indexOf('Scanner') + 120)}`);
   assert(md.includes('| n | sum |\n| --- | --- |\n| 3 | 6 |'), 'table missing');
   assert(md.includes('`[left, right]`'), 'inline code missing');
+  assert(!/^\s*java\s*$/m.test(md), 'claude.ai code label leaked into the export');
+  assert(!/Claude responded/.test(md), 'screen-reader-only heading leaked into the export');
+  assert(md.includes('```java\nList<Integer> xs'), 'wrapped code block missing');
 });
 
 await check('prompt palette inserts a saved prompt into the message box', async () => {
@@ -360,20 +363,31 @@ await check('workspace: compile and run the starter with input', async () => {
   assert(/exit code 0/.test(out) && /^0$/m.test(out), out.slice(0, 300));
 });
 
-await check('collect: classes from later messages join the project as one runnable app (no duplicates)', async () => {
+await check('collect: asks Claude for the full code, loads the reply as one runnable project and compiles it', async () => {
+  const n = (await page.evaluate(() => window.__sent ?? [])).length;
+  await ws.locator('button', { hasText: 'Collect' }).first().click();
+  await page.waitForFunction((k) => (window.__sent ?? []).length > k, n, { timeout: 5000 });
+  const asked = (await page.evaluate(() => window.__sent)).pop();
+  assert(/complete, up-to-date code for everything/.test(asked) && /\/\/ File: Name\.java/.test(asked), asked.slice(0, 200));
+  // Claude answers with every file (several in one block, as asked)
   await page.evaluate(() => {
+    const u = document.createElement('div');
+    u.setAttribute('data-testid', 'user-message');
+    u.innerHTML = '<p>Give me the complete code</p>';
     const m = document.createElement('div');
     m.className = 'font-claude-response';
     m.setAttribute('data-is-streaming', 'false');
     const code = (s) => { const pre = document.createElement('pre'); const c = document.createElement('code'); c.className = 'language-java'; c.textContent = s; pre.append(c); return pre; };
-    m.append(code('import java.util.*;\n\npublic interface Shape {\n    double area();\n}\n\nclass Circle implements Shape {\n    private final double r;\n    Circle(double r) { this.r = r; }\n    public double area() { return Math.PI * r * r; }\n}'),
-      code('import java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        List<Shape> shapes = List.of(new Circle(1), new Circle(2));\n        System.out.printf("%.2f%n", shapes.stream().mapToDouble(Shape::area).sum());\n    }\n}'));
-    document.querySelector('main').append(m);
+    m.append(code('// File: Shape.java\npublic interface Shape {\n    double area();\n}\n\n// File: Circle.java\npublic class Circle implements Shape {\n    private final double r;\n    public Circle(double r) { this.r = r; }\n    public double area() { return Math.PI * r * r; }\n}\n\n// File: Main.java\nimport java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        List<Shape> shapes = List.of(new Circle(1), new Circle(2));\n        System.out.printf("%.2f%n", shapes.stream().mapToDouble(Shape::area).sum());\n    }\n}'));
+    document.querySelector('main').append(u, m);
   });
-  await page.waitForTimeout(2000);
+  await page.waitForFunction(() => /Compiled|compiled|Compilation/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.chip')?.textContent ?? ''), null, { timeout: 30000 });
   const files = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
-  assert(files.filter((f) => f.endsWith('Main.java')).length === 1, `duplicate Main: ${files}`);
-  assert(files.some((f) => f.endsWith('Shape.java')) && files.some((f) => f.endsWith('Circle.java')), `files: ${files}`);
+  const refs = (await ws.locator('.file-list.refs .file-name').allInnerTexts()).map((s) => s.trim());
+  assert(files.filter((f) => f.endsWith('Main.java')).length === 1 && files.some((f) => f.endsWith('Shape.java')) && files.some((f) => f.endsWith('Circle.java')), `files: ${files}`);
+  assert(refs.some((r) => r.includes('Main (before Collect).java')), `refs: ${refs}`);
+  const chip = await ws.locator('.chip').first().innerText();
+  assert(/^Compiled/.test(chip), `compile: ${chip}`);
   await ws.locator('textarea.stdin').fill('');
   const before = await ws.locator('.bottom-body').innerText();
   await ws.locator('button', { hasText: '▶ Run' }).first().click();

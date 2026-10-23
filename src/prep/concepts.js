@@ -108,7 +108,7 @@ export function parseGrading(text, count) {
   const lines = String(text ?? '').split('\n');
   const out = new Map();
   const verdictOf = (s) => {
-    if (/partially|partly|half[- ]right|almost|mostly correct/i.test(s)) return 'partial';
+    if (/partially|partly|half[- ]right|almost|mostly (correct|right)|in spirit|on the right track|close,? but|not far off|nearly/i.test(s)) return 'partial';
     if (/✗|❌|✘|\b(incorrect|wrong|not (quite )?(right|correct)|not quite|isn't correct|is not correct)\b/i.test(s)) return 'wrong';
     if (/✓|✅|✔|\b(correct|right|exactly|spot on|well done|nailed it)\b/i.test(s)) return 'right';
     return null;

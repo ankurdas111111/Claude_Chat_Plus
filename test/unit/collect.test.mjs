@@ -72,3 +72,20 @@ test('mergeFromChat: latest version wins, no duplicates, your edits are never ov
   assert.deepEqual(mergeFromChat([{ text: v2, language: 'java' }], [{ name: 'Floor.java', content: starter }], {}, { 'Floor.java': starter }).updated, ['Floor.java']);
   assert.equal(mergeFromChat([{ text: v2, language: 'java' }], [{ name: 'Floor.java', content: 'public class Floor { int mine; }' }], {}, { 'Floor.java': starter }).conflicts.length, 1);
 });
+
+test('applySnapshot: Claude\'s full code replaces same-named files, adds new ones, keeps the rest', async () => {
+  const { applySnapshot, SNAPSHOT_PROMPT } = await import('../../src/prep/collect.js');
+  const files = [
+    { name: 'ParkingLot.java', content: 'public class ParkingLot { // YOUR TASK\n}' },
+    { name: 'Floor.java', content: 'public class Floor { int n; }' },
+    { name: 'Scratch.java', content: 'class Scratch {}' },
+  ];
+  const reply = [
+    { text: '// File: ParkingLot.java\nimport java.util.*;\n\npublic class ParkingLot {\n    private final List<Floor> floors = new ArrayList<>();\n}\n\n// File: Floor.java\npublic class Floor { int n; }', language: 'java' },
+    { text: '// File: Main.java\npublic class Main {\n    public static void main(String[] a) { System.out.println(new ParkingLot()); }\n}', language: 'java' },
+  ];
+  const r = applySnapshot(reply, files);
+  assert.deepEqual([r.added, r.replaced, r.unchanged, r.kept], [['Main.java'], ['ParkingLot.java'], ['Floor.java'], ['Scratch.java']]);
+  assert.match(r.files.find((f) => f.name === 'ParkingLot.java').content, /^import java\.util\.\*;\n\npublic class ParkingLot/);
+  assert.match(SNAPSHOT_PROMPT, /\/\/ File: Name\.java/);
+});

@@ -44,7 +44,7 @@ export function isStreaming() {
 /** Headings inside an assistant turn, for the outline. */
 export function headings(el) {
   return [...el.querySelectorAll('h1, h2, h3')]
-    .filter((h) => !h.closest('pre'))
+    .filter((h) => !h.closest('pre, .sr-only'))
     .map((h) => ({ el: h, level: Number(h.tagName[1]), text: h.textContent.trim() }))
     .filter((h) => h.text);
 }

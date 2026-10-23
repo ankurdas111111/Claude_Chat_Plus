@@ -27,7 +27,8 @@ export async function selfCheck(api, { save = true } = {}) {
   const composer = api.findComposer?.();
   add('Message box found', composer && visible(composer), composer ? `${composer.tagName.toLowerCase()}.${String(composer.className).split(/\s+/).slice(0, 3).join('.')}` : 'not found: sending to Claude will fail');
   const send = api.findSend?.();
-  add('Send button found', !!send, send ? `aria-label="${send.getAttribute('aria-label')}"${send.disabled ? ' (disabled while the box is empty)' : ''}` : onChat ? 'not found: auto-send falls back to "press Send yourself"' : 'appears once you type');
+  const sendInDom = !!document.querySelector('button[aria-label*="Send" i]');
+  add('Send button found', !!send || sendInDom, send ? `aria-label="${send.getAttribute('aria-label')}"${send.disabled ? ' (disabled while the box is empty)' : ''}` : sendInDom ? 'present, hidden while the message box is empty (normal)' : onChat ? 'not found: auto-send falls back to "press Send yourself"' : 'appears once you type');
 
   const turns = listTurns();
   const roles = turns.map((t) => (t.role === 'user' ? 'U' : 'C')).join('');
@@ -47,7 +48,7 @@ export async function selfCheck(api, { save = true } = {}) {
     const pres = lastClaude.el.querySelectorAll('pre').length;
     const fences = (md.match(/^```/gm) ?? []).length / 2;
     add('Markdown export keeps code blocks', pres ? fences === pres : true, `${pres} code block(s) on the page, ${fences} in the export`);
-    const stray = md.match(/^(copy|copied|java|python|javascript|text|plaintext)\s*$/gim) ?? [];
+    const stray = md.match(/^\s*(copy|copied|java|python|javascript|text|plaintext|claude responded:.*)\s*$/gim) ?? [];
     add('No toolbar text leaks into export', stray.length === 0, stray.length ? `stray lines: ${stray.slice(0, 4).join(', ')}` : '');
     add('Headings for the outline', null, `${headings(lastClaude.el).length} in the last answer`);
   }
