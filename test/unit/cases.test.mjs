@@ -25,6 +25,13 @@ test('tokens, unordered, float and exact modes', () => {
   assert.equal(compareOutput('x\r\n', 'x\n', 'exact').pass, true);
 });
 
+test('unordered mode counts repeated lines correctly in the note', () => {
+  const d = compareOutput('a\n', 'a\na\nb\n', 'unordered');
+  assert.equal(d.pass, false);
+  assert.equal(d.note, '2 missing, 0 unexpected lines');
+  assert.equal(d.want, 'a');
+});
+
 test('judgeCase verdicts', () => {
   assert.equal(judgeCase({ exitCode: 0, stdout: '6\n' }, '6').verdict, 'pass');
   assert.equal(judgeCase({ exitCode: 0, stdout: '7\n' }, '6').verdict, 'wa');

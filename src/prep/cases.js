@@ -19,6 +19,8 @@ function trimLines(s) {
   return lines;
 }
 
+const sortedLines = (s) => trimLines(s).map((l) => l.trim()).filter(Boolean).sort();
+
 const tokens = (s) => normalizeNewlines(s).split(/\s+/).filter(Boolean);
 
 function numbersClose(a, b, eps = 1e-6) {
@@ -54,11 +56,11 @@ export function compareOutput(actual, expected, mode = 'trim') {
     return { pass: true };
   }
   if (mode === 'unordered') {
-    const a = trimLines(actual).filter((l) => l.trim() !== '').map((l) => l.trim()).sort();
-    const e = trimLines(expected).filter((l) => l.trim() !== '').map((l) => l.trim()).sort();
+    const a = sortedLines(actual);
+    const e = sortedLines(expected);
     if (a.length === e.length && a.every((l, i) => l === e[i])) return { pass: true };
-    const missing = e.filter((l) => !removeOne(a.slice(), l));
-    const extra = a.filter((l) => !removeOne(e.slice(), l));
+    const missing = multisetMinus(e, a);
+    const extra = multisetMinus(a, e);
     return {
       pass: false,
       got: extra[0] ?? '(nothing extra)',
@@ -69,11 +71,15 @@ export function compareOutput(actual, expected, mode = 'trim') {
   return firstLineDiff(trimLines(actual), trimLines(expected));
 }
 
-function removeOne(list, item) {
-  const i = list.indexOf(item);
-  if (i === -1) return false;
-  list.splice(i, 1);
-  return true;
+/** Items of `from` left over after removing one occurrence per item of `take` (duplicates counted). */
+function multisetMinus(from, take) {
+  const left = new Map();
+  for (const x of take) left.set(x, (left.get(x) ?? 0) + 1);
+  return from.filter((x) => {
+    const n = left.get(x) ?? 0;
+    if (n) left.set(x, n - 1);
+    return !n;
+  });
 }
 
 function firstLineDiff(a, e) {
