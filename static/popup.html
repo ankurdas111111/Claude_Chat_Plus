@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Claude chat settings</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Claude chat</h1>
+    <label class="switch">
+      <input type="checkbox" id="enabled">
+      <span>Enhancements on</span>
+    </label>
+  </header>
+
+  <p class="notice" id="themeNotice" role="status" hidden></p>
+
+  <section aria-labelledby="h-page" class="page-check">
+    <h2 id="h-page">On this tab</h2>
+    <p class="runner-status" id="pageStatus" role="status">Checking…</p>
+    <div class="runner-actions">
+      <button type="button" id="allowSite" hidden>Allow on claude.ai</button>
+      <button type="button" id="reloadTab" hidden>Refresh this tab</button>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-runner">
+    <h2 id="h-runner">Local Java runner</h2>
+    <p class="runner-status" id="runnerStatus" role="status">Checking…</p>
+    <div class="runner-actions">
+      <button type="button" id="enableRunner" hidden>Enable local Java runner</button>
+      <button type="button" id="checkRunner">Check connection</button>
+    </div>
+    <details class="runner-help">
+      <summary>How to set it up</summary>
+      <ol>
+        <li>Install a JDK 17 or newer.</li>
+        <li>Press <strong>Enable local Java runner</strong> above.</li>
+        <li>Run <code>native-host/install-windows.bat</code> (Windows) or <code>native-host/install.sh</code> (macOS/Linux) from the extension folder you loaded.</li>
+        <li>Restart Chrome.</li>
+      </ol>
+      <p class="hint">Code is compiled and run on this computer only, and only when you press Compile, Run or Test.</p>
+    </details>
+  </section>
+
+  <section aria-labelledby="h-look">
+    <h2 id="h-look">Look</h2>
+    <div class="row stacked">
+      <label for="theme">Theme</label>
+      <select id="theme"></select>
+    </div>
+    <div class="row stacked">
+      <label for="font">Font</label>
+      <select id="font"></select>
+      <p class="preview" id="fontPreview">Claude explains: a class keeps its own state in fields, 0123456789.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-read">
+    <h2 id="h-read">Reading</h2>
+    <div class="row slider">
+      <label for="fontSize">Text size <output id="fontSizeOut"></output></label>
+      <input type="range" id="fontSize" min="14" max="24" step="1">
+    </div>
+    <label class="check"><input type="checkbox" id="fullWidth"> Full width (use the whole screen)</label>
+    <div class="row slider" id="lineWidthRow">
+      <label for="lineWidth">Line width <output id="lineWidthOut"></output></label>
+      <input type="range" id="lineWidth" min="560" max="1600" step="20">
+    </div>
+    <div class="row slider">
+      <label for="lineSpacing">Line spacing <output id="lineSpacingOut"></output></label>
+      <input type="range" id="lineSpacing" min="1.3" max="2.2" step="0.05">
+    </div>
+  </section>
+
+  <section aria-labelledby="h-code">
+    <h2 id="h-code">Code blocks</h2>
+    <div class="row slider">
+      <label for="codeFontSize">Code size <output id="codeFontSizeOut"></output></label>
+      <input type="range" id="codeFontSize" min="12" max="20" step="1">
+    </div>
+    <label class="check"><input type="checkbox" id="lineNumbers"> Line numbers</label>
+    <label class="check"><input type="checkbox" id="wrapCode"> Wrap long lines</label>
+  </section>
+
+  <section aria-labelledby="h-learn">
+    <h2 id="h-learn">Learning</h2>
+    <label class="check"><input type="checkbox" id="quizzes"> Answer cards for Claude's questions</label>
+    <label class="check"><input type="checkbox" id="quickReplies"> Quick replies above the message box</label>
+    <label class="check"><input type="checkbox" id="lineQuote"> Click a line number to ask about it</label>
+  </section>
+
+  <section aria-labelledby="h-focus">
+    <h2 id="h-focus">Focus</h2>
+    <label class="check"><input type="checkbox" id="focusMode"> Focus mode (hide sidebar)</label>
+    <p class="hint">Shortcut on claude.ai: <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></p>
+  </section>
+
+  <footer class="bottom">
+    <button type="button" id="reset">Reset to defaults</button>
+    <span class="hint">Settings stay in this browser.</span>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>
