@@ -332,3 +332,17 @@ async function addMistake({ type, title, what, principle, question, concepts = [
   });
   if (evidence && concepts.length) recordEvidence('mistake', concepts, title);
 }
+
+// ---------- Claude's topic ratings (from ⇣ Collect) ----------
+
+/** Replace each topic's previous rating with the new one. Returns { strong, ok, weak, notSeen }. */
+export async function applyAssessment(list) {
+  const at = Date.now();
+  const rated = new Set(list.map((a) => a.id));
+  await update('ccpEvidence', [], (l) => [
+    ...l.filter((e) => !(e.kind.startsWith('assessment-') && rated.has(e.concept))),
+    ...list.filter((a) => a.level !== 'not-seen').map((a) => ({ at, concept: a.id, kind: `assessment-${a.level}`, detail: short(a.why || `Claude rated you ${a.level}`), conv: conversation() })),
+  ]);
+  const count = (lv) => list.filter((a) => a.level === lv).length;
+  return { strong: count('strong'), ok: count('ok'), weak: count('weak'), notSeen: count('not-seen') };
+}

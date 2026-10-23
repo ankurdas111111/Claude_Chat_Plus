@@ -370,17 +370,23 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
   const asked = (await page.evaluate(() => window.__sent)).pop();
   assert(/complete, up-to-date code for everything/.test(asked) && /\/\/ File: Name\.java/.test(asked), asked.slice(0, 200));
   // Claude answers with every file (several in one block, as asked)
-  await page.evaluate(() => {
+  await page.evaluate((text) => {
     const u = document.createElement('div');
     u.setAttribute('data-testid', 'user-message');
-    u.innerHTML = '<p>Give me the complete code</p>';
+    u.textContent = text; // what claude.ai shows: the request that was sent
     const m = document.createElement('div');
     m.className = 'font-claude-response';
     m.setAttribute('data-is-streaming', 'false');
     const code = (s) => { const pre = document.createElement('pre'); const c = document.createElement('code'); c.className = 'language-java'; c.textContent = s; pre.append(c); return pre; };
     m.append(code('// File: Shape.java\npublic interface Shape {\n    double area();\n}\n\n// File: Circle.java\npublic class Circle implements Shape {\n    private final double r;\n    public Circle(double r) { this.r = r; }\n    public double area() { return Math.PI * r * r; }\n}\n\n// File: Main.java\nimport java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        List<Shape> shapes = List.of(new Circle(1), new Circle(2));\n        System.out.printf("%.2f%n", shapes.stream().mapToDouble(Shape::area).sum());\n    }\n}'));
+    const mastery = document.createElement('pre');
+    const mc = document.createElement('code');
+    mc.className = 'language-mastery';
+    mc.textContent = '{"interfaces": {"level": "strong", "why": "PricingStrategy injected cleanly"}, "npe": {"level": "weak", "why": "called .get() on a non-Optional"}, "generics": "not-seen"}';
+    mastery.append(mc);
+    m.append(mastery);
     document.querySelector('main').append(u, m);
-  });
+  }, asked);
   await page.waitForFunction(() => /Compiled|compiled|Compilation/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.chip')?.textContent ?? ''), null, { timeout: 30000 });
   const files = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
   const refs = (await ws.locator('.file-list.refs .file-name').allInnerTexts()).map((s) => s.trim());
@@ -388,6 +394,29 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
   assert(refs.some((r) => r.includes('Main (before Collect).java')), `refs: ${refs}`);
   const chip = await ws.locator('.chip').first().innerText();
   assert(/^Compiled/.test(chip), `compile: ${chip}`);
+  // the request + full-code reply are hidden from the lesson, with a one-line marker
+  const vis = () => page.evaluate(() => {
+    const turns = [...document.querySelectorAll('[data-testid="user-message"], .font-claude-response')];
+    return turns.slice(-2).map((el) => getComputedStyle(el).display !== 'none' && !el.closest('[data-ccp-hidden]'));
+  });
+  assert(JSON.stringify(await vis()) === '[false,false]', `collect turns still visible: ${await vis()}`);
+  const mark = page.locator('cx-collapsed .m');
+  assert(/Code collected into the workspace/.test(await mark.innerText()), await mark.innerText());
+  await mark.getByRole('button', { name: 'Show' }).click();
+  assert(JSON.stringify(await vis()) === '[true,true]', `Show did not reveal both: ${await vis()}`);
+  await mark.getByRole('button', { name: 'Hide' }).click();
+  assert(JSON.stringify(await vis()) === '[false,false]', 'Hide did not hide both');
+  // Claude's ratings land in the workspace Java tab
+  await ws.locator('#tab-java').click();
+  await page.waitForTimeout(800);
+  const java = ws.locator('.java-view');
+  const ifaceRow = java.locator('.concept', { hasText: 'Interfaces & default methods' });
+  assert(/●/.test(await ifaceRow.locator('.st-icon').innerText()), `interfaces not learned: ${await ifaceRow.innerText()}`);
+  const text = await java.innerText();
+  assert(!/Operators & expressions|JVM memory/.test(text), 'non-LLD topics shown');
+  assert(/Dependency injection/.test(text), 'LLD topics missing');
+  await page.screenshot({ path: path.join(shots, 'java-tab.png') });
+  await ws.locator('#tab-code').click();
   await ws.locator('textarea.stdin').fill('');
   const before = await ws.locator('.bottom-body').innerText();
   await ws.locator('button', { hasText: '▶ Run' }).first().click();

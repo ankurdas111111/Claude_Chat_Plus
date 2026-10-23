@@ -160,7 +160,10 @@ export function mergeFromChat(blocks, files, synced = {}, starters = {}) {
   return { files: out, synced: nextSynced, added, updated, conflicts, skipped };
 }
 
-/** What ⇣ Collect asks Claude for: every file, complete, so the workspace can replace its copies. */
+import { assessmentRequest } from './concepts.js';
+
+/** What ⇣ Collect asks Claude for: every file, complete, so the workspace can replace its copies,
+ *  plus a rating of your Java-for-LLD topics for the Java tab. */
 export const SNAPSHOT_PROMPT = [
   'Give me the complete, up-to-date code for everything we have built so far in this conversation, merged with my latest answers and your corrections, so it compiles and runs as one Java project:',
   '- one code block per file, each starting with a comment line `// File: Name.java`',
@@ -168,6 +171,8 @@ export const SNAPSHOT_PROMPT = [
   '- a `Main` class whose main method runs the current flow',
   '- if a part is still my unfinished task, include my latest attempt (or a stub that compiles) marked `// TODO`',
   'No explanations, only the files.',
+  '',
+  assessmentRequest(),
 ].join('\n');
 
 /**

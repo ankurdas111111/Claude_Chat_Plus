@@ -1,5 +1,5 @@
 // Concepts tab: Java concept checklist with status, strength from evidence, and what to focus on next.
-import { GROUPS, CONCEPT_BY_ID, summarize, focusList, quizPrompt } from '../prep/concepts.js';
+import { GROUPS, CONCEPT_BY_ID, LLD_JAVA, summarize, focusList, quizPrompt } from '../prep/concepts.js';
 import { h, store } from './dom.js';
 import { progressSummary, BADGES } from '../prep/progress.js';
 
@@ -26,7 +26,8 @@ export async function renderConcepts(actions, state, rerender) {
   ]);
   const p = progressSummary(activity);
   const due = mistakes.filter((m) => (m.card?.due ?? 0) <= Date.now()).length;
-  const rows = summarize(events, marks);
+  // Track the Java you need for LLD only (other concepts still classify evidence, they just aren't shown).
+  const rows = summarize(events, marks).filter((r) => LLD_JAVA.includes(r.id));
   const focus = focusList(rows);
   const counts = Object.fromEntries(STATUS.map(([id]) => [id, rows.filter((r) => r.status === id).length]));
   const setMark = async (id, value) => {

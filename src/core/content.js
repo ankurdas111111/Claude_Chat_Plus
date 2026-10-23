@@ -4,7 +4,9 @@ import { startTools } from "../tools/index.js";
 import { selfCheck } from "../tools/selfcheck.js";
 import { runCodeBlock } from "../tools/runblock.js";
 import { looksLikeJava } from "../tools/snippet.js";
-import { quizSubmitted, recordRunResult, recordReview } from "../tools/learn.js";
+import { quizSubmitted, recordRunResult, recordReview, applyAssessment } from "../tools/learn.js";
+import { parseAssessment, quizPrompt } from "../prep/concepts.js";
+import { createJavaView, javaViewSheet } from "../tools/java-view.js";
 import { listTurns, isStreaming } from "../tools/page.js";
 import { mergeFromChat, applySnapshot, SNAPSHOT_PROMPT } from "../prep/collect.js";
   function m(i, e = {}, ...t) {
@@ -29903,7 +29905,7 @@ ${this.contextFor(e.file, e.line)}`
       e = [];
     return (
       document.querySelectorAll("pre code").forEach((t) => {
-        if (xb(t)) return;
+        if (xb(t) || t.closest("[data-ccp-hidden]")) return;
         let n = (t.textContent ?? "").replace(/\s+$/, "");
         if (n.trim().length < 2 || i.has(n)) return;
         i.add(n);
@@ -29929,7 +29931,7 @@ ${this.contextFor(e.file, e.line)}`
     return (
       i.querySelectorAll("h1, h2, h3, h4, p, li, pre").forEach((t) => {
         if (
-          t.closest("cx-quiz, cx-code-toolbar") ||
+          t.closest("cx-quiz, cx-code-toolbar, .sr-only") ||
           (t.tagName !== "PRE" && t.closest("pre")) ||
           (t.tagName === "P" && t.parentElement?.closest("li"))
         )
@@ -33102,6 +33104,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
     ],
     e0 = [
       ["code", "Code"],
+      ["java", "Java"],
       ["lld", "LLD design"],
       ["hld", "System design"],
       ["review", "Review"],
@@ -33291,6 +33294,15 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           hld: new _s(e, "hld"),
           review: new ma(e),
           progress: new ga(e),
+          java: createJavaView(e, {
+            send: async (t) => {
+              try {
+                (await ei(quizPrompt(t)), (await aa()) || this.toast("Quiz added to Claude's message box. Press Send.", "ok"));
+              } catch (n) {
+                this.toast(n.message, "error");
+              }
+            },
+          }),
         }),
           Object.entries(this.views).forEach(([t, n]) => {
             ((n.root.dataset.view = t),
@@ -33457,8 +33469,12 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           r.map((a) => ({ text: a.text, language: a.language })),
           e.files,
         );
+        let xm = [...s.querySelectorAll("pre code")].find((a) => /language-(mastery|json)/.test(a.className) || /"level"\s*:/.test(a.textContent ?? "")),
+          xa = xm ? parseAssessment(xm.textContent) : [],
+          xr = xa.length ? await applyAssessment(xa) : null,
+          xt = xr ? `Java topics rated: ${xr.strong} strong, ${xr.ok} ok, ${xr.weak} weak (see the Java tab)` : "";
         if (!o.total) {
-          (this.changed("snapshot"), this.toast("No Java classes found in Claude's reply.", "warn", 7e3));
+          (this.changed("snapshot"), this.toast(xt || "No Java classes found in Claude's reply.", xt ? "ok" : "warn", 7e3));
           return;
         }
         for (let a of o.replaced) {
@@ -33479,6 +33495,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
               o.added.length ? `new: ${o.added.join(", ")}` : "",
               o.replaced.length ? `updated: ${o.replaced.join(", ")} (your previous version is under References)` : "",
               o.kept.length ? `kept: ${o.kept.join(", ")}` : "",
+              xt,
             ].filter(Boolean).join(" \xB7 "),
             "ok",
             9e3,
@@ -33566,6 +33583,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           (this.loadedConversation = null),
           this.panel.hidden || (await this.openPanel({ focus: !1 })),
           this.prefs.tab === "progress" && (await this.views.progress.load()),
+          this.prefs.tab === "java" && (await this.views.java.load()),
           this.updateBadges());
       }
       async openPanel({ focus: e = !0, starter: t = null } = {}) {
@@ -33580,7 +33598,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
                 this.loadedConversation !== this.conversationId) &&
               (await this.loadProject(this.latestStarter())),
           this.applyLayout(),
-          e && this.prefs.tab === "code" && this.views.code.editor?.focus());
+          e && this.prefs.tab === "code" && this.views.code.editor?.focus(),
+          this.prefs.tab === "java" && this.views.java.load());
       }
       async closePanel() {
         (await this.saveNow(!1),
@@ -33627,6 +33646,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.updatePrefs({ tab: e }),
           this.applyLayout(),
           e === "progress" && (await this.views.progress.load()),
+          e === "java" && (await this.views.java.load()),
           e === "review" && this.views.review.render());
       }
       applyLayout() {
@@ -34294,7 +34314,7 @@ ${c.content}`,
     let t = e.attachShadow({ mode: "open" }),
       n = new CSSStyleSheet();
     (n.replaceSync(Kb),
-      (t.adoptedStyleSheets = [n]),
+      (t.adoptedStyleSheets = [n, javaViewSheet()]),
       document.body.appendChild(e));
     let s = new $d(e, t);
     return (
@@ -35551,6 +35571,7 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
       "CX-TOAST",
       "CX-RUN",
       "CX-RESULTS",
+      "CX-COLLAPSED",
     ]),
     TP = "claude-java-ide-host";
   function ZP(i) {

@@ -54,16 +54,26 @@ export const CONCEPTS = [
   C('string-pool', 'String pool & interning', 'JVM', /\b(string pool|intern\(|string literal)\b/i, null),
   C('modern', 'Modern Java: var, switch expressions, sealed, pattern matching', 'JVM', /\b(var keyword|switch expression|sealed|pattern matching|text block|instanceof pattern)\b/i, /sealed|permits/),
 
+  C('di', 'Dependency injection & composition', 'Design', /\b(dependency injection|constructor injection|inject(ed|ion)?|composition over inheritance|has-a|loose(ly)? coupl)/i, null),
+  C('relationships', 'UML relationships (association, aggregation, composition)', 'Design', /\b(association|aggregation|composition|is-a|one-to-many|many-to-many|class diagram|uml)\b/i, null),
+  C('state-machine', 'State machines & lifecycle', 'Design', /\b(state machine|state transition|lifecycle|transitions?|status enum)\b/i, /IllegalStateException/),
   C('solid', 'SOLID principles', 'Design', /\b(solid|single responsibility|open[/-]closed|liskov|interface segregation|dependency inversion)\b/i, null),
   C('patterns', 'Design patterns', 'Design', /\b(design pattern|singleton|factory|builder|strategy|observer|decorator|adapter|state pattern|command pattern)\b/i, null),
 ];
 
 export const CONCEPT_BY_ID = Object.fromEntries(CONCEPTS.map((c) => [c.id, c]));
+
+/** The Java you need for low-level design interviews: what the Java tab tracks (the rest still classifies). */
+export const LLD_JAVA = [
+  'classes', 'constructors', 'encapsulation', 'inheritance', 'polymorphism', 'abstract', 'interfaces', 'static',
+  'enums-records', 'equals-hashcode', 'immutability', 'exceptions', 'npe', 'list', 'set', 'map', 'queue', 'compare',
+  'generics', 'lambdas', 'sync', 'concurrent-collections', 'di', 'relationships', 'state-machine', 'solid', 'patterns',
+];
 // Global copies, compiled once (String#match with /g resets lastIndex itself).
 const GLOBAL_RE = CONCEPTS.map((c) => new RegExp(c.re.source, 'gi'));
 export const GROUPS = [...new Set(CONCEPTS.map((c) => c.group))];
 
-export const WEIGHTS = { 'quiz-right': 2, 'quiz-partial': -0.5, 'quiz-wrong': -3, 'review-right': 1.5, 'review-forgot': -1.5, mistake: -2, runtime: -1.5, compile: -1, doubt: -0.5, seen: 0.3 };
+export const WEIGHTS = { 'assessment-strong': 4, 'assessment-ok': 1, 'assessment-weak': -3, 'quiz-right': 2, 'quiz-partial': -0.5, 'quiz-wrong': -3, 'review-right': 1.5, 'review-forgot': -1.5, mistake: -2, runtime: -1.5, compile: -1, doubt: -0.5, seen: 0.3 };
 const HALF_LIFE_DAYS = 30;
 const DAY = 86400000;
 
@@ -148,6 +158,7 @@ export function summarize(events, marks = {}, now = Date.now()) {
     if (e.kind === 'quiz-wrong' || e.kind === 'mistake' || e.kind === 'review-forgot') r.wrong += 1;
     if (e.kind === 'compile' || e.kind === 'runtime') r.errors += 1;
     if (e.kind === 'doubt') r.doubts += 1;
+    if (e.kind.startsWith('assessment-') && e.at >= (r.assessedAt ?? 0)) (r.assessed = e.kind.slice(11)), (r.assessedAt = e.at);
     if ((WEIGHTS[e.kind] ?? 0) > 0.5) r.lastGood = Math.max(r.lastGood, e.at);
     if ((WEIGHTS[e.kind] ?? 0) < 0) r.lastBad = Math.max(r.lastBad, e.at);
     r.recent.push(e);
@@ -166,7 +177,8 @@ export function summarize(events, marks = {}, now = Date.now()) {
 
 function autoStatus(r, now) {
   if (!r.n) return 'new';
-  if (r.strength >= 75 && r.right >= 3 && r.lastGood >= r.lastBad) return now - r.lastGood > 21 * DAY ? 'revise' : 'learned';
+  // Claude rating your code "strong" counts like three right answers.
+  if (r.strength >= 75 && (r.right >= 3 || r.assessed === 'strong') && r.lastGood >= r.lastBad) return now - r.lastGood > 21 * DAY ? 'revise' : 'learned';
   if (r.wrong && r.lastBad > r.lastGood && r.right >= 2) return 'revise';
   return 'learning';
 }
@@ -184,10 +196,42 @@ export function focusList(summary, max = 3) {
 
 function reasonFor(r) {
   const bits = [];
+  if (r.assessed === 'weak') bits.push('Claude rated it weak');
   if (r.wrong) bits.push(`${r.wrong} wrong answer${r.wrong === 1 ? '' : 's'}`);
   if (r.errors) bits.push(`${r.errors} error${r.errors === 1 ? '' : 's'} in your code`);
   if (r.doubts) bits.push(`${r.doubts} doubt${r.doubts === 1 ? '' : 's'}`);
   return bits.join(', ') || 'low strength';
+}
+
+/**
+ * Claude's rating of your topics, from the ```mastery block the Collect request asks for:
+ * { "interfaces": { "level": "strong", "why": "…" }, … } (or "interfaces": "strong").
+ * Returns [{ id, level, why }] for known topic ids and levels.
+ */
+export function parseAssessment(text) {
+  const m = String(text ?? '').match(/\{[\s\S]*\}/);
+  if (!m) return [];
+  let obj;
+  try {
+    obj = JSON.parse(m[0]);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const [id, v] of Object.entries(obj ?? {})) {
+    const level = String(typeof v === 'string' ? v : v?.level ?? '').toLowerCase().replace(/[\s_]+/g, '-');
+    if (!CONCEPT_BY_ID[id] || !['strong', 'ok', 'weak', 'not-seen'].includes(level)) continue;
+    out.push({ id, level, why: String(typeof v === 'object' ? v?.why ?? '' : '').slice(0, 200) });
+  }
+  return out;
+}
+
+export function assessmentRequest() {
+  return [
+    'After the files, add ONE more code block with the language `mastery`: a JSON object rating me on these Java-for-LLD topics, judged only from what I wrote and answered in this conversation (not from your code):',
+    LLD_JAVA.map((id) => `${id} = ${CONCEPT_BY_ID[id].label}`).join('; '),
+    'Format: {"interfaces": {"level": "strong|ok|weak|not-seen", "why": "one short reason"}, …}. Use not-seen for topics this conversation never touched.',
+  ].join('\n');
 }
 
 export function quizPrompt(ids) {

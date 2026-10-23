@@ -10,6 +10,8 @@ import { renderConcepts, conceptLabel, quizPrompt } from './concepts-view.js';
 import { checkGrading, recordSeen, recordDoubt } from './learn.js';
 import { restoreResults } from './results.js';
 import { renderInterview } from './interview-view.js';
+import { hideCollectTurns, isHidden } from './hide-collect.js';
+import { LEARNING_KEYS } from './java-view.js';
 
 const BOOKMARKS_KEY = 'ccpBookmarks';
 const PREFS_KEY = 'chatPrefs';
@@ -18,6 +20,7 @@ const JUMP_KEY = 'ccpJump';
 export function startTools(api) {
   if (document.getElementById('ccp-tools-host')) return null;
   const tools = new Tools(api);
+  globalThis.__ccpTools = tools; // the workspace's Java tab sends "Explain" to the doubts chat through it
   tools.init().catch((e) => console.error('[Claude Chat Plus] Chat tools failed to start:', e));
   return tools;
 }
@@ -56,7 +59,7 @@ class Tools {
       if (changes[PROMPTS_KEY]) this.prompts = normalizePrompts(changes[PROMPTS_KEY].newValue);
       if (changes[BOOKMARKS_KEY]) this.bookmarks = changes[BOOKMARKS_KEY].newValue ?? [];
       if (changes.ccpDoubtLinks) this.doubts.refreshRole();
-      const learning = ['ccpEvidence', 'ccpMarks', 'ccpActivity', 'mistakes', 'ccpBadges', 'ccpKit', 'ccpRound'].some((k) => changes[k]);
+      const learning = [...LEARNING_KEYS, 'ccpKit', 'ccpRound'].some((k) => changes[k]);
       if (!this.panel.hidden && (!['concepts', 'interview'].includes(this.tab) || learning)) this.render({ keepScroll: true });
     });
     let timer = null;
@@ -142,6 +145,7 @@ class Tools {
       this.doubts.refreshRole();
     }
     this.sync();
+    if (isChatPage()) hideCollectTurns(listTurns(), isStreaming());
     if (this.enabled && isChatPage()) this.learnFromPage();
     if (!this.panel.hidden && (this.tab === 'outline' || this.tab === 'export')) this.render({ keepScroll: true });
   }
@@ -314,7 +318,7 @@ class Tools {
   // ---------- outline ----------
 
   renderOutline() {
-    const turns = listTurns();
+    const turns = listTurns().filter((t) => !isHidden(t.el));
     const search = h('input', {
       class: 'search',
       type: 'search',
@@ -681,7 +685,7 @@ class Tools {
   // ---------- export ----------
 
   renderExport() {
-    const turns = listTurns();
+    const turns = listTurns().filter((t) => !isHidden(t.el));
     const code = allCode(turns);
     const words = turns.reduce((n, t) => n + (t.text.match(/\S+/g)?.length ?? 0), 0);
     const md = () => conversationMarkdown({ title: conversationTitle(), url: location.href, turns });

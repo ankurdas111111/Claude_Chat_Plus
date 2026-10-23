@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, classifyQuestion, classifyError, parseGrading, summarize, focusList, quizPrompt, CONCEPTS } from '../../src/prep/concepts.js';
+import { classify, classifyQuestion, classifyError, parseGrading, summarize, focusList, quizPrompt, CONCEPTS, LLD_JAVA } from '../../src/prep/concepts.js';
 
 const DAY = 86400000;
 const now = Date.UTC(2026, 9, 24);
 
-test('catalogue ids are unique', () => {
+test('catalogue ids are unique; the LLD list only names real concepts', () => {
   assert.equal(new Set(CONCEPTS.map((c) => c.id)).size, CONCEPTS.length);
+  for (const id of LLD_JAVA) assert.ok(CONCEPTS.some((c) => c.id === id), id);
+  assert.equal(classify('Inject the PricingStrategy through the constructor (constructor injection)')[0], 'di');
 });
 
 test('classify finds the concept a question is about', () => {
@@ -80,6 +82,17 @@ test('summarize: strength, auto status, decay, manual ticks and revision flag', 
   const f = focusList(s);
   assert.equal(f[0].id, 'iteration');
   assert.match(f[0].reason, /1 wrong answer, 1 error in your code, 1 doubt/);
+});
+
+test('parseAssessment reads the mastery block; strong makes a topic Learned', async () => {
+  const { parseAssessment } = await import('../../src/prep/concepts.js');
+  const a = parseAssessment('{"interfaces": {"level": "strong", "why": "uses PricingStrategy well"}, "npe": "weak", "bogus": "strong", "map": {"level": "not seen"}}');
+  assert.deepEqual(a.map((x) => [x.id, x.level]), [['interfaces', 'strong'], ['npe', 'weak'], ['map', 'not-seen']]);
+  assert.deepEqual(parseAssessment('no json here'), []);
+  const s = summarize([{ concept: 'interfaces', kind: 'assessment-strong', at: now }], {}, now);
+  const r = s.find((x) => x.id === 'interfaces');
+  assert.equal(r.status, 'learned');
+  assert.equal(r.strength, 82);
 });
 
 test('quizPrompt asks for numbered ✅/❌ grading', () => {
