@@ -1,4 +1,7 @@
-(() => {
+// Background (de-bundled from v1.0.1): runner relay + keyboard command. Bundled with src/background.
+import { startDoubts } from "../background/doubts.js";
+
+startDoubts();
   var t = "com.claudechatplus.javarunner";
   async function a() {
     try {
@@ -59,4 +62,3 @@
           (await chrome.tabs.sendMessage(r.id, { type: "toggle-workspace" }));
       } catch {}
   });
-})();

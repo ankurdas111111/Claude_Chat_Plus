@@ -23,11 +23,21 @@ for (const f of fs.readdirSync(path.join(root, 'static'))) {
 }
 fs.cpSync(path.join(root, 'native-host'), path.join(out, 'native-host'), { recursive: true });
 
-for (const f of ['popup.js', 'service-worker.js']) {
+for (const f of ['popup.js']) {
   const src = fs.readFileSync(path.join(root, 'src/core', f), 'utf8');
   const { code } = await esbuild.transform(src, { minify, target: 'chrome110' });
   fs.writeFileSync(path.join(out, f), code);
 }
+
+await esbuild.build({
+  entryPoints: [path.join(root, 'src/core/service-worker.js')],
+  bundle: true,
+  format: 'iife',
+  target: 'chrome110',
+  minify,
+  outfile: path.join(out, 'service-worker.js'),
+  logLevel: 'warning',
+});
 
 await esbuild.build({
   entryPoints: [path.join(root, 'src/core/content.js')],

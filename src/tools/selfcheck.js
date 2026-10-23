@@ -118,6 +118,20 @@ export async function selfCheck(api, { save = true } = {}) {
       lastAnswerPath: lastClaude ? chain(lastClaude.el) : null,
       codeBlockPath: firstPre ? chain(firstPre) : null,
       lastParagraphPath: para ? chain(para, 8) : null,
+      mainAncestors: (() => {
+        const out = [];
+        for (let e = document.querySelector('main'), i = 0; e && e !== document.body && i < 8; e = e.parentElement, i++) {
+          const cs = getComputedStyle(e);
+          const r = e.getBoundingClientRect();
+          out.push(`${chain(e, 1)[0]} left=${Math.round(r.left)} w=${Math.round(r.width)} pl=${cs.paddingLeft} ml=${cs.marginLeft} pos=${cs.position} display=${cs.display}${e.hasAttribute('data-cx-offset') ? ' [offset zeroed]' : ''}`);
+        }
+        return out;
+      })(),
+      sidebar: (() => {
+        const sb = document.querySelector('[data-cx-sidebar]');
+        return sb ? `${chain(sb, 1)[0]} display=${getComputedStyle(sb).display}` : 'not marked';
+      })(),
+      viewportWidth: innerWidth,
       widthContainers: [...document.querySelectorAll('[data-cx-col]')].slice(0, 4).map((e) => `${e.getAttribute('data-cx-col')} ${chain(e, 1)[0]} max-width=${getComputedStyle(e).maxWidth}`),
       codeBlockSiblings: firstPre ? [...(firstPre.parentElement?.parentElement?.children ?? [])].map((c) => `${c.tagName.toLowerCase()} "${c.textContent.trim().slice(0, 30)}"`) : null,
     },

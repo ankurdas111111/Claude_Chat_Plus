@@ -1,0 +1,190 @@
+// Java concept map: catalogue, evidence -> strength/status, grading parser. Pure (test/unit/concepts.test.mjs).
+//
+// Evidence kinds and weights (positive = understanding shown, negative = struggle):
+//   quiz-right +2 · quiz-wrong -3 · mistake -2 · runtime -1.5 · compile -1 · doubt -0.5 · seen +0.3
+// Older evidence counts less (half-life 30 days).
+
+const C = (id, label, group, re, errors = null) => ({ id, label, group, re, errors });
+
+export const CONCEPTS = [
+  C('types', 'Primitive types & casting', 'Basics', /\b(primitive|int\b|long\b|double\b|char\b|boolean\b|type cast|casting|widening|narrowing|autoboxing|unboxing|wrapper class)/i, /possible lossy conversion|incompatible types: (int|long|double|float|char)|NumberFormatException/),
+  C('operators', 'Operators & expressions', 'Basics', /\b(operator|precedence|ternary|bitwise|modulo|increment|short-circuit|integer division)/i, /ArithmeticException|bad operand types/),
+  C('control', 'Control flow & loops', 'Basics', /\b(if-else|switch|for loop|while loop|do-while|break|continue|loop)\b/i, /unreachable statement|missing return statement/),
+  C('strings', 'Strings, StringBuilder, immutability', 'Basics', /\b(string|stringbuilder|string pool|substring|immutable string|string\.format|charat)/i, /StringIndexOutOfBoundsException/),
+  C('arrays', 'Arrays', 'Basics', /\barrays?\b|\[\]|array index/i, /ArrayIndexOutOfBoundsException|NegativeArraySizeException/),
+  C('methods', 'Methods, overloading, pass-by-value', 'Basics', /\b(method signature|overloading|overload|pass[- ]by[- ]value|varargs|return type|parameters?)\b/i, /method .* cannot be applied to given types|no suitable method/),
+  C('scope', 'Variables, scope & initialization', 'Basics', /\b(scope|local variable|shadowing|initiali[sz]ation|default value)\b/i, /cannot find symbol|might not have been initialized|already defined/),
+
+  C('classes', 'Classes & objects', 'OOP', /\b(class|object|instance|new keyword|this keyword|instance variable)\b/i, /cannot be instantiated|non-static .* cannot be referenced/),
+  C('constructors', 'Constructors & initialization order', 'OOP', /\bconstructors?|super\(|this\(|initiali[sz]er block/i, /constructor .* cannot be applied|call to super must be first/),
+  C('encapsulation', 'Encapsulation & access modifiers', 'OOP', /\b(encapsulation|access modifier|private|protected|package-private|getter|setter)\b/i, /has private access|is not public in/),
+  C('inheritance', 'Inheritance & super', 'OOP', /\b(inheritance|inherit|extends|superclass|subclass|super\.)\b/i, /cannot inherit from final|cyclic inheritance/),
+  C('polymorphism', 'Polymorphism & overriding', 'OOP', /\b(polymorphism|overrid(e|ing)|@override|dynamic dispatch|upcast|downcast|late binding)\b/i, /ClassCastException|method does not override/),
+  C('abstract', 'Abstract classes', 'OOP', /\babstract (class|method)/i, /is abstract; cannot be instantiated|does not override abstract method/),
+  C('interfaces', 'Interfaces & default methods', 'OOP', /\b(interfaces?|implements|default methods?|functional interface|marker interface)\b/i, /does not override abstract method|is not abstract and does not override/),
+  C('static', 'static & final', 'OOP', /\b(static|final keyword|final variable|final class|constant)\b/i, /non-static (method|variable) .* cannot be referenced from a static context|cannot assign a value to final variable/),
+  C('nested', 'Inner, nested & anonymous classes', 'OOP', /\b(inner class|nested class|anonymous class|static nested)\b/i, null),
+  C('enums-records', 'Enums & records', 'OOP', /\b(enum|record)\b/i, /enum switch case label must be the unqualified name/),
+  C('equals-hashcode', 'equals, hashCode & toString', 'OOP', /\b(equals\(|hashcode|tostring|== vs equals|object equality)/i, null),
+  C('immutability', 'Immutability', 'OOP', /\b(immutable|immutability|defensive copy|unmodifiable)\b/i, /UnsupportedOperationException/),
+
+  C('exceptions', 'Exceptions: checked vs unchecked', 'Exceptions', /\b(exceptions?|checked|unchecked|throws|throw new|runtimeexception)\b/i, /unreported exception|exception .* is never thrown/),
+  C('try', 'try/catch/finally & try-with-resources', 'Exceptions', /\b(try-with-resources|try\/catch|finally|catch block|autocloseable)\b/i, null),
+  C('npe', 'null handling & Optional', 'Exceptions', /\b(null|nullpointerexception|optional)\b/i, /NullPointerException|NoSuchElementException: No value present/),
+
+  C('list', 'List, ArrayList, LinkedList', 'Collections', /\b(list|arraylist|linkedlist)\b/i, /IndexOutOfBoundsException/),
+  C('set', 'Set, HashSet, TreeSet', 'Collections', /\b(set|hashset|treeset|linkedhashset)\b/i, null),
+  C('map', 'Map, HashMap internals, TreeMap', 'Collections', /\b(map|hashmap|treemap|linkedhashmap|bucket|load factor|rehash)/i, null),
+  C('queue', 'Queue, Deque, PriorityQueue', 'Collections', /\b(queue|deque|arraydeque|priorityqueue|stack class)\b/i, /NoSuchElementException/),
+  C('iteration', 'Iterators & fail-fast iteration', 'Collections', /\b(iterator|iterable|fail-fast|for-each|concurrentmodification)/i, /ConcurrentModificationException/),
+  C('compare', 'Comparable & Comparator', 'Collections', /\b(comparable|comparator|compareto|sorting objects|sort by)\b/i, /cannot be cast to class java\.lang\.Comparable/),
+
+  C('generics', 'Generics, wildcards & erasure', 'Generics', /\b(generics?|type parameter|wildcard|\? extends|\? super|type erasure|bounded type)\b|<T>/i, /incompatible types: .*<|unchecked (call|conversion|cast)|generic array creation/),
+
+  C('lambdas', 'Lambdas & functional interfaces', 'Functional', /\b(lambda|functional interface|method reference|::|predicate|function<|supplier|consumer)\b/i, /local variables referenced from a lambda expression must be final|incompatible parameter types in lambda/),
+  C('streams', 'Streams API', 'Functional', /\b(stream|map\(|filter\(|collect\(|reduce|collectors|flatmap)\b/i, /stream has already been operated upon/),
+
+  C('threads', 'Threads & Runnable', 'Concurrency', /\b(threads?|runnable|thread\.start|join\(\)|thread lifecycle)\b/i, /IllegalThreadStateException/),
+  C('sync', 'synchronized, locks & volatile', 'Concurrency', /\b(synchronized|lock|reentrantlock|volatile|race condition|deadlock|monitor|happens-before)\b/i, /IllegalMonitorStateException/),
+  C('executors', 'Executors & CompletableFuture', 'Concurrency', /\b(executor|thread pool|completablefuture|future|callable)\b/i, /ExecutionException|RejectedExecutionException/),
+  C('concurrent-collections', 'Concurrent collections & atomics', 'Concurrency', /\b(concurrenthashmap|copyonwrite|atomicinteger|atomic|blockingqueue)\b/i, null),
+
+  C('memory', 'JVM memory: heap, stack, GC', 'JVM', /\b(heap|stack memory|garbage collect|gc\b|memory leak|jvm memory|metaspace)/i, /OutOfMemoryError|StackOverflowError/),
+  C('string-pool', 'String pool & interning', 'JVM', /\b(string pool|intern\(|string literal)\b/i, null),
+  C('modern', 'Modern Java: var, switch expressions, sealed, pattern matching', 'JVM', /\b(var keyword|switch expression|sealed|pattern matching|text block|instanceof pattern)\b/i, /sealed|permits/),
+
+  C('solid', 'SOLID principles', 'Design', /\b(solid|single responsibility|open[/-]closed|liskov|interface segregation|dependency inversion)\b/i, null),
+  C('patterns', 'Design patterns', 'Design', /\b(design pattern|singleton|factory|builder|strategy|observer|decorator|adapter|state pattern|command pattern)\b/i, null),
+];
+
+export const CONCEPT_BY_ID = Object.fromEntries(CONCEPTS.map((c) => [c.id, c]));
+export const GROUPS = [...new Set(CONCEPTS.map((c) => c.group))];
+
+export const WEIGHTS = { 'quiz-right': 2, 'quiz-wrong': -3, mistake: -2, runtime: -1.5, compile: -1, doubt: -0.5, seen: 0.3 };
+const HALF_LIFE_DAYS = 30;
+const DAY = 86400000;
+
+/** Concepts a piece of text is about (question, doubt, lesson). Most specific first, at most `max`. */
+export function classify(text, max = 3) {
+  const t = String(text ?? '');
+  if (!t.trim()) return [];
+  const hits = [];
+  for (const c of CONCEPTS) {
+    // Total matched characters: "HashMap" outweighs a passing "null", and repeats add up.
+    const n = (t.match(new RegExp(c.re.source, 'gi')) ?? []).reduce((s, m) => s + m.length, 0);
+    if (n) hits.push([c.id, n]);
+  }
+  return hits.sort((a, b) => b[1] - a[1]).slice(0, max).map(([id]) => id);
+}
+
+/** A quiz question: its stem decides; the options only break a tie or fill in when the stem names nothing. */
+export function classifyQuestion(q, max = 2) {
+  const stem = classify(q.text, max);
+  return stem.length ? stem : classify((q.options ?? []).map((o) => o.text).join('\n'), max);
+}
+
+/** Concepts behind a compiler message or a runtime error / stack trace. */
+export function classifyError(message) {
+  const m = String(message ?? '');
+  return CONCEPTS.filter((c) => c.errors && c.errors.test(m)).map((c) => c.id);
+}
+
+/**
+ * Read Claude's grading of numbered answers. Returns [{ q, verdict: 'right'|'wrong'|'partial' }] for the
+ * questions it could find a verdict for. Handles "Q1: ✅ Correct", "1. ❌ Incorrect", "**Question 2** — Correct!",
+ * "2) Not quite…", tables "| 3 | ✗ |".
+ */
+export function parseGrading(text, count) {
+  const lines = String(text ?? '').split('\n');
+  const out = new Map();
+  const verdictOf = (s) => {
+    if (/partially|partly|half[- ]right|almost|mostly correct/i.test(s)) return 'partial';
+    if (/✗|❌|✘|\b(incorrect|wrong|not (quite )?(right|correct)|not quite|isn't correct|is not correct)\b/i.test(s)) return 'wrong';
+    if (/✓|✅|✔|\b(correct|right|exactly|spot on|well done|nailed it)\b/i.test(s)) return 'right';
+    return null;
+  };
+  let current = null;
+  for (const raw of lines) {
+    const line = raw.replace(/\*\*/g, '').trim();
+    const m = line.match(/^(?:#+\s*)?(?:\|\s*)?(?:q(?:uestion)?\s*)?(\d{1,2})\s*(?:[.):\-—–|]|\s)/i);
+    if (m && Number(m[1]) >= 1 && Number(m[1]) <= count) {
+      current = Number(m[1]);
+      const v = verdictOf(line.slice(m[0].length, m[0].length + 160));
+      if (v && !out.has(current)) out.set(current, v);
+      continue;
+    }
+    if (current && !out.has(current)) {
+      const v = verdictOf(line.slice(0, 160));
+      if (v) out.set(current, v);
+    }
+  }
+  return [...out.entries()].sort((a, b) => a[0] - b[0]).map(([q, verdict]) => ({ q, verdict }));
+}
+
+/**
+ * Per-concept summary from evidence + the user's own ticks.
+ * events: [{ at, concept, kind, detail }]; marks: { [id]: 'new'|'learning'|'learned'|'revise' } (user-set)
+ */
+export function summarize(events, marks = {}, now = Date.now()) {
+  const rows = new Map(CONCEPTS.map((c) => [c.id, { id: c.id, label: c.label, group: c.group, score: 0, n: 0, right: 0, wrong: 0, errors: 0, doubts: 0, last: 0, lastGood: 0, lastBad: 0, recent: [] }]));
+  for (const e of events) {
+    const r = rows.get(e.concept);
+    if (!r) continue;
+    const age = Math.max(0, (now - e.at) / DAY);
+    r.score += (WEIGHTS[e.kind] ?? 0) * Math.pow(0.5, age / HALF_LIFE_DAYS);
+    r.n += 1;
+    r.last = Math.max(r.last, e.at);
+    if (e.kind === 'quiz-right') r.right += 1;
+    if (e.kind === 'quiz-wrong' || e.kind === 'mistake') r.wrong += 1;
+    if (e.kind === 'compile' || e.kind === 'runtime') r.errors += 1;
+    if (e.kind === 'doubt') r.doubts += 1;
+    if ((WEIGHTS[e.kind] ?? 0) > 0.5) r.lastGood = Math.max(r.lastGood, e.at);
+    if ((WEIGHTS[e.kind] ?? 0) < 0) r.lastBad = Math.max(r.lastBad, e.at);
+    r.recent.push(e);
+  }
+  return [...rows.values()].map((r) => {
+    r.recent = r.recent.sort((a, b) => b.at - a.at).slice(0, 8);
+    r.strength = r.n ? Math.max(0, Math.min(100, Math.round(50 + r.score * 8))) : null;
+    r.auto = autoStatus(r, now);
+    r.status = marks[r.id] ?? r.auto;
+    r.manual = !!marks[r.id];
+    // Learned but slipping: wrong recently, or nothing positive for 3 weeks.
+    r.needsRevision = r.status === 'learned' && (r.lastBad > r.lastGood || (r.lastGood && now - r.lastGood > 21 * DAY));
+    return r;
+  });
+}
+
+function autoStatus(r, now) {
+  if (!r.n) return 'new';
+  if (r.strength >= 75 && r.right >= 3 && r.lastGood >= r.lastBad) return now - r.lastGood > 21 * DAY ? 'revise' : 'learned';
+  if (r.wrong && r.lastBad > r.lastGood && r.right >= 2) return 'revise';
+  return 'learning';
+}
+
+/** What to work on next: weakest concepts with real evidence of struggle, then learned-but-slipping ones. */
+export function focusList(summary, max = 3) {
+  const struggling = summary
+    .filter((r) => r.n && r.strength != null && r.strength < 50)
+    .sort((a, b) => a.strength - b.strength || b.lastBad - a.lastBad)
+    .map((r) => ({ ...r, reason: reasonFor(r) }));
+  const slipping = summary.filter((r) => r.needsRevision || (r.status === 'revise')).map((r) => ({ ...r, reason: 'due for revision' }));
+  const seen = new Set();
+  return [...struggling, ...slipping].filter((r) => !seen.has(r.id) && seen.add(r.id)).slice(0, max);
+}
+
+function reasonFor(r) {
+  const bits = [];
+  if (r.wrong) bits.push(`${r.wrong} wrong answer${r.wrong === 1 ? '' : 's'}`);
+  if (r.errors) bits.push(`${r.errors} error${r.errors === 1 ? '' : 's'} in your code`);
+  if (r.doubts) bits.push(`${r.doubts} doubt${r.doubts === 1 ? '' : 's'}`);
+  return bits.join(', ') || 'low strength';
+}
+
+export function quizPrompt(ids) {
+  const names = ids.map((id) => CONCEPT_BY_ID[id]?.label ?? id);
+  return [
+    `Quiz me on ${names.length === 1 ? names[0] : `these Java concepts: ${names.join('; ')}`}.`,
+    'Ask 5 questions, numbered 1 to 5, from easy to hard. Mix multiple choice (options on their own lines as A) B) C) D)) with one "what does this code print?" question. Do not reveal the answers until I reply.',
+    'When I answer, grade each one on its own line starting with its number and ✅ or ❌, then explain the wrong ones briefly.',
+  ].join('\n\n');
+}

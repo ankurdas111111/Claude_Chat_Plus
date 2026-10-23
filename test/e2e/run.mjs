@@ -51,7 +51,8 @@ const launchOptions = {
   headless: process.argv.includes('--headless'),
   viewport: { width: 1400, height: 900 },
   acceptDownloads: true,
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
+  // Windows the extension opens itself can miss page.route; a dead address keeps them off the real site.
+  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--host-resolver-rules=MAP claude.ai 127.0.0.1:9'],
 };
 const ctx = await launch();
 await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://claude.ai' });
@@ -178,6 +179,26 @@ await check('palette asks for {{input}} and Ctrl+Enter sends', async () => {
   assert(sent.some((s) => s.includes('design Parking Lot')), `sent: ${JSON.stringify(sent)}`);
 });
 
+await check('full width: an empty sidebar gutter left of the chat is closed', async () => {
+  const before = await page.evaluate(() => {
+    const main = document.querySelector('main');
+    const shell = document.createElement('div');
+    shell.id = 'shell';
+    shell.style.paddingLeft = '260px';
+    main.replaceWith(shell);
+    shell.append(main);
+    return main.getBoundingClientRect().left;
+  });
+  await page.waitForTimeout(1200);
+  const after = await page.evaluate(() => ({ left: document.querySelector('main').getBoundingClientRect().left, marked: document.getElementById('shell').hasAttribute('data-cx-offset') }));
+  assert(before >= 260 && after.left < 40 && after.marked, JSON.stringify({ before, after }));
+  await page.evaluate(() => {
+    const shell = document.getElementById('shell');
+    shell.replaceWith(document.querySelector('main'));
+  });
+  await page.waitForTimeout(500);
+});
+
 await check('readability: reading styles, width containers and code-block toolbars are applied', async () => {
   const r = await page.evaluate(() => ({
     on: document.documentElement.hasAttribute('data-cx-on'),
@@ -206,6 +227,78 @@ await check('inline answers: answer card for the quiz, choices and open answers 
   const sent = (await page.evaluate(() => window.__sent ?? [])).pop() ?? '';
   assert(/Q1\. .*\nAnswer: B\) Default methods/.test(sent), sent.slice(0, 400));
   assert(/Answer: True/.test(sent) && /share state or code/.test(sent), sent.slice(0, 600));
+});
+
+await check('quiz grading from Claude updates the concept map and saves wrong answers for review', async () => {
+  // play Claude's grading reply to the answers sent above
+  await page.evaluate(() => {
+    const m = document.createElement('div');
+    m.className = 'font-claude-response';
+    m.setAttribute('data-is-streaming', 'false');
+    m.innerHTML = '<p>1. ✅ Correct: default methods arrived in Java 8.</p><p>2. ❌ Incorrect. A class can extend only one abstract class, but you picked One... wait, that is right.</p><p>3. ✅ Correct.</p><p>4. ✅ Good answer.</p>';
+    const u = document.createElement('div');
+    u.setAttribute('data-testid', 'user-message');
+    u.innerHTML = '<p>Here are my answers</p>';
+    document.querySelector('main').append(u, m);
+  });
+  await page.waitForTimeout(2500);
+  const sw = ctx.serviceWorkers()[0];
+  const data = await sw.evaluate(() => chrome.storage.local.get(['mistakes', 'ccpEvidence', 'ccpPendingQuiz']));
+  const auto = (data.mistakes ?? []).filter((m) => m.auto);
+  assert(auto.length === 1 && /abstract classes can a class extend/.test(auto[0].title), JSON.stringify(auto).slice(0, 400));
+  assert(/I answered: A\) One/.test(auto[0].what), auto[0].what);
+  const kinds = (data.ccpEvidence ?? []).map((e) => `${e.kind}:${e.concept}`);
+  assert(kinds.includes('quiz-right:interfaces') && kinds.some((k) => k.startsWith('quiz-wrong:')), kinds.join(' '));
+  assert(!Object.keys(data.ccpPendingQuiz ?? {}).length, 'pending quiz not cleared');
+  await page.keyboard.press('Alt+Shift+KeyO');
+  await tools.locator('.tab[data-tab="concepts"]').click();
+  await page.waitForTimeout(400);
+  const focus = await tools.locator('.focus').innerText().catch(() => '');
+  await page.screenshot({ path: path.join(shots, 'concepts.png') });
+  assert(/Focus next/.test(focus) && /1 wrong answer/.test(focus), focus);
+  await tools.locator('.x').click();
+});
+
+await check('doubts: select text, Explain opens one side chat, the doubt is sent there, windows link both ways', async () => {
+  const para = page.locator('.font-claude-response p', { hasText: 'A sliding window keeps a range' });
+  await para.scrollIntoViewIfNeeded();
+  const box = await para.boundingBox();
+  await page.mouse.move(box.x + 4, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 4, box.y + box.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await tools.locator('.sel-pop').waitFor({ timeout: 3000 });
+  const [side] = await Promise.all([ctx.waitForEvent('page', { timeout: 15000 }), tools.locator('.sel-pop').getByRole('button', { name: 'Explain' }).click()]);
+  await side.goto('https://claude.ai/new').catch(() => {});
+  const sideLogs = [];
+  side.on('console', (m) => sideLogs.push(`${m.type()}: ${m.text()}`));
+  await side.waitForFunction(() => (window.__sent ?? []).length > 0, null, { timeout: 20000 }).catch(async (e) => {
+    const sw = ctx.serviceWorkers()[0];
+    const links = await sw.evaluate(() => chrome.storage.local.get('ccpDoubtLinks'));
+    const box = await side.evaluate(() => ({ url: location.href, box: document.querySelector('.ProseMirror')?.innerText, host: !!document.getElementById('claude-java-ide-host') }));
+    const toast = await tools.locator('.toast').allInnerTexts().catch(() => []);
+    throw new Error(`no doubt sent. side=${JSON.stringify(box)} links=${JSON.stringify(links)} toasts=${JSON.stringify(toast)} logs=${sideLogs.join(' | ')}`);
+  });
+  const sent = await side.evaluate(() => window.__sent[0]);
+  assert(/^This is my doubts chat/.test(sent) && /> A sliding window keeps a range/.test(sent) && /My doubt: Explain this simply/.test(sent), sent.slice(0, 300));
+  await side.waitForTimeout(2500);
+  const pill = side.locator('#ccp-tools-host .switch');
+  assert(/Back to lesson/.test(await pill.innerText()), await pill.innerText());
+  await page.waitForTimeout(1500);
+  const lessonPill = await tools.locator('.switch').innerText();
+  assert(/Doubts chat\s*1/.test(lessonPill), lessonPill);
+  // a second doubt goes to the same side chat
+  await page.evaluate(() => window.getSelection().removeAllRanges());
+  await para.dblclick();
+  await tools.locator('.sel-pop').getByRole('button', { name: 'Ask in doubts chat' }).click();
+  await tools.locator('.sel-pop input').fill('is it O(n)?');
+  await page.keyboard.press('Enter');
+  await side.waitForFunction(() => (window.__sent ?? []).length > 1, null, { timeout: 20000 });
+  const second = await side.evaluate(() => window.__sent[1]);
+  assert(/My doubt: is it O\(n\)\?/.test(second) && !/This is my doubts chat/.test(second), second);
+  assert(ctx.pages().length === 2, `pages: ${ctx.pages().length}`);
+  await side.screenshot({ path: path.join(shots, 'doubts-side.png') });
+  await side.close();
 });
 
 await check('▶ Run in the chat: a loose Java snippet is wrapped, compiled and run locally', async () => {

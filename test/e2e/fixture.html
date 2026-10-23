@@ -90,6 +90,8 @@ System.out.println(xs);</code></pre>
   document.querySelector('[aria-label="Send message"]').addEventListener('click', () => {
     window.__sent = (window.__sent || []).concat(box.innerText);
     box.textContent = '';
+    // like claude.ai: a new chat gets its address once the first message is sent
+    if (location.pathname === '/new') history.pushState({}, '', '/chat/doubts-' + Math.random().toString(36).slice(2, 8));
   });
 </script>
 </body>

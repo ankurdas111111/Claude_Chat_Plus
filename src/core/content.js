@@ -4,6 +4,8 @@ import { startTools } from "../tools/index.js";
 import { selfCheck } from "../tools/selfcheck.js";
 import { runCodeBlock } from "../tools/runblock.js";
 import { looksLikeJava } from "../tools/snippet.js";
+import { quizSubmitted, recordRunResult } from "../tools/learn.js";
+import { listTurns } from "../tools/page.js";
   function m(i, e = {}, ...t) {
     let n = document.createElement(i);
     for (let [s, r] of Object.entries(e ?? {}))
@@ -29069,7 +29071,7 @@ ${qe(s)}
           ((this.busy = !1), this.refreshRunTargets());
         }
         let a = ta(e, o);
-        if ((this.setChip(a.label, a.tone), a.unavailable)) {
+        if ((o?.ok !== !1 || o?.compile) && recordRunResult(o), this.setChip(a.label, a.tone), a.unavailable) {
           ((this.unavailable = { detail: a.detail }),
             this.showBottom("problems"));
           return;
@@ -32948,14 +32950,17 @@ textarea.fallback { flex: 1; width: 100%; height: 100%; resize: none; border: 0;
 
 /* ---------- design (LLD / HLD) ---------- */
 .design-body { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.3fr); }
-.view[data-slot="left"] .design-body, .panel[data-layout="chat"] .design-body { grid-template-columns: minmax(0, 1fr); }
+.view[data-slot="left"] .design-body, .panel[data-layout="chat"] .design-body { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; }
+.view[data-slot="left"] .design-notes, .panel[data-layout="chat"] .design-notes,
+.view[data-slot="left"] .design-diagram, .panel[data-layout="chat"] .design-diagram { overflow: visible; }
+.view[data-slot="left"] .design-notes, .panel[data-layout="chat"] .design-notes { border-right: 0; border-bottom: 1px solid var(--border); }
 .design-notes { padding: 8px 12px 16px; overflow: auto; border-right: 1px solid var(--border); }
 .design-diagram { padding: 8px 12px 16px; overflow: auto; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .progress-line { margin: 2px 0 8px; font-size: 12px; }
 .section { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; background: var(--bg-2); }
 .section summary { cursor: pointer; padding: 7px 10px; font-weight: 600; font-size: 12.5px; }
 .section[open] summary { border-bottom: 1px solid var(--border); }
-.section .textarea { border: 0; border-radius: 0; background: var(--bg-input); }
+.section .textarea { border: 0; border-radius: 0; background: var(--bg-input); min-height: 6.5em; }
 .section .row { padding: 4px 8px 8px; margin: 0; }
 .section-mark { color: var(--accent-soft); }
 .diagram-text { min-height: 140px; }
@@ -33062,7 +33067,9 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
   .hresize { display: none; }
   .body[data-cols="two"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 40%) minmax(0, 1fr); }
   .view[data-slot="left"] { border-right: 0; border-bottom: 1px solid var(--border); }
-  .design-body { grid-template-columns: minmax(0, 1fr); }
+  .design-body { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; }
+  .design-notes, .design-diagram { overflow: visible; }
+  .design-notes { border-right: 0; border-bottom: 1px solid var(--border); }
   .explorer { width: 140px; }
   .seg-btn { padding: 4px 6px; }
   .launch { right: 12px; bottom: 12px; }
@@ -33338,6 +33345,13 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           }).observe(document.body, { childList: !0, subtree: !0 }),
           document.addEventListener("visibilitychange", () => {
             document.visibilityState === "hidden" && this.saveNow(!1);
+          }),
+          chrome.storage.onChanged.addListener((t, n) => {
+            n === "local" &&
+              t.mistakes &&
+              !this.dialogs.isOpen() &&
+              JSON.stringify(t.mistakes.newValue ?? []) !== JSON.stringify(this.views.review.mistakes ?? []) &&
+              this.views.review.load().then(() => this.updateBadges());
           }),
           window.addEventListener("pagehide", () => this.saveNow(!1)),
           window.addEventListener(
@@ -34443,6 +34457,11 @@ ${c0("light-contrast", l0["light-contrast"])}
 ${c0("dark-contrast", l0["dark-contrast"])}
 
 /* ---------- focus mode ---------- */
+html[data-cx-on] [data-cx-offset] {
+  padding-left: 0 !important;
+  margin-left: 0 !important;
+  left: 0 !important;
+}
 ${t} [data-cx-sidebar] {
   display: none !important;
 }
@@ -34464,9 +34483,7 @@ ${t} [data-cx-sidebar] {
   color: inherit;
 }
 .lang {
-  margin-right: 4px;
-  opacity: 0.75;
-  font-family: ui-monospace, Consolas, monospace;
+  display: none;
 }
 button {
   font: inherit;
@@ -34692,6 +34709,30 @@ button.primary { border-color: #c15f3c; color: #b4532f; font-weight: 600; }
       let t = e.previousElementSibling;
       (t?.tagName.toLowerCase() === ya && t.shadowRoot && wa(t, e), Zd(e));
     });
+  }
+  function cxGutter(i) {
+    let e = document.querySelector("main");
+    if (!e) return;
+    if (!i) {
+      document.querySelectorAll("[data-cx-offset]").forEach((t) => t.removeAttribute("data-cx-offset"));
+      return;
+    }
+    for (let t = e; t && t !== document.body && t !== document.documentElement; t = t.parentElement) {
+      if (t.hasAttribute("data-cx-offset")) continue;
+      let n = getComputedStyle(t),
+        s = t.getBoundingClientRect(),
+        r = Math.max(
+          parseFloat(n.paddingLeft) || 0,
+          parseFloat(n.marginLeft) || 0,
+          /^(fixed|absolute)$/.test(n.position) ? parseFloat(n.left) || 0 : 0,
+        );
+      if (r < 120 || s.width < 300) continue;
+      // Is the band left of the content empty? Hit-test its middle.
+      let o = Math.max(2, Math.min(s.left + r, innerWidth) / 2),
+        a = document.elementFromPoint(o, innerHeight / 2);
+      (!a || a === t || a === document.body || a === document.documentElement || a.contains(t)) &&
+        t.setAttribute("data-cx-offset", "");
+    }
   }
   var Hk = "claude-java-ide-host";
   function m0() {
@@ -35022,7 +35063,7 @@ ${r}`
         t.push("");
       }),
       t.push(
-        "Please check each answer, tell me which ones are wrong, and explain why.",
+        "Please grade each answer on its own line, starting with the question number and \u2705 or \u274C, then explain the wrong ones.",
       ),
       t.join(`
 `)
@@ -35166,7 +35207,11 @@ ${r}`
       y = async (x) => {
         ((u.disabled = !0), (O.disabled = !0));
         try {
-          if ((await ei(gP(i, t)), x)) {
+          if (
+            (await ei(gP(i, t)),
+            quizSubmitted(i, t, listTurns().filter((xa) => xa.role === "assistant").length),
+            x)
+          ) {
             let w = await aa();
             b(w ? "Sent to Claude." : "Added to the message box. Press Send.");
           } else b("Added to the message box. Edit it, then press Send.");
@@ -35327,7 +35372,7 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
       i.closest("fieldset, form") ??
       i
     ).getBoundingClientRect();
-    if (!t.width) {
+    if (!t.width || !cxAtBottom()) {
       ye.hidden = !0;
       return;
     }
@@ -35336,6 +35381,16 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
       (ye.style.width = `${Math.round(t.width)}px`));
     let n = ye.getBoundingClientRect().height || 30;
     ye.style.top = `${Math.round(t.top - n - 8)}px`;
+  }
+  function cxAtBottom() {
+    let i = [...document.querySelectorAll(nP)].pop() ?? document.querySelector("main");
+    for (let e = i; e && e !== document.documentElement; e = e.parentElement) {
+      let t = getComputedStyle(e).overflowY;
+      if ((t === "auto" || t === "scroll") && e.scrollHeight > e.clientHeight + 10)
+        return e.scrollHeight - e.scrollTop - e.clientHeight < 140;
+    }
+    let e = document.scrollingElement;
+    return !e || e.scrollHeight - e.scrollTop - e.clientHeight < 140;
   }
   function Ys() {
     Rd || (Rd = requestAnimationFrame(kP));
@@ -35448,7 +35503,8 @@ ${u}
       l = () => {
         ($0(t.enabled && t.quizzes),
           k0(t.enabled && t.quickReplies, n, s),
-          t.enabled && (b0(), O0(t, r), t.focusMode && m0(), Ys()));
+          t.enabled && (b0(), O0(t, r), t.focusMode && m0(), cxGutter(t.focusMode || t.fullWidth), Ys()),
+          t.enabled || cxGutter(!1));
       },
       c = (f) => {
         (e.replaceSync(f0(t)),

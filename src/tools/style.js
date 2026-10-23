@@ -105,6 +105,30 @@ li.meta { list-style: none; padding: 2px 0 6px; }
 
 .toast { position: absolute; left: 50%; top: 44px; transform: translateX(-50%); max-width: 90%; padding: 6px 12px; border-radius: 8px; background: var(--text); color: var(--bg); font-size: 12px; box-shadow: var(--shadow); }
 .toast.warn { background: var(--warn); color: #fff; }
+.toast.float { position: fixed; top: auto; bottom: 120px; left: 50%; z-index: 2147483003; }
+
+/* concepts */
+.focus { padding: 8px 10px; border-radius: 10px; background: var(--bg-2); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.focus ol { margin: 0; padding-left: 18px; }
+.focus .jump { display: inline; padding: 0; -webkit-line-clamp: unset; color: var(--text); font-weight: 600; }
+.chips { gap: 4px; }
+.chip { border: 1px solid var(--border); background: transparent; border-radius: 999px; padding: 2px 9px; font-size: 12px; cursor: pointer; color: var(--muted); }
+.chip.on { border-color: var(--accent); color: var(--accent); background: var(--bg-2); }
+.concept { border-top: 1px solid var(--border); padding: 2px 0; }
+.concept-row { display: flex; align-items: center; gap: 6px; }
+.st-icon { width: 16px; text-align: center; color: var(--muted); }
+.st-learned .st-icon { color: var(--ok); } .st-revise .st-icon { color: var(--warn); } .st-learning .st-icon { color: var(--accent); }
+.concept-name { -webkit-line-clamp: 1; }
+.badge-rev { margin-left: 6px; font-size: 10.5px; padding: 0 6px; border-radius: 999px; background: var(--warn); color: #fff; }
+.meter { flex: none; width: 54px; height: 6px; border-radius: 3px; background: var(--bg-3); overflow: hidden; }
+.meter > span { display: block; height: 100%; background: var(--accent); }
+.meter > span.weak { background: var(--error); } .meter > span.strong { background: var(--ok); }
+.meter-na { flex: none; width: 54px; text-align: center; color: var(--muted); font-size: 11px; }
+.status-sel { flex: none; max-width: 118px; font-size: 11.5px; padding: 2px 4px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-2); }
+.concept-detail { padding: 2px 0 8px 22px; display: flex; flex-direction: column; gap: 6px; }
+.evidence { list-style: none; margin: 0; padding: 0; font-size: 12px; color: var(--muted); }
+.evidence li { padding: 1px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ev { font-weight: 600; } .ev-quiz-right { color: var(--ok); } .ev-quiz-wrong, .ev-mistake, .ev-compile, .ev-runtime { color: var(--error); } .ev-doubt { color: var(--warn); }
 .toast.error { background: var(--error); color: #fff; }
 
 .palette-wrap { position: fixed; inset: 0; z-index: 2147483001; background: rgba(20, 16, 8, .28); display: flex; justify-content: center; align-items: flex-start; padding: 14vh 16px 16px; }

@@ -38,6 +38,13 @@
         "mac": "Alt+Shift+W"
       },
       "description": "Open or close the code workspace on claude.ai"
+    },
+    "switch-doubts": {
+      "suggested_key": {
+        "default": "Alt+Shift+D",
+        "mac": "Alt+Shift+D"
+      },
+      "description": "Switch between a lesson and its doubts chat"
     }
   },
   "content_security_policy": {

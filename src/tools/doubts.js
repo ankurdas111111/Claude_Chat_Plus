@@ -1,0 +1,168 @@
+// Doubts chat: select text in a lesson, ask about it in ONE side chat per lesson (a second claude.ai
+// window beside the lesson), switch between the two with one click. The background script keeps the
+// lesson <-> doubts-chat link; this file is the page side.
+import { h } from './dom.js';
+import { recordDoubt } from './learn.js';
+
+export const DOUBT_CSS = `
+.sel-pop { position: fixed; z-index: 2147483002; display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border); box-shadow: var(--shadow); font: 13px/1.4 var(--sans); max-width: min(420px, calc(100vw - 16px)); }
+.sel-pop .row { display: flex; gap: 6px; align-items: center; }
+.sel-pop input { flex: 1; min-width: 220px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); }
+.switch { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 2147483000; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: 600 12.5px/1.2 var(--sans); cursor: pointer; box-shadow: var(--shadow); max-width: 70vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.switch:hover { border-color: var(--accent); color: var(--accent); }
+.switch .n { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+`;
+
+const OWN = '#claude-java-ide-host, #ccp-tools-host, cx-quiz, cx-run, cx-code-toolbar';
+const conversation = () => location.pathname.match(/\/chat\/([^/?#]+)/)?.[1] ?? null;
+const title = () => document.title.replace(/\s*[-–|]\s*Claude\s*$/i, '').trim() || 'my lesson';
+
+export class Doubts {
+  constructor(root, api, toast) {
+    this.root = root;
+    this.api = api;
+    this.toast = toast;
+    this.role = null;
+    this.pop = null;
+    this.pill = h('button', { type: 'button', class: 'switch', hidden: true, onClick: () => this.switchWindow() });
+    root.append(this.pill);
+    document.addEventListener(
+      'mouseup',
+      (e) => {
+        // The event path must be read now: after dispatch, composedPath() is empty.
+        if (this.pop && e.composedPath().includes(this.pop)) return;
+        setTimeout(() => this.onSelect(), 0);
+      },
+      true,
+    );
+    document.addEventListener('keydown', (e) => e.key === 'Escape' && this.hidePop());
+    window.addEventListener('scroll', () => this.hidePop(), true);
+    chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+      if (msg?.type === 'doubt:deliver') {
+        this.deliver(msg.text).then(reply, (e) => reply({ ok: false, error: e.message }));
+        return true;
+      }
+      return false;
+    });
+  }
+
+  // ---------- which window am I? ----------
+
+  async refreshRole() {
+    let r = null;
+    try {
+      r = await chrome.runtime.sendMessage({ type: 'doubt:whoami', conv: conversation() });
+    } catch {}
+    this.role = r?.role ?? null;
+    this.primary = r?.primary ?? null;
+    if (this.role === 'doubts') {
+      this.pill.replaceChildren('← Back to lesson', this.primary?.title ? `: ${this.primary.title}` : '');
+      this.pill.title = 'Switch to the lesson window (Alt+Shift+D)';
+    } else if (this.role === 'primary') {
+      this.pill.replaceChildren('Doubts chat', h('span', { class: 'n' }, String(r.count ?? 0)), '→');
+      this.pill.title = 'Switch to this lesson\'s doubts chat (Alt+Shift+D)';
+    }
+    this.pill.hidden = !this.role;
+    // A brand-new doubts chat gets its address once Claude answers: tell the background.
+    if (this.role === 'doubts' && conversation() && r?.needsConv) chrome.runtime.sendMessage({ type: 'doubt:conv', conv: conversation() }).catch(() => {});
+  }
+
+  switchWindow() {
+    if (!this.role) return;
+    chrome.runtime.sendMessage({ type: 'doubt:switch', to: this.role === 'doubts' ? 'primary' : 'doubts', conv: conversation() }).catch(() => {});
+  }
+
+  // ---------- selection -> ask ----------
+
+  onSelect() {
+    const sel = window.getSelection();
+    const text = String(sel ?? '').trim();
+    if (!sel || sel.isCollapsed || text.length < 2) return this.hidePop();
+    const node = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
+    if (!node || node.closest(OWN) || node.closest('[contenteditable="true"], textarea, input')) return this.hidePop();
+    if (!node.closest('main, [data-testid="user-message"], .font-claude-response, [data-is-streaming]')) return this.hidePop();
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    this.showPop(text, rect);
+  }
+
+  showPop(text, rect) {
+    this.hidePop();
+    const quote = text.slice(0, 1500);
+    const input = h('input', { type: 'text', placeholder: 'Your doubt (Enter = "explain this")', 'aria-label': 'Your doubt about the selected text' });
+    const ask = () => {
+      const q = input.value.trim();
+      this.hidePop();
+      this.ask({ quote, question: q });
+    };
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        ask();
+      } else if (e.key === 'Escape') this.hidePop();
+    });
+    const askRow = h('div', { class: 'row', hidden: true }, input, h('button', { class: 'btn small primary', type: 'button', onClick: ask }, 'Ask'));
+    this.pop = h(
+      'div',
+      { class: 'sel-pop', role: 'dialog', 'aria-label': 'Ask about the selection' },
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { class: 'btn small primary', type: 'button', title: 'Ask in this lesson\'s doubts chat (a side window), not here', onClick: () => ((askRow.hidden = false), input.focus()) }, 'Ask in doubts chat'),
+        h('button', { class: 'btn small', type: 'button', title: 'Explain it in the doubts chat right away', onClick: () => (this.hidePop(), this.ask({ quote, question: '' })) }, 'Explain'),
+        h('button', { class: 'btn small ghost', type: 'button', title: 'Quote it into this chat\'s message box', onClick: () => (this.hidePop(), this.quoteHere(quote)) }, 'Quote here'),
+      ),
+      askRow,
+    );
+    this.root.append(this.pop);
+    const top = rect.bottom + 8 + 90 > innerHeight ? Math.max(8, rect.top - 52) : rect.bottom + 8;
+    this.pop.style.top = `${top}px`;
+    this.pop.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - 440))}px`;
+  }
+
+  hidePop() {
+    this.pop?.remove();
+    this.pop = null;
+  }
+
+  async quoteHere(quote) {
+    try {
+      await this.api.insert(`${quote.split('\n').map((l) => `> ${l}`).join('\n')}\n\n`);
+    } catch (e) {
+      this.toast(e.message, 'error');
+    }
+  }
+
+  /** Send a doubt to this lesson's doubts chat (opens it beside the lesson the first time). */
+  async ask({ quote = '', question = '' }) {
+    const conv = conversation();
+    if (!conv) {
+      this.toast('Send your first message in this chat, then ask doubts about it.', 'warn');
+      return;
+    }
+    recordDoubt(`${question}\n${quote}`);
+    this.toast('Sending to your doubts chat…');
+    let res = null;
+    try {
+      res = await chrome.runtime.sendMessage({ type: 'doubt:ask', primary: { conv, title: title() }, quote, question });
+    } catch (e) {
+      res = { ok: false, error: e.message };
+    }
+    if (!res?.ok) this.toast(res?.error ?? 'Could not reach the doubts chat.', 'error');
+    else this.refreshRole();
+  }
+
+  /** In the doubts window: put the doubt in Claude's box and send it. */
+  async deliver(text) {
+    for (let i = 0; i < 40 && !document.querySelector('div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"]'); i += 1) await new Promise((r) => setTimeout(r, 250));
+    if (/^\/login/.test(location.pathname)) return { ok: false, error: 'The doubts window is asking you to sign in to claude.ai. Sign in there, then ask again.' };
+    await this.api.insert(text);
+    const sent = await this.api.send();
+    if (sent) {
+      // Wait for the new chat's address, then hand it to the background so later doubts go to the same chat.
+      for (let i = 0; i < 60 && !conversation(); i += 1) await new Promise((r) => setTimeout(r, 500));
+      if (conversation()) chrome.runtime.sendMessage({ type: 'doubt:conv', conv: conversation() }).catch(() => {});
+    }
+    return { ok: sent, error: sent ? null : 'The doubt is in the message box, but Send was not available.' };
+  }
+}
