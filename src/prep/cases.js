@@ -126,6 +126,8 @@ const HEADING =
  *   Output:           ### output         Sample Output 1
  *   6                 6                  6
  * Text after "Input:" on the same line counts as the first line ("Input: 5").
+ * An output ends at the end of its ``` block, or (outside blocks) at a blank line or heading, so the
+ * prose after an example is not swallowed. Pass Markdown (fences intact) when reading a page.
  * Returns [] when nothing pairs up.
  */
 export function parseCases(text) {
@@ -138,8 +140,14 @@ export function parseCases(text) {
       out.push({ input: tidy(cur.input), expected: tidy(cur.expected) });
     }
   };
+  let fenced = false;
   for (const raw of lines) {
-    if (/^\s*```/.test(raw)) continue;
+    if (/^\s*```/.test(raw)) {
+      fenced = !fenced;
+      // A sample's output ends with its code block.
+      if (!fenced && section === 'expected' && cur?.expected.trim()) section = null;
+      continue;
+    }
     const h = raw.match(HEADING);
     if (h && (h[2] || h[3].trim() === '')) {
       const kind = h[1].toLowerCase().startsWith('input') ? 'input' : 'expected';
@@ -157,6 +165,11 @@ export function parseCases(text) {
       continue;
     }
     if (!cur || !section) continue;
+    if (section === 'expected' && !fenced && cur.expected.trim() && (raw.trim() === '' || /^\s*#{1,6}\s/.test(raw))) {
+      // Outside code blocks, a blank line or a heading after some output ends it ("Output: 6" then prose).
+      section = null;
+      continue;
+    }
     if (/^\s*(?:#{1,4}\s*|\*\*)?\s*(?:explanation|constraints?|notes?|follow[- ]?up|example\s*#?\d*|sample\s*#?\d*)\s*(?:\*\*)?\s*(?:[:：]|$)/i.test(raw)) {
       section = null;
       continue;

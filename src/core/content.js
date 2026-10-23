@@ -17,6 +17,8 @@ import {
   problemRequestPrompt as problemRequestPrompt,
   summarizeInterviews as summarizeInterviews,
 } from "../prep/patterns.js";
+import { startTools } from "../tools/index.js";
+import { toMarkdown as toMarkdown } from "../tools/markdown.js";
   function m(i, e = {}, ...t) {
     let n = document.createElement(i);
     for (let [s, r] of Object.entries(e ?? {}))
@@ -29825,7 +29827,7 @@ ${qe(s)}
           .filter((t) => !e.some((n) => n !== t && n.contains(t)))
           .slice(-4)
           .reverse()
-          .map((t) => t.innerText ?? "");
+          .map((t) => toMarkdown(t));
       }
       async importCases() {
         let e = this.caseList(),
@@ -30769,7 +30771,7 @@ ${this.contextFor(e.file, e.line)}`
       detectPractice(e, t, n) {
         let s = this.project,
           r = s.meta,
-          o = (e?.innerText ?? "").slice(0, 2e4),
+          o = (e ? toMarkdown(e) : "").slice(0, 2e4),
           a = [],
           l = !(s.cases ?? []).length ? parseCases(o) : [];
         l.length &&
@@ -32817,7 +32819,7 @@ ${n}`;
               m("strong", {}, "Recurring mistakes: "),
               c.map(([u, O]) => m("span", { class: "tag" }, `${u} \xD7 ${O}`)),
             )
-          : null,
+          : "",
         this.patternSection(e),
         this.interviewSection(e),
         m("h4", {}, "Exercises"),
@@ -33842,7 +33844,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
         };
       }
       async init() {
-        ((this.prefs = await Oa()),
+        (this.host.style.setProperty("display", isChatRoute() ? "block" : "none"),
+          (this.prefs = await Oa()),
           this.applyGeometry(),
           await this.views.review.load(),
           this.updateBadges(),
@@ -34634,7 +34637,8 @@ ${c.content}`,
         );
       }
       onPageSettled() {
-        (document.getElementById(this.host.id) ||
+        (this.host.style.setProperty("display", isChatRoute() ? "block" : "none"),
+          document.getElementById(this.host.id) ||
           document.body.appendChild(this.host),
           location.pathname !== this.route &&
             ((this.route = location.pathname), this.onRouteChange()),
@@ -34747,6 +34751,7 @@ ${c.content}`,
       quizzes: !0,
       quickReplies: !0,
       lineQuote: !0,
+      tools: !0,
     },
     _k = {
       fontSize: [14, 24],
@@ -34764,6 +34769,7 @@ ${c.content}`,
       "quizzes",
       "quickReplies",
       "lineQuote",
+      "tools",
     ];
   function Qa(i) {
     let e = { ...ba, ...(i && typeof i == "object" ? i : {}) };
@@ -35994,6 +36000,9 @@ ${u}
         !0,
       ));
   }
+  function isChatRoute() {
+    return /^\/(chat\/|new\b|project\/)/.test(location.pathname);
+  }
   var T0 = "claude-java-ide-host";
   function Z0() {
     if (document.getElementById(T0)) return;
@@ -36017,6 +36026,13 @@ ${u}
     (console.info(
       `[Claude Chat Plus] v${chrome.runtime.getManifest?.().version ?? "?"} running on this page.`,
     ),
+      startTools({
+        insert: ei,
+        send: aa,
+        get workspace() {
+          return i;
+        },
+      }),
       P0({ openInWorkspace: (e) => i?.openWithStarter(e) }).catch((e) =>
         console.error(
           "[Claude Java IDE] Could not start chat enhancements:",

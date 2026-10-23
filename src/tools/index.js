@@ -1,1 +1,650 @@
-// placeholder
+// Chat tools for claude.ai: outline + search, prompt library + palette, bookmarks, export.
+// Started by the core (src/core/content.js) with the shared message-box helpers.
+import { conversationMarkdown, allCode, safeFileName, toMarkdown } from './markdown.js';
+import { DEFAULT_PROMPTS, PROMPTS_KEY, normalizePrompts, fillPrompt, needsInput, searchPrompts, newId } from './prompts.js';
+import { listTurns, headings, reveal, conversationId, conversationTitle, isChatPage, isDarkPage, isStreaming, download, copyText } from './page.js';
+import { CSS } from './style.js';
+
+const BOOKMARKS_KEY = 'ccpBookmarks';
+const PREFS_KEY = 'chatPrefs';
+const JUMP_KEY = 'ccpJump';
+
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'value') el.value = v;
+    else if (k === 'hidden') el.hidden = !!v;
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return el;
+}
+
+const store = {
+  async get(key, fallback) {
+    try {
+      return (await chrome.storage.local.get(key))[key] ?? fallback;
+    } catch {
+      return fallback;
+    }
+  },
+  async set(key, value) {
+    try {
+      await chrome.storage.local.set({ [key]: value });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+};
+
+export function startTools(api) {
+  if (document.getElementById('ccp-tools-host')) return null;
+  const tools = new Tools(api);
+  tools.init().catch((e) => console.error('[Claude Chat Plus] Chat tools failed to start:', e));
+  return tools;
+}
+
+class Tools {
+  constructor(api) {
+    this.api = api;
+    this.tab = 'outline';
+    this.enabled = true;
+    this.prompts = DEFAULT_PROMPTS;
+    this.bookmarks = [];
+    this.query = '';
+  }
+
+  async init() {
+    const prefs = await store.get(PREFS_KEY, {});
+    this.enabled = prefs.enabled !== false && prefs.tools !== false;
+    this.prompts = normalizePrompts(await store.get(PROMPTS_KEY, null));
+    this.bookmarks = await store.get(BOOKMARKS_KEY, []);
+    this.tab = (await store.get('ccpToolsTab', 'outline')) || 'outline';
+    this.build();
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local') return;
+      if (changes[PREFS_KEY]) {
+        const p = changes[PREFS_KEY].newValue ?? {};
+        this.enabled = p.enabled !== false && p.tools !== false;
+        this.sync();
+      }
+      if (changes[PROMPTS_KEY]) this.prompts = normalizePrompts(changes[PROMPTS_KEY].newValue);
+      if (changes[BOOKMARKS_KEY]) this.bookmarks = changes[BOOKMARKS_KEY].newValue ?? [];
+      if (!this.panel.hidden) this.render();
+    });
+    let timer = null;
+    new MutationObserver((records) => {
+      if (records.every((r) => this.host.contains(r.target) || r.target === this.host)) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => this.onPageChange(), 400);
+    }).observe(document.body, { childList: true, subtree: true });
+    window.addEventListener('keydown', (e) => this.onKey(e), true);
+    setInterval(() => this.syncShift(), 1000);
+    this.sync();
+    this.resumeJump();
+  }
+
+  // ---------- shell ----------
+
+  build() {
+    this.host = h('div', { id: 'ccp-tools-host' });
+    const root = this.host.attachShadow({ mode: 'open' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(CSS);
+    root.adoptedStyleSheets = [sheet];
+    for (const t of ['keydown', 'keypress', 'keyup']) this.host.addEventListener(t, (e) => e.stopPropagation());
+
+    this.fab = h('button', { class: 'fab', type: 'button', title: 'Chat tools: outline, prompts, bookmarks, export (Alt+Shift+O)', 'aria-label': 'Chat tools', 'aria-expanded': 'false', onClick: () => this.toggle() }, '☰');
+    this.tabButtons = [
+      ['outline', 'Outline'],
+      ['prompts', 'Prompts'],
+      ['bookmarks', 'Bookmarks'],
+      ['export', 'Export'],
+    ].map(([id, label]) => h('button', { class: 'tab', type: 'button', role: 'tab', 'data-tab': id, onClick: () => this.openTab(id) }, label));
+    this.body = h('div', { class: 'body', role: 'tabpanel' });
+    this.toastEl = h('div', { class: 'toast', role: 'status', hidden: true });
+    this.panel = h(
+      'section',
+      { class: 'panel', 'aria-label': 'Chat tools', hidden: true },
+      h('header', { class: 'hdr' }, h('nav', { class: 'tabs', role: 'tablist' }, this.tabButtons), h('button', { class: 'x', type: 'button', 'aria-label': 'Close chat tools', title: 'Close (Esc)', onClick: () => this.close() }, '✕')),
+      this.body,
+      this.toastEl,
+    );
+    this.palette = h('div', { class: 'palette-wrap', hidden: true, onClick: (e) => e.target === this.palette && this.closePalette() });
+    root.append(this.fab, this.panel, this.palette);
+    this.panel.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.close();
+      }
+    });
+    document.body.append(this.host);
+  }
+
+  sync() {
+    const show = this.enabled && isChatPage();
+    this.host.hidden = !show;
+    if (!show) {
+      this.panel.hidden = true;
+      this.palette.hidden = true;
+    }
+    this.host.dataset.theme = isDarkPage() ? 'dark' : 'light';
+    this.syncShift();
+  }
+
+  /** Step aside while the code workspace is open (its panel owns the right edge). */
+  syncShift() {
+    const panel = this.api.workspace?.panel;
+    this.host.toggleAttribute('data-shift', !!panel && !panel.hidden);
+  }
+
+  onPageChange() {
+    if (!document.getElementById('ccp-tools-host')) document.body.append(this.host);
+    const route = location.pathname;
+    if (route !== this.route) {
+      this.route = route;
+      this.query = '';
+    }
+    this.sync();
+    if (!this.panel.hidden && (this.tab === 'outline' || this.tab === 'export')) this.render({ keepScroll: true });
+  }
+
+  onKey(e) {
+    if (!this.enabled || !isChatPage() || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return;
+    if (e.code === 'KeyO') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.toggle();
+    } else if (e.code === 'KeyP') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.openPalette();
+    }
+  }
+
+  toggle() {
+    this.panel.hidden ? this.open() : this.close();
+  }
+
+  open(tab) {
+    if (tab) this.tab = tab;
+    this.sync();
+    this.panel.hidden = false;
+    this.fab.setAttribute('aria-expanded', 'true');
+    this.render();
+    requestAnimationFrame(() => this.body.querySelector('input, button')?.focus());
+  }
+
+  close() {
+    this.panel.hidden = true;
+    this.fab.setAttribute('aria-expanded', 'false');
+    this.fab.focus();
+  }
+
+  openTab(id) {
+    this.tab = id;
+    store.set('ccpToolsTab', id);
+    this.render();
+  }
+
+  toast(text, tone = 'ok') {
+    this.toastEl.textContent = text;
+    this.toastEl.className = `toast ${tone}`;
+    this.toastEl.hidden = false;
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => (this.toastEl.hidden = true), 2600);
+  }
+
+  render({ keepScroll = false } = {}) {
+    for (const b of this.tabButtons) {
+      const on = b.dataset.tab === this.tab;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    }
+    const scroll = keepScroll ? this.body.querySelector('.scroll')?.scrollTop : 0;
+    const active = keepScroll ? this.host.shadowRoot.activeElement : null;
+    const view = { outline: () => this.renderOutline(), prompts: () => this.renderPrompts(), bookmarks: () => this.renderBookmarks(), export: () => this.renderExport() }[this.tab]?.() ?? this.renderOutline();
+    this.body.replaceChildren(view);
+    const sc = this.body.querySelector('.scroll');
+    if (sc && scroll) sc.scrollTop = scroll;
+    if (active?.classList?.contains('search')) {
+      const s = this.body.querySelector('.search');
+      s?.focus();
+      s?.setSelectionRange(s.value.length, s.value.length);
+    }
+  }
+
+  // ---------- outline ----------
+
+  renderOutline() {
+    const turns = listTurns();
+    const search = h('input', {
+      class: 'search',
+      type: 'search',
+      placeholder: 'Search this chat…',
+      'aria-label': 'Search this chat',
+      value: this.query,
+      onInput: () => {
+        this.query = search.value;
+        this.renderOutlineList(list, turns);
+      },
+      onKeydown: (e) => {
+        if (e.key === 'Enter') list.querySelector('.turn button.jump')?.click();
+      },
+    });
+    const list = h('ol', { class: 'scroll outline' });
+    this.renderOutlineList(list, turns);
+    const counts = `${turns.filter((t) => t.role === 'user').length} questions · ${turns.filter((t) => t.role === 'assistant').length} answers`;
+    return h(
+      'div',
+      { class: 'view' },
+      h('div', { class: 'bar' }, search),
+      turns.length ? h('p', { class: 'meta' }, counts, isStreaming() ? ' · Claude is still writing…' : '') : null,
+      turns.length ? list : h('p', { class: 'empty' }, 'No messages on this page yet.'),
+    );
+  }
+
+  renderOutlineList(list, turns) {
+    const q = this.query.trim().toLowerCase();
+    const conv = conversationId();
+    const marked = new Set(this.bookmarks.filter((b) => b.conv === conv).map((b) => b.turn));
+    const items = [];
+    let shown = 0;
+    turns.forEach((t, i) => {
+      const text = t.text;
+      if (q && !text.toLowerCase().includes(q)) return;
+      shown += 1;
+      const first = text.split('\n').find((l) => l.trim()) ?? '';
+      const hs = t.role === 'assistant' ? headings(t.el) : [];
+      const label = q ? snippet(text, q) : first.slice(0, 140);
+      const star = marked.has(i);
+      items.push(
+        h(
+          'li',
+          { class: `turn ${t.role}` },
+          h(
+            'div',
+            { class: 'turn-row' },
+            h('span', { class: 'who', 'aria-hidden': 'true' }, t.role === 'user' ? 'You' : 'Claude'),
+            h('button', { class: 'jump', type: 'button', title: 'Scroll to this message', onClick: () => reveal(t.el) }, q ? highlight(label, q) : label || '(empty)'),
+            h('button', { class: `icon${star ? ' on' : ''}`, type: 'button', 'aria-pressed': String(star), title: star ? 'Remove bookmark' : 'Bookmark this message', 'aria-label': star ? 'Remove bookmark' : 'Bookmark this message', onClick: () => this.toggleBookmark(i, t) }, star ? '★' : '☆'),
+            h('button', { class: 'icon', type: 'button', title: 'Copy as Markdown', 'aria-label': 'Copy this message as Markdown', onClick: async () => this.toast((await copyText(toMarkdown(t.el))) ? 'Copied as Markdown.' : 'Copy failed.', 'ok') }, '⧉'),
+          ),
+          hs.length && !q
+            ? h(
+                'ul',
+                { class: 'heads' },
+                hs.slice(0, 12).map((x) => h('li', { class: `lvl${x.level}` }, h('button', { type: 'button', class: 'jump small', onClick: () => reveal(x.el) }, x.text))),
+              )
+            : null,
+        ),
+      );
+    });
+    list.replaceChildren(...(items.length ? items : [h('li', { class: 'empty' }, q ? `No message contains “${this.query.trim()}”.` : 'No messages yet.')]));
+    if (q) list.prepend(h('li', { class: 'meta' }, `${shown} match${shown === 1 ? '' : 'es'}`));
+  }
+
+  // ---------- bookmarks ----------
+
+  async toggleBookmark(turn, t) {
+    const conv = conversationId();
+    if (!conv) {
+      this.toast('Send a message first: new chats have no address to come back to.', 'warn');
+      return;
+    }
+    const i = this.bookmarks.findIndex((b) => b.conv === conv && b.turn === turn);
+    if (i >= 0) this.bookmarks.splice(i, 1);
+    else
+      this.bookmarks.unshift({
+        id: newId(),
+        conv,
+        title: conversationTitle(),
+        turn,
+        role: t.role,
+        snippet: t.text.replace(/\s+/g, ' ').slice(0, 200),
+        note: '',
+        at: Date.now(),
+      });
+    this.bookmarks = this.bookmarks.slice(0, 500);
+    await store.set(BOOKMARKS_KEY, this.bookmarks);
+    this.toast(i >= 0 ? 'Bookmark removed.' : 'Bookmarked. Find it in the Bookmarks tab from any chat.', 'ok');
+    this.render({ keepScroll: true });
+  }
+
+  renderBookmarks() {
+    const conv = conversationId();
+    if (!this.bookmarks.length)
+      return h('div', { class: 'view' }, h('p', { class: 'empty' }, 'No bookmarks yet. In the Outline tab, press ☆ next to a message to keep it for later: a good explanation, a solution you want to revisit, a question to retry.'));
+    const groups = new Map();
+    for (const b of this.bookmarks) {
+      if (!groups.has(b.conv)) groups.set(b.conv, []);
+      groups.get(b.conv).push(b);
+    }
+    const ordered = [...groups.entries()].sort(([a], [b]) => (b === conv) - (a === conv));
+    return h(
+      'div',
+      { class: 'view' },
+      h(
+        'div',
+        { class: 'scroll' },
+        ordered.map(([c, list]) =>
+          h(
+            'section',
+            { class: 'group' },
+            h('h3', {}, c === conv ? 'This chat' : list[0].title),
+            list.map((b) => {
+              const note = h('input', {
+                class: 'note',
+                type: 'text',
+                placeholder: 'Add a note…',
+                'aria-label': 'Bookmark note',
+                value: b.note ?? '',
+                onChange: async () => {
+                  b.note = note.value.slice(0, 300);
+                  await store.set(BOOKMARKS_KEY, this.bookmarks);
+                },
+              });
+              return h(
+                'div',
+                { class: 'bm' },
+                h('button', { class: 'jump', type: 'button', title: c === conv ? 'Scroll to it' : 'Open that chat and scroll to it', onClick: () => this.goToBookmark(b) }, h('span', { class: 'who' }, b.role === 'user' ? 'You' : 'Claude'), ' ', b.snippet),
+                h('div', { class: 'bm-row' }, note, h('span', { class: 'when' }, new Date(b.at).toLocaleDateString([], { day: 'numeric', month: 'short' })), h('button', { class: 'icon', type: 'button', title: 'Delete bookmark', 'aria-label': 'Delete bookmark', onClick: () => this.deleteBookmark(b.id) }, '✕')),
+              );
+            }),
+          ),
+        ),
+      ),
+    );
+  }
+
+  async deleteBookmark(id) {
+    this.bookmarks = this.bookmarks.filter((b) => b.id !== id);
+    await store.set(BOOKMARKS_KEY, this.bookmarks);
+    this.render({ keepScroll: true });
+  }
+
+  goToBookmark(b) {
+    if (b.conv === conversationId()) {
+      const el = findTurn(b);
+      el ? reveal(el) : this.toast('That message is no longer on the page.', 'warn');
+      return;
+    }
+    try {
+      sessionStorage.setItem(JUMP_KEY, JSON.stringify({ conv: b.conv, turn: b.turn, snippet: b.snippet, at: Date.now() }));
+    } catch {}
+    location.assign(`/chat/${encodeURIComponent(b.conv)}`);
+  }
+
+  resumeJump() {
+    let j = null;
+    try {
+      j = JSON.parse(sessionStorage.getItem(JUMP_KEY) ?? 'null');
+    } catch {}
+    if (!j || j.conv !== conversationId() || Date.now() - j.at > 60000) return;
+    sessionStorage.removeItem(JUMP_KEY);
+    let tries = 0;
+    const tick = () => {
+      const el = findTurn(j);
+      if (el) return setTimeout(() => reveal(el), 300);
+      if (++tries < 40) setTimeout(tick, 250);
+    };
+    tick();
+  }
+
+  // ---------- prompts ----------
+
+  renderPrompts() {
+    const list = h('div', { class: 'scroll' });
+    const draw = () => {
+      list.replaceChildren(
+        ...this.prompts.map((p) =>
+          h(
+            'div',
+            { class: 'prompt' },
+            h('div', { class: 'prompt-hdr' }, h('strong', {}, p.title), h('span', { class: 'spacer' }), h('button', { class: 'btn small', type: 'button', onClick: () => this.usePrompt(p, { send: false }) }, 'Insert'), h('button', { class: 'icon', type: 'button', title: 'Edit', 'aria-label': `Edit ${p.title}`, onClick: () => this.editPrompt(p, list, draw) }, '✎')),
+            h('p', { class: 'prompt-body' }, p.body.length > 160 ? `${p.body.slice(0, 160)}…` : p.body),
+          ),
+        ),
+      );
+    };
+    draw();
+    return h(
+      'div',
+      { class: 'view' },
+      h(
+        'div',
+        { class: 'bar' },
+        h('button', { class: 'btn small primary', type: 'button', onClick: () => this.editPrompt(null, list, draw) }, '+ New prompt'),
+        h('button', { class: 'btn small', type: 'button', title: 'Search and insert from anywhere: Alt+Shift+P', onClick: () => this.openPalette() }, 'Palette ⌥⇧P'),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'btn small ghost', type: 'button', onClick: () => this.resetPrompts() }, 'Restore defaults'),
+      ),
+      h('p', { class: 'meta' }, 'Placeholders: {{selection}} selected text · {{code}} open workspace file · {{input}} asked when you insert.'),
+      list,
+    );
+  }
+
+  editPrompt(p, list, draw) {
+    const title = h('input', { class: 'field', type: 'text', placeholder: 'Title', 'aria-label': 'Prompt title', value: p?.title ?? '' });
+    const body = h('textarea', { class: 'field', rows: '7', placeholder: 'Prompt text. Use {{selection}}, {{code}} or {{input}}.', 'aria-label': 'Prompt text' });
+    body.value = p?.body ?? '';
+    const err = h('p', { class: 'err', role: 'alert' });
+    const save = async () => {
+      if (!title.value.trim() || !body.value.trim()) {
+        err.textContent = 'Give the prompt a title and some text.';
+        return;
+      }
+      if (p) Object.assign(p, { title: title.value.trim(), body: body.value });
+      else this.prompts.unshift({ id: newId(), title: title.value.trim(), body: body.value, uses: 0, last: 0 });
+      await store.set(PROMPTS_KEY, this.prompts);
+      draw();
+      this.toast('Prompt saved.');
+    };
+    const del = async () => {
+      this.prompts = this.prompts.filter((x) => x !== p);
+      await store.set(PROMPTS_KEY, this.prompts);
+      draw();
+      this.toast('Prompt deleted.');
+    };
+    list.replaceChildren(
+      h(
+        'div',
+        { class: 'editor' },
+        title,
+        body,
+        err,
+        h('div', { class: 'bar' }, h('button', { class: 'btn small primary', type: 'button', onClick: save }, 'Save'), h('button', { class: 'btn small', type: 'button', onClick: draw }, 'Cancel'), h('span', { class: 'spacer' }), p ? h('button', { class: 'btn small ghost danger', type: 'button', onClick: del }, 'Delete') : null),
+      ),
+    );
+    title.focus();
+  }
+
+  async resetPrompts() {
+    const custom = this.prompts.filter((p) => !DEFAULT_PROMPTS.some((d) => d.id === p.id));
+    this.prompts = [...custom, ...DEFAULT_PROMPTS.map((p) => ({ ...p, uses: 0, last: 0 }))];
+    await store.set(PROMPTS_KEY, this.prompts);
+    this.render();
+    this.toast(custom.length ? `Defaults restored; your ${custom.length} own prompt${custom.length === 1 ? '' : 's'} kept.` : 'Defaults restored.');
+  }
+
+  currentCode() {
+    const p = this.api.workspace?.project;
+    if (!p) return '';
+    const f = p.files?.find((x) => x.name === p.active) ?? p.files?.[0];
+    return f?.content ?? '';
+  }
+
+  async usePrompt(p, { send = false, selection, input } = {}) {
+    if (needsInput(p.body) && input == null) {
+      this.openPalette({ pick: p, send });
+      return;
+    }
+    const text = fillPrompt(p.body, { selection: selection ?? String(window.getSelection() ?? ''), code: this.currentCode(), input: input ?? '' });
+    try {
+      await this.api.insert(text);
+    } catch (e) {
+      this.toast(e.message, 'error');
+      return;
+    }
+    p.uses = (p.uses ?? 0) + 1;
+    p.last = Date.now();
+    store.set(PROMPTS_KEY, this.prompts);
+    if (send) {
+      const sent = await this.api.send();
+      this.toast(sent ? 'Sent.' : 'Added to the message box. Press Send.', sent ? 'ok' : 'warn');
+    } else this.toast('Added to the message box.');
+  }
+
+  openPalette({ pick = null, send = false } = {}) {
+    if (!this.enabled || !isChatPage()) return;
+    this.sync();
+    const selection = String(window.getSelection() ?? '');
+    let mode = pick ? 'input' : 'search';
+    let chosen = pick;
+    let index = 0;
+    const input = h('input', { class: 'pal-input', type: 'text', 'aria-label': 'Search prompts', autocomplete: 'off' });
+    const hint = h('p', { class: 'pal-hint' });
+    const list = h('ul', { class: 'pal-list', role: 'listbox' });
+    const draw = () => {
+      if (mode === 'input') {
+        input.placeholder = `${chosen.title}: what should {{input}} be? (e.g. "Parking Lot", "graphs")`;
+        hint.textContent = 'Enter: add to message · ⌘/Ctrl+Enter: add and send · Esc: back';
+        list.replaceChildren(h('li', { class: 'pal-preview' }, fillPrompt(chosen.body, { selection, code: '…', input: input.value || '…' }).slice(0, 400)));
+        return;
+      }
+      input.placeholder = 'Search prompts…';
+      hint.textContent = '↑↓ choose · Enter: add to message · ⌘/Ctrl+Enter: add and send · Esc: close';
+      const found = searchPrompts(this.prompts, input.value);
+      index = Math.min(index, Math.max(found.length - 1, 0));
+      list.replaceChildren(
+        ...(found.length
+          ? found.slice(0, 30).map((p, i) =>
+              h(
+                'li',
+                { class: `pal-item${i === index ? ' sel' : ''}`, role: 'option', 'aria-selected': String(i === index), onMousedown: (e) => (e.preventDefault(), choose(p, e.metaKey || e.ctrlKey)) },
+                h('strong', {}, p.title),
+                h('span', {}, p.body.replace(/\s+/g, ' ').slice(0, 110)),
+              ),
+            )
+          : [h('li', { class: 'pal-empty' }, 'No prompt matches. Add one in the Prompts tab.')]),
+      );
+      list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+      this.paletteFound = found;
+    };
+    const choose = async (p, sendNow) => {
+      if (needsInput(p.body)) {
+        chosen = p;
+        mode = 'input';
+        input.value = '';
+        draw();
+        return;
+      }
+      this.closePalette();
+      await this.usePrompt(p, { send: sendNow, selection, input: '' });
+    };
+    input.addEventListener('input', () => {
+      index = 0;
+      draw();
+    });
+    input.addEventListener('keydown', async (e) => {
+      const sendNow = e.metaKey || e.ctrlKey;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (mode === 'input' && !pick) {
+          mode = 'search';
+          input.value = '';
+          draw();
+        } else this.closePalette();
+      } else if (mode === 'search' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        const n = this.paletteFound?.length ?? 0;
+        if (n) index = (index + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+        draw();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (mode === 'input') {
+          if (!input.value.trim()) return;
+          this.closePalette();
+          await this.usePrompt(chosen, { send: sendNow || send, selection, input: input.value });
+        } else if (this.paletteFound?.[index]) await choose(this.paletteFound[index], sendNow);
+      }
+    });
+    this.palette.replaceChildren(h('div', { class: 'palette', role: 'dialog', 'aria-label': 'Insert a saved prompt' }, input, list, hint));
+    this.palette.hidden = false;
+    draw();
+    requestAnimationFrame(() => input.focus());
+  }
+
+  closePalette() {
+    this.palette.hidden = true;
+    this.palette.replaceChildren();
+  }
+
+  // ---------- export ----------
+
+  renderExport() {
+    const turns = listTurns();
+    const code = allCode(turns);
+    const words = turns.reduce((n, t) => n + (t.text.match(/\S+/g)?.length ?? 0), 0);
+    const md = () => conversationMarkdown({ title: conversationTitle(), url: location.href, turns });
+    const codeText = () => code.map((c) => `// ---- ${c.role === 'user' ? 'You' : 'Claude'}, message ${c.turn}${c.lang ? ` (${c.lang})` : ''} ----\n${c.text}`).join('\n\n');
+    const json = () =>
+      JSON.stringify(
+        { title: conversationTitle(), url: location.href, exportedAt: new Date().toISOString(), messages: turns.map((t) => ({ role: t.role, markdown: toMarkdown(t.el) })) },
+        null,
+        2,
+      );
+    const act = (label, help, fn) => h('div', { class: 'act' }, h('button', { class: 'btn small', type: 'button', disabled: !turns.length, onClick: fn }, label), h('span', {}, help));
+    return h(
+      'div',
+      { class: 'view' },
+      h('p', { class: 'meta' }, turns.length ? `${turns.length} messages · ${code.length} code block${code.length === 1 ? '' : 's'} · about ${words.toLocaleString()} words` : 'Nothing to export on this page yet.'),
+      isStreaming() ? h('p', { class: 'warn' }, 'Claude is still writing. Export after the answer finishes to include all of it.') : null,
+      h(
+        'div',
+        { class: 'scroll acts' },
+        act('Copy as Markdown', 'Whole chat, headings, lists, tables and code kept.', async () => this.toast((await copyText(md())) ? 'Chat copied as Markdown.' : 'Copy failed.')),
+        act('Download .md', 'Save the chat as a Markdown file (Obsidian, Notion, GitHub).', () => {
+          download(safeFileName(conversationTitle(), 'md'), md());
+          this.toast('Downloading.');
+        }),
+        act('Copy all code', `${code.length} block${code.length === 1 ? '' : 's'}, each labelled with where it came from.`, async () => (code.length ? this.toast((await copyText(codeText())) ? 'All code copied.' : 'Copy failed.') : this.toast('No code blocks in this chat.', 'warn'))),
+        act('Download .json', 'Structured export (role + Markdown per message) for scripts.', () => {
+          download(safeFileName(conversationTitle(), 'json'), json(), 'application/json');
+          this.toast('Downloading.');
+        }),
+      ),
+    );
+  }
+}
+
+function findTurn(b) {
+  const turns = listTurns();
+  const key = (b.snippet ?? '').slice(0, 80);
+  const byText = key && turns.find((t) => t.text.replace(/\s+/g, ' ').startsWith(key));
+  return byText?.el ?? turns[b.turn]?.el ?? null;
+}
+
+function snippet(text, q) {
+  const flat = text.replace(/\s+/g, ' ');
+  const i = flat.toLowerCase().indexOf(q);
+  const start = Math.max(0, i - 50);
+  return `${start ? '…' : ''}${flat.slice(start, i + q.length + 90)}${i + q.length + 90 < flat.length ? '…' : ''}`;
+}
+
+function highlight(text, q) {
+  const out = [];
+  const lower = text.toLowerCase();
+  let from = 0;
+  for (let i = lower.indexOf(q); i !== -1; i = lower.indexOf(q, from)) {
+    out.push(text.slice(from, i), h('mark', {}, text.slice(i, i + q.length)));
+    from = i + q.length;
+  }
+  out.push(text.slice(from));
+  return out;
+}

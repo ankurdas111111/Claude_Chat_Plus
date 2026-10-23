@@ -1,0 +1,95 @@
+// claude.ai page adapter for the chat tools. Every selector the tools depend on lives here.
+
+export const USER_SEL = '[data-testid="user-message"]';
+export const ASSISTANT_SEL = [
+  '[data-testid="assistant-message"]',
+  '.font-claude-response',
+  '.font-claude-message',
+  '[data-is-streaming]',
+].join(', ');
+const OWN_HOSTS = '#claude-java-ide-host, #ccp-tools-host, cx-quiz';
+
+export function conversationId() {
+  return location.pathname.match(/\/chat\/([^/?#]+)/)?.[1] ?? null;
+}
+
+export function isChatPage() {
+  return /^\/(chat\/|new\b|project\/)/.test(location.pathname);
+}
+
+export function conversationTitle() {
+  const t = document.title.replace(/\s*[-–|]\s*Claude\s*$/i, '').trim();
+  return t && !/^claude$/i.test(t) ? t : 'Claude conversation';
+}
+
+/** Conversation turns in page order: [{ role, el, text }]. Nested matches collapse to the outermost. */
+export function listTurns() {
+  const all = [...document.querySelectorAll(`${USER_SEL}, ${ASSISTANT_SEL}`)].filter((el) => !el.closest(OWN_HOSTS));
+  const outer = all.filter((el) => !all.some((o) => o !== el && o.contains(el)));
+  return outer.map((el) => ({
+    role: el.matches(USER_SEL) || el.querySelector(USER_SEL) ? 'user' : 'assistant',
+    el,
+    get text() {
+      return (el.innerText ?? el.textContent ?? '').trim();
+    },
+  }));
+}
+
+export function isStreaming() {
+  return !!document.querySelector('[data-is-streaming="true"]');
+}
+
+/** Headings inside an assistant turn, for the outline. */
+export function headings(el) {
+  return [...el.querySelectorAll('h1, h2, h3')]
+    .filter((h) => !h.closest('pre'))
+    .map((h) => ({ el: h, level: Number(h.tagName[1]), text: h.textContent.trim() }))
+    .filter((h) => h.text);
+}
+
+/** Smoothly scroll a message into view and flash it so the eye finds it. */
+export function reveal(el) {
+  el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  const prev = el.style.outline;
+  const prevOffset = el.style.outlineOffset;
+  el.style.outline = '2px solid #c96442';
+  el.style.outlineOffset = '4px';
+  setTimeout(() => {
+    el.style.outline = prev;
+    el.style.outlineOffset = prevOffset;
+  }, 1600);
+}
+
+export function isDarkPage() {
+  const root = document.documentElement;
+  if (root.dataset.mode === 'dark' || root.classList.contains('dark')) return true;
+  if (root.dataset.mode === 'light') return false;
+  const bg = getComputedStyle(document.body).backgroundColor.match(/\d+(\.\d+)?/g)?.map(Number);
+  if (!bg || (bg.length === 4 && bg[3] === 0)) return matchMedia('(prefers-color-scheme: dark)').matches;
+  const [r, g, b] = bg;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+}
+
+export function download(name, text, type = 'text/markdown') {
+  const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = Object.assign(document.createElement('textarea'), { value: text });
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  }
+}

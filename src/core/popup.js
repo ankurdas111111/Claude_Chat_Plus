@@ -62,6 +62,7 @@
       quizzes: !0,
       quickReplies: !0,
       lineQuote: !0,
+      tools: !0,
     },
     L = {
       fontSize: [14, 24],
@@ -79,6 +80,7 @@
       "quizzes",
       "quickReplies",
       "lineQuote",
+      "tools",
     ];
   function k(e) {
     let t = { ...l, ...(e && typeof e == "object" ? e : {}) };
@@ -133,6 +135,7 @@
       "quizzes",
       "quickReplies",
       "lineQuote",
+      "tools",
     ],
     x = ["theme", "font"],
     O = {

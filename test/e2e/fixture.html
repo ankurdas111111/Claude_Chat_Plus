@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sum of N numbers - Claude</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #faf9f5; color: #29261f; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 160px; height: 100vh; overflow: auto; box-sizing: border-box; }
+  [data-testid="user-message"] { background: #f0eee6; border-radius: 12px; padding: 10px 14px; margin: 18px 0; }
+  pre { background: #1e1e1e; color: #ddd; padding: 12px; border-radius: 8px; overflow: auto; }
+  fieldset { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); width: min(720px, 90vw); border: 1px solid #ccc; border-radius: 16px; background: #fff; padding: 10px; display: flex; gap: 8px; }
+  .ProseMirror { flex: 1; min-height: 40px; outline: none; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<main>
+  <div data-testid="user-message"><p>Give me an exercise on summing numbers from stdin, with starter code. Don't give the solution.</p></div>
+  <div class="font-claude-response" data-is-streaming="false">
+    <h2>Exercise: Sum of N numbers</h2>
+    <p>Your task: implement a program that reads <code>n</code> and then <code>n</code> integers, and prints their sum.</p>
+    <h3>Examples</h3>
+    <p>Example 1:</p>
+    <pre><code>Input:
+3
+1 2 3
+Output:
+6</code></pre>
+    <p>Example 2:</p>
+    <pre><code>Input:
+2
+-5 10
+Output:
+5</code></pre>
+    <h3>Starter code</h3>
+    <p>Here is the starter code:</p>
+    <pre><code class="language-java">import java.util.*;
+
+public class Main {
+    static long sum(int[] a) {
+        // TODO: your code here
+        return 0;
+    }
+
+    public static void main(String[] args) {
+        Scanner in = new Scanner(System.in);
+        int n = in.nextInt();
+        int[] a = new int[n];
+        for (int i = 0; i &lt; n; i++) a[i] = in.nextInt();
+        System.out.println(sum(a));
+    }
+}</code></pre>
+    <ul><li>Read input with a <strong>Scanner</strong></li><li>Watch out for <em>overflow</em><ul><li>use long</li></ul></li></ul>
+    <table><thead><tr><th>n</th><th>sum</th></tr></thead><tbody><tr><td>3</td><td>6</td></tr></tbody></table>
+  </div>
+  <div data-testid="user-message"><p>What is a sliding window?</p></div>
+  <div class="font-claude-response" data-is-streaming="false">
+    <h2>Sliding window</h2>
+    <p>A sliding window keeps a range <code>[left, right]</code> over an array and moves it instead of recomputing.</p>
+    <h2>When to use it</h2>
+    <p>Longest substring problems, fixed-size subarray sums.</p>
+  </div>
+</main>
+<fieldset>
+  <div class="ProseMirror" contenteditable="true" role="textbox" aria-label="Write your prompt to Claude"></div>
+  <button type="button" aria-label="Send message">Send</button>
+</fieldset>
+<script>
+  // Minimal composer behaviour: paste/insertText land as text; Send records the message.
+  const box = document.querySelector('.ProseMirror');
+  box.addEventListener('paste', (e) => {
+    e.preventDefault();
+    document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+  });
+  document.querySelector('[aria-label="Send message"]').addEventListener('click', () => {
+    window.__sent = (window.__sent || []).concat(box.innerText);
+    box.textContent = '';
+  });
+</script>
+</body>
+</html>

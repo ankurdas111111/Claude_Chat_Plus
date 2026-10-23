@@ -53,6 +53,12 @@ if [[ -n "$REAL_HOME" && -x "$REAL_HOME/bin/java" ]]; then
 else
   JAVA="$(dirname "$JAVAC")/java"
 fi
+# Homebrew: prefer the stable opt/<formula> link over the versioned Cellar path, so the runner
+# survives `brew upgrade` (the Cellar folder of the old version is deleted on upgrade).
+if [[ "$JAVA" =~ ^(.*)/Cellar/([^/]+)/[^/]+/(.*)$ ]]; then
+  STABLE="${BASH_REMATCH[1]}/opt/${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
+  if [[ -x "$STABLE" ]]; then JAVA="$STABLE"; fi
+fi
 VERSION="$("$JAVAC" -version 2>&1 | grep -oE '[0-9]+' | head -1)"
 if [[ -n "$VERSION" && "$VERSION" -lt 17 ]]; then
   echo "Found JDK $VERSION at $JAVAC, but the runner needs JDK 17 or newer." >&2

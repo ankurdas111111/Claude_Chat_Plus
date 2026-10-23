@@ -84,6 +84,47 @@ Input format: n then n numbers.
   assert.deepEqual(got[0], { input: '2\n4 5', expected: '9' });
 });
 
+test('parseCases: output stops at the end of its code block or at following prose', () => {
+  const md = `## Examples
+
+Example 1:
+
+\`\`\`
+Input:
+3
+1 2 3
+Output:
+6
+\`\`\`
+
+Example 2:
+
+\`\`\`
+Input:
+2
+-5 10
+Output:
+5
+\`\`\`
+
+### Starter code
+
+Here is the starter code:
+
+\`\`\`java
+public class Main {}
+\`\`\``;
+  assert.deepEqual(parseCases(md), [
+    { input: '3\n1 2 3', expected: '6' },
+    { input: '2\n-5 10', expected: '5' },
+  ]);
+  const plain = 'Input:\n4\nOutput:\n24\n\nWe multiply all numbers.\nInput:\n1\nOutput:\n1';
+  assert.deepEqual(parseCases(plain), [
+    { input: '4', expected: '24' },
+    { input: '1', expected: '1' },
+  ]);
+});
+
 test('casesReport lists failures with expected vs got', () => {
   const cases = [{ input: '1', expected: '1' }, { input: '2\n3', expected: '5' }];
   const judged = [judgeCase({ exitCode: 0, stdout: '1' }, '1'), judgeCase({ exitCode: 0, stdout: '6' }, '5')];
