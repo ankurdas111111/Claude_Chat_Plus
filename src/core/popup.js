@@ -306,6 +306,17 @@
       }),
       Object.assign(document.createElement("li"), { className: "info", textContent: "Report saved to Downloads as claude-chat-plus-check.json" }),
     );
+    // Downloads can be off-limits to other apps (macOS privacy): offer the report on the clipboard too.
+    let copy = Object.assign(document.createElement("button"), { type: "button", textContent: "Copy report" });
+    copy.addEventListener("click", async () => {
+      try {
+        (await navigator.clipboard.writeText(JSON.stringify(res.report, null, 2)), (copy.textContent = "Copied: paste it to Claude"));
+      } catch {
+        copy.textContent = "Copy failed";
+      }
+    });
+    let li = document.createElement("li");
+    (li.append(copy), list.append(li));
   }
   function $() {
     a("allowSite").addEventListener("click", async () => {
