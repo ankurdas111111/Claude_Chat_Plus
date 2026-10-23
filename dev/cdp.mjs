@@ -14,7 +14,7 @@ function endpoint() {
   const [port, wsPath] = fs.readFileSync(f, 'utf8').trim().split('\n');
   return `ws://127.0.0.1:${port}${wsPath}`;
 }
-const browser = await chromium.connectOverCDP(endpoint(), { timeout: 60000 });
+const browser = await chromium.connectOverCDP(endpoint(), { timeout: 180000 });
 const ctx = browser.contexts()[0];
 const pages = browser.contexts().flatMap((c) => c.pages());
 const page = pages.find((p) => /^https:\/\/claude\.ai\/(new|chat\/)/.test(p.url())) ?? pages.find((p) => p.url().startsWith('https://claude.ai')) ?? null;

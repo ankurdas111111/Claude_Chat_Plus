@@ -18,6 +18,7 @@ import {
   summarizeInterviews as summarizeInterviews,
 } from "../prep/patterns.js";
 import { startTools } from "../tools/index.js";
+import { selfCheck } from "../tools/selfcheck.js";
 import { toMarkdown as toMarkdown } from "../tools/markdown.js";
   function m(i, e = {}, ...t) {
     let n = document.createElement(i);
@@ -36014,6 +36015,16 @@ ${u}
     }
     try {
       chrome.runtime.onMessage.addListener((e, t, n) => {
+        if (e?.type === "self-check")
+          return (
+            selfCheck(
+              { findComposer: Ms, findSend: pk, codeBlocks: Mi, detectExercise: pd },
+              { save: e.save !== !1 },
+            )
+              .then((s) => n({ ok: !0, report: s }))
+              .catch((s) => n({ ok: !1, error: String(s?.message ?? s) })),
+            !0
+          );
         (e?.type === "toggle-workspace" && i?.togglePanel(),
           e?.type === "ping" &&
             n({

@@ -265,10 +265,12 @@
       return;
     }
     r?.ok
-      ? o(
+      ? (o(
           `Running (v${r.version}).${r.workspace ? "" : " The workspace failed to start: see the page console."}`,
           r.workspace ? "ok" : "warn",
-        )
+        ),
+        (a("checkPage").hidden = !1),
+        (a("checkPage").onclick = () => checkPage(t.id)))
       : (o(
           "Not running on this tab yet. Refresh it (needed after installing or updating).",
           "warn",
@@ -279,6 +281,31 @@
             o("Refreshing\u2026 open this popup again in a few seconds.", ""),
             (a("reloadTab").hidden = !0));
         }));
+  }
+  // "Check this page": the content script tests its selectors and parsers on the live page.
+  async function checkPage(tabId) {
+    let list = a("checkResults");
+    ((a("checkPage").disabled = !0), (list.hidden = !1), list.replaceChildren(Object.assign(document.createElement("li"), { textContent: "Checking\u2026" })));
+    let res = null;
+    try {
+      res = await chrome.tabs.sendMessage(tabId, { type: "self-check" });
+    } catch (err) {
+      res = { ok: !1, error: err.message };
+    }
+    a("checkPage").disabled = !1;
+    if (!res?.ok) {
+      list.replaceChildren(Object.assign(document.createElement("li"), { className: "bad", textContent: `Check failed: ${res?.error ?? "no answer (refresh the tab)"}` }));
+      return;
+    }
+    list.replaceChildren(
+      ...res.report.checks.map((c) => {
+        let li = document.createElement("li");
+        li.className = c.ok === !0 ? "good" : c.ok === !1 ? "bad" : "info";
+        li.textContent = `${c.ok === !0 ? "\u2713" : c.ok === !1 ? "\u2717" : "\u2013"} ${c.name}${c.detail ? `: ${c.detail}` : ""}`;
+        return li;
+      }),
+      Object.assign(document.createElement("li"), { className: "info", textContent: "Report saved to Downloads as claude-chat-plus-check.json" }),
+    );
   }
   function $() {
     a("allowSite").addEventListener("click", async () => {

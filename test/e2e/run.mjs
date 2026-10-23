@@ -89,6 +89,21 @@ await check('chat page: content script running, no page errors', async () => {
   assert(await tools.locator('.fab').isVisible(), 'tools button not visible');
 });
 
+await check('self-check (popup "Check this page") passes on a claude.ai-shaped chat', async () => {
+  const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker', { timeout: 10000 }));
+  const res = await sw.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'https://claude.ai/*' });
+    return chrome.tabs.sendMessage(tab.id, { type: 'self-check', save: false });
+  });
+  assert(res?.ok, `self-check failed: ${JSON.stringify(res)}`);
+  const bad = res.report.checks.filter((c) => c.ok === false);
+  fs.writeFileSync(path.join(shots, 'self-check.json'), JSON.stringify(res.report, null, 2));
+  assert(!bad.length, bad.map((c) => `${c.name}: ${c.detail}`).join('\n'));
+  const names = res.report.checks.filter((c) => c.ok).map((c) => c.name);
+  for (const n of ['Message box found', 'Send button found', 'Messages detected', 'Markdown export keeps code blocks', 'Java runner'])
+    assert(names.includes(n), `${n} not passing; got ${names.join(', ')}`);
+});
+
 await check('outline lists every turn with headings; search filters and highlights', async () => {
   await page.keyboard.press('Alt+Shift+KeyO');
   const panel = tools.locator('.panel');

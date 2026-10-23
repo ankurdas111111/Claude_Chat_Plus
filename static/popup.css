@@ -184,3 +184,10 @@ body.disabled section { opacity: 0.5; }
 .runner-help summary { cursor: pointer; margin-top: 8px; font-size: 12px; }
 .runner-help ol { margin: 6px 0; padding-left: 18px; font-size: 12px; }
 .runner-help code { font-size: 11px; background: var(--soft); padding: 0 3px; border-radius: 3px; }
+
+.check-results { list-style: none; margin: 8px 0 0; padding: 0; font-size: 12px; line-height: 1.4; max-height: 260px; overflow: auto; }
+.check-results li { padding: 2px 0; overflow-wrap: anywhere; }
+.check-results .good { color: #1e7a3c; }
+.check-results .bad { color: #b42318; font-weight: 600; }
+.check-results .info { color: #6b6b6b; }
+@media (prefers-color-scheme: dark) { .check-results .good { color: #7fcf8d; } .check-results .bad { color: #f19a9a; } .check-results .info { color: #a8a397; } }
