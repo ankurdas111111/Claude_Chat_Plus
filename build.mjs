@@ -1,5 +1,6 @@
 // Builds the unpacked extension into build/.
-//   src/core/*.js   the original workspace bundle (de-minified, edited in place) -> minified copies
+//   src/core/content.js  the original workspace (de-minified ES module, edited in place) + src/prep -> content.js
+//   src/core/{popup,service-worker}.js -> minified copies
 //   src/tools/      new chat tools + interview-prep modules -> tools.js (esbuild IIFE)
 //   static/         manifest, popup html/css
 //   native-host/    Java runner + installers
@@ -20,11 +21,22 @@ for (const f of fs.readdirSync(path.join(root, 'static'))) {
 }
 fs.cpSync(path.join(root, 'native-host'), path.join(out, 'native-host'), { recursive: true });
 
-for (const f of ['content.js', 'popup.js', 'service-worker.js']) {
+for (const f of ['popup.js', 'service-worker.js']) {
   const src = fs.readFileSync(path.join(root, 'src/core', f), 'utf8');
   const { code } = await esbuild.transform(src, { minify, target: 'chrome110', charset: 'utf8' });
   fs.writeFileSync(path.join(out, f), code);
 }
+
+await esbuild.build({
+  entryPoints: [path.join(root, 'src/core/content.js')],
+  bundle: true,
+  format: 'iife',
+  target: 'chrome110',
+  charset: 'utf8',
+  minify,
+  outfile: path.join(out, 'content.js'),
+  logLevel: 'warning',
+});
 
 await esbuild.build({
   entryPoints: [path.join(root, 'src/tools/index.js')],

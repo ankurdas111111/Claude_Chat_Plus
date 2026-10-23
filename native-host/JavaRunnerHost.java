@@ -5,9 +5,11 @@
 // listed in the host manifest, and only when you press Compile / Run / Test.
 //
 // Protocol: Chrome native messaging (4-byte little-endian length + UTF-8 JSON, on stdin/stdout).
-// Request:  {"action":"ping"|"compile"|"run"|"test", "files":[{"name":"A.java","content":"..."}],
-//            "mainClass":"pkg.Main", "tests":["pkg.FooTest"], "stdin":"", "timeoutMs":10000}
-// Response: {"ok":true, "javaVersion":"21", "compile":{...}, "run":{...}, "tests":[...]}
+// Request:  {"action":"ping"|"compile"|"run"|"test"|"cases", "files":[{"name":"A.java","content":"..."}],
+//            "mainClass":"pkg.Main", "tests":["pkg.FooTest"], "stdin":"", "timeoutMs":10000,
+//            "cases":[{"stdin":"..."}]}
+// Response: {"ok":true, "javaVersion":"21", "actions":[...], "compile":{...}, "run":{...}, "tests":[...], "cases":[...]}
+// "cases" compiles once and runs mainClass once per case (stdin), returning one run result per case.
 //
 // Safety limits: file names must be plain Java identifiers + ".java"; at most 60 files and 2 MB
 // of source; each program run is killed after its timeout (max 30 s); each output stream is
@@ -34,6 +36,10 @@ public class JavaRunnerHost {
     static final int MAX_OUTPUT_CHARS = 64 * 1024;
     static final long DEFAULT_TIMEOUT_MS = 10_000;
     static final long MAX_TIMEOUT_MS = 30_000;
+    static final int MAX_CASES = 50;
+    static final int MAX_CASE_OUTPUT_CHARS = 12 * 1024; // Chrome caps host replies at 1 MB
+    static final long MAX_CASES_TOTAL_MS = 120_000;
+    static final List<String> ACTIONS = List.of("ping", "compile", "run", "test", "cases");
     static final Pattern FILE_NAME = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*\\.java");
     static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
     static final Pattern MAIN_METHOD = Pattern.compile("static\\s+(?:public\\s+)?void\\s+main\\s*\\(|public\\s+static\\s+void\\s+main\\s*\\(");
@@ -87,6 +93,7 @@ public class JavaRunnerHost {
         res.put("javaVersion", System.getProperty("java.version"));
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         res.put("javacAvailable", compiler != null);
+        res.put("actions", ACTIONS);
         if (action.equals("ping")) return res;
 
         if (compiler == null) {
@@ -126,7 +133,7 @@ public class JavaRunnerHost {
 
             long timeout = timeoutOf(req);
             String stdin = String.valueOf(req.getOrDefault("stdin", ""));
-            if (action.equals("run")) {
+            if (action.equals("run") || action.equals("cases")) {
                 Object requested = req.get("mainClass");
                 String mainClass = requested instanceof String s && !s.isBlank() ? s
                         : (mainCandidates.size() == 1 ? mainCandidates.get(0) : null);
@@ -135,12 +142,32 @@ public class JavaRunnerHost {
                             ? "No class has a main method. Add: public static void main(String[] args)"
                             : "Several classes have a main method; choose one: " + String.join(", ", mainCandidates));
                 }
-                res.put("run", execute(out, mainClass, stdin, timeout));
+                if (action.equals("run")) {
+                    res.put("run", execute(out, mainClass, stdin, timeout, MAX_OUTPUT_CHARS));
+                } else {
+                    List<Object> cases = (List<Object>) req.getOrDefault("cases", List.of());
+                    if (cases.size() > MAX_CASES) return fail(res, "Too many test cases (max " + MAX_CASES + ").");
+                    List<Map<String, Object>> results = new ArrayList<>();
+                    long started = System.nanoTime();
+                    for (Object c : cases) {
+                        Map<String, Object> r;
+                        if ((System.nanoTime() - started) / 1_000_000 > MAX_CASES_TOTAL_MS) {
+                            r = new LinkedHashMap<>();
+                            r.put("skipped", true);
+                            r.put("stderr", "Not run: the cases together took longer than " + MAX_CASES_TOTAL_MS / 1000 + " s.");
+                        } else {
+                            Object in = c instanceof Map<?, ?> m ? m.get("stdin") : null;
+                            r = execute(out, mainClass, in == null ? "" : String.valueOf(in), timeout, MAX_CASE_OUTPUT_CHARS);
+                        }
+                        results.add(r);
+                    }
+                    res.put("cases", results);
+                }
             } else if (action.equals("test")) {
                 List<Object> requestedTests = (List<Object>) req.getOrDefault("tests", List.of());
                 List<Map<String, Object>> results = new ArrayList<>();
                 for (Object t : requestedTests) {
-                    Map<String, Object> r = execute(out, String.valueOf(t), "", timeout);
+                    Map<String, Object> r = execute(out, String.valueOf(t), "", timeout, MAX_OUTPUT_CHARS);
                     r.put("className", String.valueOf(t));
                     r.put("passed", Integer.valueOf(0).equals(r.get("exitCode")) && !Boolean.TRUE.equals(r.get("timedOut")));
                     results.add(r);
@@ -199,15 +226,15 @@ public class JavaRunnerHost {
         return result;
     }
 
-    static Map<String, Object> execute(Path classes, String mainClass, String stdin, long timeoutMs) throws Exception {
+    static Map<String, Object> execute(Path classes, String mainClass, String stdin, long timeoutMs, int maxChars) throws Exception {
         String javaBin = Paths.get(System.getProperty("java.home"), "bin", isWindows() ? "java.exe" : "java").toString();
         ProcessBuilder pb = new ProcessBuilder(javaBin, "-ea", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-cp", classes.toString(), mainClass);
         pb.directory(classes.toFile());
         pb.environment().remove("JAVA_TOOL_OPTIONS"); // keep JVM banner noise out of program output
         long start = System.nanoTime();
         Process p = pb.start();
-        StreamCollector out = new StreamCollector(p.getInputStream());
-        StreamCollector err = new StreamCollector(p.getErrorStream());
+        StreamCollector out = new StreamCollector(p.getInputStream(), maxChars);
+        StreamCollector err = new StreamCollector(p.getErrorStream(), maxChars);
         out.start();
         err.start();
         try (OutputStream pin = p.getOutputStream()) {
@@ -249,10 +276,12 @@ public class JavaRunnerHost {
     static final class StreamCollector extends Thread {
         private final InputStream in;
         private final StringBuilder sb = new StringBuilder();
+        private final int max;
         private boolean truncated;
 
-        StreamCollector(InputStream in) {
+        StreamCollector(InputStream in, int max) {
             this.in = in;
+            this.max = max;
             setDaemon(true);
         }
 
@@ -263,7 +292,7 @@ public class JavaRunnerHost {
                 int n;
                 while ((n = r.read(buf)) != -1) {
                     synchronized (sb) {
-                        int room = MAX_OUTPUT_CHARS - sb.length();
+                        int room = max - sb.length();
                         if (room > 0) sb.append(buf, 0, Math.min(n, room));
                         if (n > room) truncated = true;
                     }
@@ -275,7 +304,7 @@ public class JavaRunnerHost {
 
         String text() {
             synchronized (sb) {
-                return truncated ? sb + "\n[output truncated at 64 KB]" : sb.toString();
+                return truncated ? sb + "\n[output truncated at " + max / 1024 + " KB]" : sb.toString();
             }
         }
     }
