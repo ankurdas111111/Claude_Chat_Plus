@@ -100,7 +100,7 @@ await check('self-check (popup "Check this page") passes on a claude.ai-shaped c
   fs.writeFileSync(path.join(shots, 'self-check.json'), JSON.stringify(res.report, null, 2));
   assert(!bad.length, bad.map((c) => `${c.name}: ${c.detail}`).join('\n'));
   const names = res.report.checks.filter((c) => c.ok).map((c) => c.name);
-  for (const n of ['Message box found', 'Send button found', 'Messages detected', 'Markdown export keeps code blocks', 'Java runner'])
+  for (const n of ['Message box found', 'Send button found', 'Messages detected', 'Markdown export keeps code blocks', 'Reading styles on', 'Code blocks enhanced (line numbers, wrap, toolbar)', 'Questions found in the last answer', 'Answer cards shown', 'Java runner'])
     assert(names.includes(n), `${n} not passing; got ${names.join(', ')}`);
 });
 
@@ -110,7 +110,7 @@ await check('outline lists every turn with headings; search filters and highligh
   await panel.waitFor({ state: 'visible', timeout: 3000 });
   await tools.locator('.tab[data-tab="outline"]').click();
   const turns = tools.locator('.outline > .turn');
-  assert((await turns.count()) === 4, `expected 4 turns, got ${await turns.count()}`);
+  assert((await turns.count()) === 6, `expected 6 turns, got ${await turns.count()}`);
   const heads = await tools.locator('.heads button').allInnerTexts();
   assert(heads.includes('Exercise: Sum of N numbers') && heads.includes('When to use it'), `headings: ${heads}`);
   await tools.locator('.search').fill('sliding');
@@ -178,17 +178,67 @@ await check('palette asks for {{input}} and Ctrl+Enter sends', async () => {
   assert(sent.some((s) => s.includes('design Parking Lot')), `sent: ${JSON.stringify(sent)}`);
 });
 
-await check('workspace: lesson detection imports both sample cases, DSA track and pattern', async () => {
-  await ws.locator('#launch').click();
+await check('readability: reading styles, width containers and code-block toolbars are applied', async () => {
+  const r = await page.evaluate(() => ({
+    on: document.documentElement.hasAttribute('data-cx-on'),
+    pres: document.querySelectorAll('main pre').length,
+    cxPres: document.querySelectorAll('main pre.cx-pre').length,
+    toolbars: document.querySelectorAll('cx-code-toolbar').length,
+    font: getComputedStyle(document.querySelector('.font-claude-response p')).fontSize,
+  }));
+  assert(r.on, 'html[data-cx-on] missing');
+  assert(r.cxPres === r.pres && r.toolbars === r.pres, JSON.stringify(r));
+  assert(r.font === '17px', `paragraph font ${r.font}`);
+});
+
+await check('inline answers: answer card for the quiz, choices and open answers are sent to Claude', async () => {
+  const card = page.locator('cx-quiz');
+  await card.first().waitFor({ timeout: 5000 });
+  const qs = card.locator('li.q');
+  assert((await qs.count()) === 4, `questions: ${await qs.count()}`);
+  await card.locator('label.opt', { hasText: 'Default methods' }).click();
+  await card.locator('label.opt', { hasText: 'One' }).first().click();
+  await card.locator('label.opt', { hasText: 'True' }).click();
+  await card.locator('textarea').nth(3).fill('When subclasses share state or code.');
+  await page.screenshot({ path: path.join(shots, 'quiz.png') });
+  await card.getByRole('button', { name: 'Send answers' }).click();
+  await page.waitForTimeout(800);
+  const sent = (await page.evaluate(() => window.__sent ?? [])).pop() ?? '';
+  assert(/Q1\. .*\nAnswer: B\) Default methods/.test(sent), sent.slice(0, 400));
+  assert(/Answer: True/.test(sent) && /share state or code/.test(sent), sent.slice(0, 600));
+});
+
+await check('▶ Run in the chat: a loose Java snippet is wrapped, compiled and run locally', async () => {
+  const tb = page.locator('cx-code-toolbar').last();
+  await tb.getByRole('button', { name: '▶ Run' }).click();
+  const out = page.locator('cx-run .box');
+  await out.locator('.status.ok, .status.err').waitFor({ timeout: 30000 });
+  const text = await out.innerText();
+  await page.screenshot({ path: path.join(shots, 'run-inline.png') });
+  assert(/✓ exit 0/.test(text) && text.includes('[1, 2, 3]'), text.slice(0, 300));
+});
+
+await check('▶ Run is offered on Java blocks only (not on Input/Output examples)', async () => {
+  const visible = await page.locator('cx-code-toolbar').evaluateAll((els) => els.map((e) => !e.shadowRoot.querySelector('[data-act="run"]').hidden));
+  assert(JSON.stringify(visible) === JSON.stringify([false, false, true, true]), JSON.stringify(visible));
+});
+
+await check('workspace: compile and run the starter with input', async () => {
+  // the exercise's starter block (third code block) -> Open in workspace
+  await page.locator('cx-code-toolbar').nth(2).getByRole('button', { name: 'Open in workspace' }).click();
   await ws.locator('#panel').waitFor({ state: 'visible' });
   await page.waitForTimeout(1500);
-  await ws.locator('.btab', { hasText: 'Cases' }).click();
-  const cases = ws.locator('.case');
-  assert((await cases.count()) === 2, `cases: ${await cases.count()}`);
-  const inputs = await ws.locator('.case-in').evaluateAll((els) => els.map((e) => e.value));
-  assert(inputs[0] === '3\n1 2 3' && inputs[1] === '2\n-5 10', JSON.stringify(inputs));
-  const expected = await ws.locator('.case-io textarea:not(.case-in)').evaluateAll((els) => els.map((e) => e.value));
-  assert(expected[0] === '6' && expected[1] === '5', `expected outputs: ${JSON.stringify(expected)}`);
+  const choice = ws.locator('.choice').first();
+  if (await choice.isVisible().catch(() => false)) await choice.click();
+  await page.waitForTimeout(800);
+  const files = await ws.locator('.file-name').allInnerTexts();
+  assert(files.some((f) => f.includes('Main.java')), `files: ${files}`);
+  await ws.locator('button', { hasText: 'Input' }).first().click();
+  await ws.locator('textarea.stdin').fill('3\n1 2 3\n');
+  await ws.locator('button', { hasText: '▶ Run' }).first().click();
+  await ws.locator('.run-status').waitFor({ timeout: 30000 });
+  const out = await ws.locator('.bottom-body').innerText();
+  assert(/exit code 0/.test(out) && /^0$/m.test(out), out.slice(0, 300));
 });
 
 await check('tools step aside while the workspace is open', async () => {
@@ -196,45 +246,13 @@ await check('tools step aside while the workspace is open', async () => {
   assert(!(await tools.locator('.fab').isVisible()), 'tools button still visible over the workspace');
 });
 
-await check('runner: starter code fails both cases with a wrong-answer diff', async () => {
-  await ws.locator('button', { hasText: '✓ Cases' }).first().click();
-  await ws.locator('.verdict').first().waitFor({ timeout: 30000 });
-  const verdicts = await ws.locator('.case .verdict').allInnerTexts();
-  assert(verdicts.length === 2 && verdicts.every((v) => /wrong answer/i.test(v)), `verdicts: ${verdicts}; body: ${(await ws.locator('.bottom-body').innerText()).slice(0, 300)}`);
-  const diff = await ws.locator('.case-diff').first().innerText();
-  assert(/expected 6, got 0/.test(diff), diff);
-});
-
-await check('runner: a correct solution passes every case', async () => {
-  await ws.locator('.cm-content').first().click();
-  const code = (await ws.locator('.cm-content').first().innerText()).replace('return 0;', 'long s = 0; for (int x : a) s += x; return s;');
-  await page.keyboard.press('ControlOrMeta+a');
-  await page.keyboard.insertText(code);
-  await page.waitForTimeout(400);
-  const now = await ws.locator('.cm-content').first().innerText();
-  assert(now.includes('s += x'), `editor did not take the fix:\n${now.slice(0, 300)}`);
-  await ws.locator('button', { hasText: '✓ Cases' }).first().click();
-  await page
-    .waitForFunction(() => {
-      const r = document.querySelector('#claude-java-ide-host').shadowRoot;
-      return [...r.querySelectorAll('.case .verdict')].filter((v) => /passed/i.test(v.textContent)).length === 2;
-    }, null, { timeout: 30000 })
-    .catch(async () => {
-      await page.screenshot({ path: path.join(shots, 'cases-fail.png') });
-      throw new Error(`cases did not pass:\n${(await ws.locator('.bottom-body').innerText()).slice(0, 600)}\n--- editor:\n${(await ws.locator('.cm-content').first().innerText()).slice(0, 700)}`);
-    });
-  const tab = await ws.locator('.btab', { hasText: 'Cases' }).innerText();
-  assert(/2\/2/.test(tab), tab);
-  await page.screenshot({ path: path.join(shots, 'cases-pass.png') });
-});
-
-await check('progress shows the pattern table and mock-interview section', async () => {
+await check('progress shows mock interviews and no stray "null"', async () => {
   await ws.locator('#tab-progress').click();
   await page.waitForTimeout(800);
   const text = await ws.locator('.progress-body').innerText();
+  assert(/Mock interviews/i.test(text), text.slice(0, 400));
   assert(!/^null$/m.test(text), 'a literal "null" is rendered in Progress');
-  assert(/DSA patterns/i.test(text) && /Mock interviews/i.test(text), text.slice(0, 400));
-  await page.screenshot({ path: path.join(shots, 'progress.png') });
+  assert(!/DSA/.test(text), 'DSA leftovers in Progress');
 });
 
 console.log(`\n${passes} passed, ${failures} failed`);

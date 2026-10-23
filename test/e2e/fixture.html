@@ -59,6 +59,22 @@ public class Main {
     <h2>When to use it</h2>
     <p>Longest substring problems, fixed-size subarray sums.</p>
   </div>
+  <div data-testid="user-message"><p>Quiz me on interfaces vs abstract classes.</p></div>
+  <div class="font-claude-response" data-is-streaming="false">
+    <h2>Quiz: interfaces vs abstract classes</h2>
+    <ol>
+      <li><p>Which of these can an interface have since Java 8?</p>
+        <p>A) Constructors<br>B) Default methods<br>C) Instance fields<br>D) Protected methods</p></li>
+      <li><p>How many abstract classes can a class extend?</p>
+        <p>A) One<br>B) Two<br>C) Any number<br>D) None</p></li>
+      <li><p>True or false: an abstract class can have a constructor?</p></li>
+      <li><p>When would you choose an abstract class over an interface?</p></li>
+    </ol>
+    <p>Here is a quick example you can run:</p>
+    <pre><code class="language-java">List&lt;Integer&gt; xs = new ArrayList&lt;&gt;(List.of(3, 1, 2));
+Collections.sort(xs);
+System.out.println(xs);</code></pre>
+  </div>
 </main>
 <fieldset>
   <div class="ProseMirror" contenteditable="true" role="textbox" aria-label="Write your prompt to Claude"></div>

@@ -1,25 +1,9 @@
 // Workspace core (de-bundled from v1.0.1). Bundled by esbuild with src/prep and src/tools.
-import {
-  COMPARE_MODES as CaseModes,
-  MAX_CASES as CaseMax,
-  judgeCase as judgeCase,
-  summarize as summarizeCases,
-  parseCases as parseCases,
-  edgeCasePrompt as edgeCasePrompt,
-  casesReport as casesReport,
-} from "../prep/cases.js";
-import {
-  PATTERNS as DsaPatterns,
-  PATTERN_LABEL as DsaPatternLabel,
-  detectPattern as detectPattern,
-  summarizePatterns as summarizePatterns,
-  nextPattern as nextPattern,
-  problemRequestPrompt as problemRequestPrompt,
-  summarizeInterviews as summarizeInterviews,
-} from "../prep/patterns.js";
+import { summarizeInterviews } from "../prep/interviews.js";
 import { startTools } from "../tools/index.js";
 import { selfCheck } from "../tools/selfcheck.js";
-import { toMarkdown as toMarkdown } from "../tools/markdown.js";
+import { runCodeBlock } from "../tools/runblock.js";
+import { looksLikeJava } from "../tools/snippet.js";
   function m(i, e = {}, ...t) {
     let n = document.createElement(i);
     for (let [s, r] of Object.entries(e ?? {}))
@@ -27372,7 +27356,7 @@ public void \${update}() {
       { id: "independent", label: "Completed independently" },
       { id: "consistent", label: "Demonstrated consistently" },
     ],
-    Kg = ["java", "dsa", "lld", "hld"],
+    Kg = ["java", "lld", "hld"],
     J$ =
       /^[ \t]*((?:(?:public|protected|private|abstract|final|sealed|non-sealed|static|strictfp)\s+)*)(class|interface|enum|record|@interface)\s+([A-Za-z_$][\w$]*)/gm,
     Jg = /^[A-Za-z_$][\w$]*\.java$/,
@@ -28321,11 +28305,6 @@ ${qe(s)}
               "Run classes named *Test that have a main method (assertions enabled)",
             onClick: () => this.run("test"),
           })),
-          (this.casesBtn = j("\u2713 Cases", {
-            class: "btn small",
-            title: "Run every test case (input \u2192 expected output)",
-            onClick: () => this.runCases(),
-          })),
           (this.inputBtn = j("Input", {
             class: "btn small ghost",
             "aria-pressed": "false",
@@ -28363,7 +28342,6 @@ ${qe(s)}
           this.runBtn,
           this.mainSelect,
           this.testBtn,
-          this.casesBtn,
           this.inputBtn,
           m("span", { class: "sep" }),
           j("Compare", {
@@ -28469,16 +28447,6 @@ ${qe(s)}
             },
             "Tests",
           )),
-          (this.tabCases = m(
-            "button",
-            {
-              type: "button",
-              role: "tab",
-              class: "btab",
-              onClick: () => this.showBottom("cases"),
-            },
-            "Cases",
-          )),
           (this.bottomBody = m("div", {
             class: "bottom-body",
             role: "tabpanel",
@@ -28492,7 +28460,6 @@ ${qe(s)}
               this.tabProblems,
               this.tabOutput,
               this.tabTests,
-              this.tabCases,
               m("span", { class: "spacer" }),
               this.cursorInfo,
               Pe("\u2581", "Hide or show the output panel", {
@@ -29036,11 +29003,7 @@ ${qe(s)}
             : "No tests yet: add a class named \u2026Test with a main method (see Snippets \u2192 Test class)"));
         let r = e.length > 0;
         ((this.compileBtn.disabled = !r),
-          (this.runBtn.disabled = !r || !t.length),
-          (this.casesBtn.disabled = !r || !t.length),
-          (this.casesBtn.title = t.length
-            ? `Run every test case against ${t.length === 1 ? t[0] : "the selected class"}`
-            : "Add a class with a main method that reads System.in"));
+          (this.runBtn.disabled = !r || !t.length));
       }
       setChip(e, t = "muted") {
         ((this.chip.textContent = e), (this.chip.className = `chip ${t}`));
@@ -29087,7 +29050,7 @@ ${qe(s)}
             timeoutMs: (this.ctx.prefs.runTimeoutSec ?? 10) * 1e3,
           };
         ((this.busy = !0),
-          [this.compileBtn, this.runBtn, this.testBtn, this.casesBtn].forEach((c) => {
+          [this.compileBtn, this.runBtn, this.testBtn].forEach((c) => {
             c.disabled = !0;
           }),
           this.setChip(
@@ -29175,12 +29138,10 @@ ${qe(s)}
           (this.tabTests.textContent = n.length
             ? `Tests (${n.filter((r) => r.passed).length}/${n.length})`
             : "Tests"),
-          (this.tabCases.textContent = this.casesTabLabel()),
           [
             ["problems", this.tabProblems],
             ["output", this.tabOutput],
             ["tests", this.tabTests],
-            ["cases", this.tabCases],
           ].forEach(([r, o]) => {
             (o.setAttribute("aria-selected", String(this.bottomTab === r)),
               o.classList.toggle("active", this.bottomTab === r));
@@ -29192,9 +29153,7 @@ ${qe(s)}
             ? (s = this.renderProblems(t, e))
             : this.bottomTab === "output"
               ? (s = this.renderOutput(e))
-              : this.bottomTab === "cases"
-                ? (s = this.renderCases())
-                : (s = this.renderTests(n)),
+              : (s = this.renderTests(n)),
           this.bottomBody.replaceChildren(s));
       }
       setupCard(e) {
@@ -29540,354 +29499,6 @@ ${qe(s)}
             { kind: "error" },
           ));
       }
-      casesTabLabel() {
-        let e = this.project?.cases ?? [],
-          t = this.project?.lastCases;
-        if (!e.length) return "Cases";
-        if (!t || t.codeHash !== Jt(this.javaFiles()) || t.judged.length !== e.length)
-          return `Cases (${e.length})`;
-        let n = summarizeCases(t.judged);
-        return `Cases ${n.passed}/${n.total}${n.allPassed ? " ✓" : ""}`;
-      }
-      caseList() {
-        return (this.project.cases = this.project.cases ?? []);
-      }
-      casesChanged() {
-        (this.ctx.changed("cases"), (this.tabCases.textContent = this.casesTabLabel()));
-      }
-      renderCases() {
-        let e = this.caseList(),
-          t = this.project.lastCases,
-          n = Jt(this.javaFiles()),
-          s = t && t.codeHash === n && t.judged.length === e.length,
-          r = m(
-            "select",
-            {
-              class: "select small",
-              "aria-label": "How output is compared",
-              title: CaseModes.find(([c]) => c === (this.project.caseMode ?? "trim"))?.[2],
-              onChange: () => {
-                ((this.project.caseMode = r.value),
-                  (r.title = CaseModes.find(([c]) => c === r.value)?.[2] ?? ""),
-                  t && (t.judged = t.results.map((c, h) => judgeCase(c, e[h]?.expected, r.value))),
-                  this.casesChanged(),
-                  this.renderBottom());
-              },
-            },
-            CaseModes.map(([c, h]) => new Option(h, c)),
-          );
-        r.value = this.project.caseMode ?? "trim";
-        let o = s ? summarizeCases(t.judged) : null,
-          a = m(
-            "div",
-            { class: "cases-bar" },
-            j("Run all", {
-              class: "btn tiny primary",
-              disabled: !e.length || this.busy,
-              onClick: () => this.runCases(),
-            }),
-            j("+ Case", {
-              class: "btn tiny ghost",
-              disabled: e.length >= CaseMax,
-              onClick: () => {
-                (e.push({ input: "", expected: "" }),
-                  this.casesChanged(),
-                  this.renderBottom(),
-                  requestAnimationFrame(() =>
-                    [...this.bottomBody.querySelectorAll(".case-in")].pop()?.focus(),
-                  ));
-              },
-            }),
-            j("Import from lesson", {
-              class: "btn tiny ghost",
-              title: "Read Input/Output examples from Claude's latest messages",
-              onClick: () => this.importCases(),
-            }),
-            j("Ask Claude for edge cases", {
-              class: "btn tiny ghost",
-              title: "Claude replies with a cases block; then press Import from lesson",
-              onClick: () => this.askEdgeCases(),
-            }),
-            m("span", { class: "spacer" }),
-            m("label", { class: "muted small-print" }, "Compare ", r),
-          ),
-          l = o
-            ? m(
-                "p",
-                { class: `run-status ${o.allPassed ? "ok" : "error"}` },
-                `${o.passed}/${o.total} passed \xB7 ${Ds(t.at)}${t.fallback ? " \xB7 runner without batch mode (update it for faster runs)" : ""}`,
-              )
-            : t && e.length
-              ? m("p", { class: "muted" }, "The code or cases changed since the last run. Press Run all.")
-              : null;
-        if (!e.length)
-          return m(
-            "div",
-            { class: "cases" },
-            a,
-            m(
-              "p",
-              { class: "empty" },
-              "No test cases yet. A case is the input your program reads (System.in) and the output it should print. Import the examples from the problem, ask Claude for edge cases, or add your own.",
-            ),
-          );
-        let c = e.map((h, d) => {
-          let f = s ? t.judged[d] : null,
-            u = s ? t.results[d] : null,
-            O = m("textarea", {
-              class: "textarea mono case-in",
-              rows: Math.min(6, Math.max(2, h.input.split("\n").length)),
-              placeholder: "stdin",
-              "aria-label": `Case ${d + 1} input`,
-              value: h.input,
-              onInput: () => {
-                ((h.input = O.value), this.casesChanged());
-              },
-            }),
-            p = m("textarea", {
-              class: "textarea mono",
-              rows: Math.min(6, Math.max(2, h.expected.split("\n").length)),
-              placeholder: "expected stdout (leave empty to just run)",
-              "aria-label": `Case ${d + 1} expected output`,
-              value: h.expected,
-              onInput: () => {
-                ((h.expected = p.value), this.casesChanged());
-              },
-            });
-          return m(
-            "div",
-            { class: `case ${f ? `v-${f.verdict}` : ""}` },
-            m(
-              "div",
-              { class: "case-hdr" },
-              m("strong", {}, `Case ${d + 1}`),
-              f ? m("span", { class: `verdict v-${f.verdict}` }, f.label) : null,
-              u?.durationMs != null ? m("span", { class: "muted" }, `${u.durationMs} ms`) : null,
-              m("span", { class: "spacer" }),
-              j("Use as input", {
-                class: "btn tiny ghost",
-                title: "Copy this input into the Run input box",
-                onClick: () => {
-                  ((this.stdin.value = h.input),
-                    (this.project.runConfig = { ...(this.project.runConfig ?? {}), stdin: h.input }),
-                    this.ctx.changed("config"),
-                    this.stdinRow.hidden && this.toggleStdin());
-                },
-              }),
-              f && f.verdict !== "pass" && f.verdict !== "ran"
-                ? j("Ask why", {
-                    class: "btn tiny ghost",
-                    onClick: () => this.askAboutCase(d),
-                  })
-                : null,
-              Pe("✕", `Delete case ${d + 1}`, {
-                class: "icon tiny",
-                onClick: () => {
-                  (e.splice(d, 1),
-                    t && ((t.judged = t.judged.filter((x, b) => b !== d)), (t.results = t.results.filter((x, b) => b !== d))),
-                    this.casesChanged(),
-                    this.renderBottom());
-                },
-              }),
-            ),
-            m(
-              "div",
-              { class: "case-io" },
-              m("label", { class: "field" }, m("span", { class: "field-label" }, "Input"), O),
-              m("label", { class: "field" }, m("span", { class: "field-label" }, "Expected output"), p),
-            ),
-            f?.diff
-              ? m(
-                  "p",
-                  { class: "case-diff" },
-                  f.diff.line ? `Line ${f.diff.line}: ` : f.diff.note ? `${f.diff.note}: ` : "",
-                  "expected ",
-                  m("code", {}, f.diff.want),
-                  ", got ",
-                  m("code", {}, f.diff.got),
-                )
-              : null,
-            f?.detail ? m("p", { class: "case-diff" }, f.detail) : null,
-            u && (u.stdout || u.stderr) && f?.verdict !== "pass"
-              ? m(
-                  "details",
-                  { class: "case-out" },
-                  m("summary", {}, "Your output"),
-                  u.stdout ? m("pre", { class: "stdout" }, u.stdout) : m("p", { class: "muted" }, "(no output)"),
-                  u.stderr ? m("pre", { class: "stderr" }, u.stderr) : null,
-                )
-              : null,
-          );
-        });
-        return m("div", { class: "cases" }, a, l, c);
-      }
-      async runCases() {
-        if (this.busy) return;
-        let e = this.caseList();
-        if (!e.length) {
-          (this.showBottom("cases"),
-            this.ctx.toast("Add a test case first, or import the examples from the lesson.", "warn"));
-          return;
-        }
-        let t = this.javaFiles();
-        if (!t.length) {
-          this.ctx.toast("There are no .java files to compile.", "warn");
-          return;
-        }
-        this.ctx.flushEditor?.();
-        let n = ad(t),
-          s = n.length > 1 ? this.mainSelect.value : (n[0] ?? null),
-          r = t.map((d) => ({ name: d.name, content: d.content })),
-          o = (this.ctx.prefs.runTimeoutSec ?? 10) * 1e3,
-          a = Jt(t);
-        ((this.busy = !0),
-          [this.compileBtn, this.runBtn, this.testBtn, this.casesBtn].forEach((d) => {
-            d.disabled = !0;
-          }),
-          this.setChip(`Running ${e.length} case${e.length === 1 ? "" : "s"}…`, "busy"));
-        let l,
-          c = !1;
-        try {
-          ((l = await cd({
-            action: "cases",
-            files: r,
-            mainClass: s,
-            cases: e.map((d) => ({ stdin: d.input })),
-            timeoutMs: o,
-          })),
-            l?.ok === !1 &&
-              /Unknown action/i.test(l.error ?? "") &&
-              ((c = !0), (l = await this.runCasesOneByOne(r, s, e, o))));
-        } finally {
-          ((this.busy = !1), this.refreshRunTargets());
-        }
-        let h = ta("compile", l);
-        if (h.unavailable) {
-          (this.setChip(h.label, h.tone),
-            (this.unavailable = { detail: h.detail }),
-            this.showBottom("problems"));
-          return;
-        }
-        if (((this.unavailable = null), l.compile && !l.compile.success)) {
-          ((this.project.lastRun = {
-            at: Date.now(),
-            action: "compile",
-            codeHash: a,
-            compile: l.compile,
-            run: null,
-            tests: null,
-            error: null,
-            javaVersion: l.javaVersion,
-          }),
-            (this.lastResponse = this.project.lastRun),
-            this.applyDiagnostics(h.diagnostics),
-            this.setChip(h.label, h.tone),
-            this.ctx.changed("run"),
-            this.showBottom("problems"));
-          return;
-        }
-        if (!l.cases) {
-          (this.setChip("Cases failed", "error"),
-            this.ctx.toast(l.error ?? "The runner did not return case results.", "error", 7e3));
-          return;
-        }
-        let f = this.project.caseMode ?? "trim",
-          u = l.cases.map((d) => ({
-            ...d,
-            stdout: (d.stdout ?? "").slice(0, 4e3),
-            stderr: (d.stderr ?? "").slice(0, 2e3),
-          })),
-          O = u.map((d, x) => judgeCase(d, e[x]?.expected, f)),
-          p = summarizeCases(O);
-        ((this.project.lastCases = { at: Date.now(), codeHash: a, results: u, judged: O, fallback: c }),
-          (this.project.caseRuns = [...(this.project.caseRuns ?? []), { at: Date.now(), passed: p.passed, total: p.total }].slice(-50)),
-          (this.project.stats.caseRuns = (this.project.stats.caseRuns ?? 0) + 1),
-          l.compile && ((this.project.stats.compiles += 1), (this.project.stats.compileOk += 1)),
-          this.applyDiagnostics(ta("compile", l).diagnostics),
-          this.setChip(
-            `Cases ${p.passed}/${p.total}`,
-            p.allPassed ? "ok" : p.passed ? "busy" : "error",
-          ),
-          this.ctx.changed("run"),
-          this.showBottom("cases"),
-          p.allPassed && this.ctx.toast(`All ${p.total} cases pass.`, "ok"));
-      }
-      async runCasesOneByOne(e, t, n, s) {
-        let r = { ok: !0, cases: [] };
-        for (let o of n) {
-          let a = await cd({ action: "run", files: e, mainClass: t, stdin: o.input, timeoutMs: s });
-          if (!a.ok && !a.compile) return a;
-          if (((r.compile = a.compile), (r.javaVersion = a.javaVersion), a.compile && !a.compile.success)) return r;
-          r.cases.push(a.run ?? { exitCode: null, stderr: a.error ?? "Run failed" });
-        }
-        return r;
-      }
-      lessonText() {
-        let e = [...document.querySelectorAll(Od)].filter((t) => !xb(t));
-        return e
-          .filter((t) => !e.some((n) => n !== t && n.contains(t)))
-          .slice(-4)
-          .reverse()
-          .map((t) => toMarkdown(t));
-      }
-      async importCases() {
-        let e = this.caseList(),
-          t = [];
-        for (let o of this.lessonText()) if (((t = parseCases(o)), t.length)) break;
-        if (
-          (!t.length && (t = parseCases(this.project.meta.expected ?? "")),
-          !t.length)
-        ) {
-          (this.ctx.toast(
-            "No Input/Output examples found in Claude's latest messages. Ask Claude for edge cases, or add them yourself.",
-            "warn",
-            6e3,
-          ),
-            this.showBottom("cases"));
-          return;
-        }
-        let n = new Set(e.map((o) => `${o.input.trim()}\0${o.expected.trim()}`)),
-          s = t.filter((o) => !n.has(`${o.input.trim()}\0${o.expected.trim()}`)),
-          r = s.slice(0, CaseMax - e.length);
-        (e.push(...r),
-          this.casesChanged(),
-          this.showBottom("cases"),
-          this.ctx.toast(
-            r.length
-              ? `Added ${r.length} case${r.length === 1 ? "" : "s"}${s.length > r.length ? ` (limit ${CaseMax})` : ""}.`
-              : "Those cases are already in the list.",
-            r.length ? "ok" : "warn",
-          ));
-      }
-      askEdgeCases() {
-        let e = this.project;
-        (this.ctx.submit(
-          edgeCasePrompt({
-            title: e.meta.title || e.meta.topic,
-            goal: e.meta.goal,
-            files: this.javaFiles(),
-            existing: (e.cases ?? []).length,
-          }),
-          { kind: "cases" },
-        ),
-          this.ctx.toast("When Claude answers, press Import from lesson.", "ok", 6e3));
-      }
-      askAboutCase(e) {
-        let t = this.project.cases[e],
-          n = this.project.lastCases?.judged[e],
-          s = this.project.lastCases?.results[e],
-          r = [
-            `My solution fails this test case (${n?.label ?? "failed"}). Give me a hint about why, without giving me the fixed code.`,
-            "Input:\n```\n" + t.input + "\n```",
-            "Expected output:\n```\n" + t.expected + "\n```",
-            s?.stdout ? "My output:\n```\n" + s.stdout.slice(0, 2e3) + "\n```" : "",
-            s?.stderr ? "Errors:\n```\n" + s.stderr.slice(0, 2e3) + "\n```" : "",
-            ...this.javaFiles().map((o) => `**${o.name}**\n\`\`\`java\n${o.content.trim()}\n\`\`\``),
-          ].filter(Boolean).join(`
-
-`);
-        this.ctx.submit(r, { kind: "error" });
-      }
       askAboutTest(e) {
         let t = this.project.files.find((s) => ok(s, e.className)),
           n = [
@@ -30034,11 +29645,7 @@ ${this.contextFor(e.file, e.line)}`
         let t = this.project,
           n = this.ctx.prefs.includeContext,
           s = Jt(this.javaFiles()),
-          r = [sa(t.lastRun, s), t.lastCases?.codeHash === s ? casesReport(t.cases ?? [], t.lastCases.judged) : ""]
-            .filter(Boolean)
-            .join(`
-
-`),
+          r = sa(t.lastRun, s),
           o;
         if (e === "solution") {
           let a = t.files.flatMap((l) =>
@@ -30501,7 +30108,7 @@ ${this.contextFor(e.file, e.line)}`
               onChange: () => this.setMeta("track", this.track.value),
             },
             Kg.map(
-              (n) => new Option({ java: "Java", dsa: "DSA", lld: "LLD", hld: "HLD" }[n], n),
+              (n) => new Option({ java: "Java", lld: "LLD", hld: "HLD" }[n], n),
             ),
           )),
           (this.topic = m("input", {
@@ -30513,17 +30120,6 @@ ${this.contextFor(e.file, e.line)}`
           this.topic.addEventListener("input", () =>
             this.setMeta("topic", this.topic.value),
           ),
-          (this.pattern = m(
-            "select",
-            {
-              class: "select small",
-              "aria-label": "DSA pattern",
-              title: "The technique this problem practises. Progress tracks your strength per pattern.",
-              onChange: () => this.setMeta("pattern", this.pattern.value),
-            },
-            new Option("Pattern\u2026", ""),
-            DsaPatterns.map((n) => new Option(n.label, n.id)),
-          )),
           (this.level = m(
             "select",
             {
@@ -30556,7 +30152,6 @@ ${this.contextFor(e.file, e.line)}`
                 { class: "meta-row" },
                 this.track,
                 this.topic,
-                this.pattern,
                 this.level,
               ),
               t,
@@ -30604,7 +30199,6 @@ ${this.contextFor(e.file, e.line)}`
           }),
           (this.track.value = e.track ?? "java"),
           (this.topic.value = e.topic ?? ""),
-          (this.pattern.value = e.pattern ?? ""),
           (this.level.value = e.level ?? "introduced"),
           this.renderMilestones(),
           this.renderHints(),
@@ -30732,10 +30326,8 @@ ${this.contextFor(e.file, e.line)}`
             t[t.length - 1]?.message ??
             null,
           r = gb(Sb(s ?? document.querySelector("main") ?? document.body)),
-          o = Object.keys(r).filter((d) => r[d]),
-          xc = this.detectPractice(s, r, e);
+          o = Object.keys(r).filter((d) => r[d]);
         if (!o.length) {
-          if (xc) return;
           e &&
             this.ctx.toast(
               "No exercise details found in the lesson. Fill them in yourself.",
@@ -30768,30 +30360,6 @@ ${this.contextFor(e.file, e.line)}`
                 : "Nothing new to fill.",
               "ok",
             ));
-      }
-      detectPractice(e, t, n) {
-        let s = this.project,
-          r = s.meta,
-          o = (e ? toMarkdown(e) : "").slice(0, 2e4),
-          a = [],
-          l = !(s.cases ?? []).length ? parseCases(o) : [];
-        l.length &&
-          ((s.cases = l.slice(0, CaseMax)),
-          a.push(`${s.cases.length} example case${s.cases.length === 1 ? "" : "s"}`));
-        let c = detectPattern([t.title, t.goal, r.title, r.goal, o.slice(0, 4e3)].filter(Boolean).join("\n"));
-        return (
-          !r.pattern && c && ((r.pattern = c), a.push(`pattern: ${DsaPatternLabel[c]}`)),
-          (!r.track || r.track === "java") &&
-            (s.cases ?? []).length &&
-            !/\b(design|class diagram|lld|uml)\b/i.test(o.slice(0, 3e3)) &&
-            (r.track = "dsa"),
-          a.length &&
-            (this.load(),
-            this.ctx.changed("meta"),
-            this.ctx.refreshCases?.(),
-            n && this.ctx.toast(`Found ${a.join(" and ")}.`, "ok")),
-          a.length > 0
-        );
       }
       renderBlocks() {
         let e = Mi();
@@ -32775,7 +32343,7 @@ ${n}`;
               .filter(Boolean),
           ),
         ],
-        l = { java: 0, dsa: 0, lld: 0, hld: 0 };
+        l = { java: 0, lld: 0, hld: 0 };
       e.forEach((u) => {
         l[u.project.meta.track ?? "java"] =
           (l[u.project.meta.track ?? "java"] ?? 0) + 1;
@@ -32811,7 +32379,7 @@ ${n}`;
         m(
           "p",
           { class: "muted" },
-          `Tracks: Java ${l.java} \xB7 DSA ${l.dsa} \xB7 LLD ${l.lld} \xB7 HLD ${l.hld}${a.length ? ` \xB7 Topics: ${a.slice(0, 8).join(", ")}${a.length > 8 ? "\u2026" : ""}` : ""}`,
+          `Tracks: Java ${l.java} \xB7 LLD ${l.lld} \xB7 HLD ${l.hld}${a.length ? ` \xB7 Topics: ${a.slice(0, 8).join(", ")}${a.length > 8 ? "\u2026" : ""}` : ""}`,
         ),
         c.length
           ? m(
@@ -32821,7 +32389,6 @@ ${n}`;
               c.map(([u, O]) => m("span", { class: "tag" }, `${u} \xD7 ${O}`)),
             )
           : "",
-        this.patternSection(e),
         this.interviewSection(e),
         m("h4", {}, "Exercises"),
         e.length
@@ -32862,78 +32429,6 @@ ${n}`;
         ),
       );
     }
-    patternSection(e) {
-      let t = summarizePatterns(e.map((a) => a.project)),
-        n = nextPattern(t),
-        s = t.filter((a) => a.problems > 0),
-        r = m(
-          "select",
-          { class: "select small", "aria-label": "Difficulty" },
-          ["easy", "medium", "hard"].map((a) => new Option(a[0].toUpperCase() + a.slice(1), a)),
-        );
-      r.value = "medium";
-      let o = (a) =>
-        j(`Ask Claude for a ${DsaPatternLabel[a]} problem`, {
-          class: "btn tiny",
-          onClick: () => this.ctx.submit(problemRequestPrompt(a, r.value), { kind: "exercise" }),
-        });
-      return m(
-        "div",
-        { class: "patterns" },
-        m("h4", {}, "DSA patterns"),
-        n
-          ? m(
-              "p",
-              { class: "next-step" },
-              m("strong", {}, "Practise next: "),
-              `${n.label} (${n.reason}). `,
-              r,
-              " ",
-              o(n.id),
-            )
-          : null,
-        s.length
-          ? m(
-              "div",
-              { class: "table-wrap" },
-              m(
-                "table",
-                { class: "progress-table" },
-                m(
-                  "thead",
-                  {},
-                  m("tr", {}, ["Pattern", "Problems", "All cases pass", "Without hints", "Last practised", "Strength", ""].map((a) => m("th", {}, a))),
-                ),
-                m(
-                  "tbody",
-                  {},
-                  s.map((a) =>
-                    m(
-                      "tr",
-                      {},
-                      m("td", {}, a.label),
-                      m("td", {}, String(a.problems)),
-                      m("td", {}, String(a.solved)),
-                      m("td", {}, String(a.independent)),
-                      m("td", {}, a.daysSince == null ? "\u2014" : a.daysSince === 0 ? "today" : `${a.daysSince} d ago`),
-                      m(
-                        "td",
-                        {},
-                        m("span", { class: "meter", title: `${a.strength}/100` }, m("span", { style: { width: `${a.strength}%` } })),
-                      ),
-                      m("td", {}, o(a.id)),
-                    ),
-                  ),
-                ),
-              ),
-            )
-          : m(
-              "p",
-              { class: "muted" },
-              "Tag DSA exercises with a pattern (Exercise panel) and run their test cases; strength per pattern shows here.",
-            ),
-      );
-    }
     interviewSection(e) {
       let t = summarizeInterviews(e),
         n = t.list.filter((r) => r.endedAt).slice(0, 12);
@@ -32955,7 +32450,6 @@ ${n}`;
           s(t.count, "sessions"),
           s(t.avgMinutes == null ? null : `${t.avgMinutes} min`, "average time"),
           s(t.inTimeRate == null ? null : `${t.inTimeRate}%`, "finished in time"),
-          s(t.passRate == null ? null : `${t.passRate}%`, "cases passed"),
           s(t.avgSelfScore == null ? null : `${t.avgSelfScore}/5`, "self-rating"),
         ),
         m(
@@ -32964,7 +32458,7 @@ ${n}`;
           m(
             "table",
             { class: "progress-table" },
-            m("thead", {}, m("tr", {}, ["When", "Problem", "Time", "Cases", "Hints", "Your rating"].map((r) => m("th", {}, r)))),
+            m("thead", {}, m("tr", {}, ["When", "Problem", "Track", "Time", "Hints", "Your rating"].map((r) => m("th", {}, r)))),
             m(
               "tbody",
               {},
@@ -32986,8 +32480,8 @@ ${n}`;
                     {},
                     m("td", {}, Ds(r.endedAt)),
                     m("td", {}, r.title, " ", Hb(r.key, "open")),
+                    m("td", {}, (r.track ?? "java").toUpperCase()),
                     m("td", { class: r.limitMin && r.minutesUsed > r.limitMin ? "level-note warn" : "" }, `${r.minutesUsed} min${r.limitMin ? ` / ${r.limitMin}` : ""}`),
-                    m("td", {}, r.cases ? `${r.cases.passed}/${r.cases.total}` : "\u2014"),
                     m("td", {}, String(r.hintsUsed ?? 0)),
                     m("td", {}, o),
                   )
@@ -33436,23 +32930,6 @@ textarea.fallback { flex: 1; width: 100%; height: 100%; resize: none; border: 0;
 .setup ol { margin: 0 0 8px; padding-left: 20px; }
 .setup code { background: var(--bg-input); padding: 1px 4px; border-radius: 4px; }
 
-/* ---------- test cases ---------- */
-.cases { display: flex; flex-direction: column; gap: 8px; }
-.cases-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; position: sticky; top: -6px; background: var(--bg-2); padding: 4px 0; z-index: 1; }
-.case { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; background: var(--bg); }
-.case.v-pass { border-color: #2f5a39; }
-.case.v-wa, .case.v-re, .case.v-tle { border-color: #6b3a3a; }
-.case-hdr { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; flex-wrap: wrap; }
-.case-io { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
-.case-io .textarea { min-height: 2.6em; }
-.verdict { font: 700 10.5px var(--sans); text-transform: uppercase; padding: 1px 6px; border-radius: 4px; background: var(--bg-3); color: var(--muted); }
-.verdict.v-pass { background: #1f3a26; color: var(--ok); }
-.verdict.v-wa, .verdict.v-re, .verdict.v-tle { background: #5b2424; color: var(--error); }
-.case-diff { margin: 6px 0 0; font-size: 12px; color: var(--error); }
-.case-diff code { color: var(--text); background: var(--bg-input); padding: 1px 4px; border-radius: 4px; white-space: pre-wrap; }
-.case-out summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-top: 4px; }
-@media (max-width: 760px) { .case-io { grid-template-columns: minmax(0, 1fr); } }
-
 /* ---------- exercise ---------- */
 .exercise-body { flex: 1; overflow: auto; padding: 10px 12px 16px; display: flex; flex-direction: column; gap: 10px; }
 .title-input { font-size: 15px; font-weight: 650; padding: 6px 8px; }
@@ -33541,10 +33018,6 @@ textarea.fallback { flex: 1; width: 100%; height: 100%; resize: none; border: 0;
 .level-note { font-size: 11px; color: var(--muted); }
 .level-note.warn { color: var(--warn); }
 .link { color: var(--focus); }
-
-.meter { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--bg-3); overflow: hidden; vertical-align: middle; }
-.meter > span { display: block; height: 100%; background: var(--accent); }
-.patterns .next-step { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 /* ---------- dialogs ---------- */
 .overlay { position: absolute; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(0, 0, 0, .5); padding: 16px; }
@@ -33835,7 +33308,6 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           },
           updateTitle: () => e.updateTitle(),
           importBlock: (t, n) => e.importBlock(t, n),
-          refreshCases: () => e.views.code.renderBottom(),
           importFiles: (t) => e.importFiles(t),
           mistakes: () => e.views.review.mistakes,
           projectKey: () => e.key,
@@ -34269,25 +33741,22 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
       async finishInterview() {
         let e = this.project.interview,
           t = Math.max(1, Math.round((Date.now() - e.startedAt) / 6e4));
-        e.endedAt = Date.now();
-        let n = this.project.files.filter((s) => s.name.endsWith(".java")),
-          xh = Jt(n),
-          xl = this.project.lastCases?.codeHash === xh ? summarizeCases(this.project.lastCases.judged) : null;
-        ((this.project.interviews = [
-          ...(this.project.interviews ?? []),
-          {
-            startedAt: e.startedAt,
-            endedAt: e.endedAt,
-            limitMin: e.limitMin || null,
-            minutesUsed: t,
-            hintsUsed: this.project.stats.hintsUsed ?? 0,
-            cases: xl ? { passed: xl.passed, total: xl.total } : null,
-            pattern: this.project.meta.pattern || null,
-            selfScore: null,
-          },
-        ].slice(-30)),
+        ((e.endedAt = Date.now()),
+          (this.project.interviews = [
+            ...(this.project.interviews ?? []),
+            {
+              startedAt: e.startedAt,
+              endedAt: e.endedAt,
+              limitMin: e.limitMin || null,
+              minutesUsed: t,
+              hintsUsed: this.project.stats.hintsUsed ?? 0,
+              track: this.project.meta.track || "java",
+              selfScore: null,
+            },
+          ].slice(-30)),
           this.changed("interview"),
           this.renderInterview());
+        let n = this.project.files.filter((s) => s.name.endsWith(".java"));
         await this.submit(
           fb({
             project: this.project,
@@ -34296,11 +33765,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             sections: this.project.lld.sections,
             diagramText: this.project.lld.diagram,
             files: this.project.files,
-            runText: [sa(this.project.lastRun, xh), this.project.lastCases?.codeHash === xh ? casesReport(this.project.cases ?? [], this.project.lastCases.judged) : ""]
-              .filter(Boolean)
-              .join(`
-
-`),
+            runText: sa(this.project.lastRun, Jt(n)),
           }),
           { kind: "interview" },
         );
@@ -35072,6 +34537,7 @@ button.primary { border-color: #c15f3c; color: #b4532f; font-weight: 600; }
     <button type="button" data-act="copy" title="Copy only the code">Copy</button>
     <button type="button" data-act="wrap" aria-pressed="false" title="Wrap long lines">Wrap</button>
     <button type="button" data-act="lines" aria-pressed="false" title="Show line numbers">Line numbers</button>
+    <button type="button" data-act="run" class="primary" title="Compile and run with your local JDK; the result appears under the code" hidden>\u25B6 Run</button>
     <button type="button" data-act="workspace" class="primary" title="Edit this code in the workspace">Open in workspace</button>
   `),
       t.addEventListener("click", async (n) => {
@@ -35081,6 +34547,10 @@ button.primary { border-color: #c15f3c; color: #b4532f; font-weight: 600; }
         let r = e.nextElementSibling;
         if (!(!r || r.tagName !== "PRE"))
           switch (s.dataset.act) {
+            case "run": {
+              ((s.disabled = !0), await i.runBlock?.(r), (s.disabled = !1));
+              break;
+            }
             case "copy": {
               let o = await Bk(Sa(r));
               ((s.textContent = o ? "Copied" : "Copy failed"),
@@ -35122,6 +34592,9 @@ button.primary { border-color: #c15f3c; color: #b4532f; font-weight: 600; }
     let a = t.querySelector(".lang"),
       l = u0(e);
     a.textContent !== l && (a.textContent = l);
+    let x = t.querySelector('[data-act="run"]'),
+      y = !looksLikeJava(Sa(e), l);
+    x.hidden !== y && (x.hidden = y);
   }
   function Ik(i) {
     let e = document.createElement(Td);
@@ -35399,16 +34872,24 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
     $a || (($a = new CSSStyleSheet()), $a.replaceSync(lP));
   }
   function hP(i) {
-    let e = "";
+    let e = "",
+      t = (n) => {
+        n.childNodes.forEach((s) => {
+          s.nodeType === Node.TEXT_NODE
+            ? (e += s.nodeValue)
+            : s.nodeType === Node.ELEMENT_NODE &&
+              (s.tagName === "BR"
+                ? (e += "\n")
+                : ["UL", "OL", "PRE"].includes(s.tagName) || s.tagName.startsWith("CX-") || t(s));
+        });
+      };
     return (
-      i.childNodes.forEach((t) => {
-        (t.nodeType === Node.TEXT_NODE ||
-          (t.nodeType === Node.ELEMENT_NODE &&
-            !["UL", "OL", "PRE"].includes(t.tagName) &&
-            !t.tagName.startsWith("CX-"))) &&
-          (e += t.textContent);
-      }),
-      e.replace(/\s+/g, " ").trim()
+      t(i),
+      e
+        .split("\n")
+        .map((n) => n.replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .join("\n")
     );
   }
   function dP(i, e, t) {
@@ -35439,10 +34920,11 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
             i.contains(r.parentElement.closest("li"))
           ),
       ),
-      t = e.map(hP),
+      xe = e.flatMap((r) => hP(r).split("\n").filter(Boolean).map((a) => ({ r, a }))),
+      t = xe.map((x) => x.a),
       n = [],
       s = null;
-    e.forEach((r, o) => {
+    xe.forEach(({ r }, o) => {
       let a = t[o];
       if (!a) return;
       let l = a.match(y0) || a.match(S0);
@@ -35917,6 +35399,22 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
       s = (f) => va(f),
       r = {
         openInWorkspace: i,
+        runBlock: async (f) => {
+          let u = await Oa().catch(() => ({}));
+          return runCodeBlock(f, Sa(f), {
+            runner: cd,
+            timeoutSec: u.runTimeoutSec ?? 10,
+            explainState: ob,
+            dark: !!RP(),
+            ask: async (O) => {
+              try {
+                (await ei(O), va("Added to your message. Press Send."));
+              } catch (p) {
+                va(p.message);
+              }
+            },
+          });
+        },
         async quoteLine(f, u, O) {
           try {
             (await ei(`About line ${f} of this code:
@@ -36018,7 +35516,7 @@ ${u}
         if (e?.type === "self-check")
           return (
             selfCheck(
-              { findComposer: Ms, findSend: pk, codeBlocks: Mi, detectExercise: pd },
+              { findComposer: Ms, findSend: pk, codeBlocks: Mi, detectExercise: pd, findQuestions: fP, quizHosts: () => document.querySelectorAll(Ls).length },
               { save: e.save !== !1 },
             )
               .then((s) => n({ ok: !0, report: s }))

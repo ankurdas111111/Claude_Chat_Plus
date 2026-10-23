@@ -1,7 +1,6 @@
 // "Check this page" (popup button): tests every claude.ai selector and parser the extension relies on,
 // against the live page, and saves a JSON report. When claude.ai changes its page, this shows what broke.
 import { toMarkdown } from './markdown.js';
-import { parseCases } from '../prep/cases.js';
 import { listTurns, isStreaming, headings, download } from './page.js';
 
 const visible = (el) => {
@@ -50,9 +49,40 @@ export async function selfCheck(api, { save = true } = {}) {
     add('Markdown export keeps code blocks', pres ? fences === pres : true, `${pres} code block(s) on the page, ${fences} in the export`);
     const stray = md.match(/^(copy|copied|java|python|javascript|text|plaintext)\s*$/gim) ?? [];
     add('No toolbar text leaks into export', stray.length === 0, stray.length ? `stray lines: ${stray.slice(0, 4).join(', ')}` : '');
-    const cases = parseCases(md);
-    add('Example cases read from the last answer', cases.length ? true : null, cases.length ? `${cases.length}: ${cases.map((c) => `${JSON.stringify(c.input)} → ${JSON.stringify(c.expected)}`).slice(0, 3).join('; ')}` : 'none in the last answer (fine if it has no Input/Output examples)');
     add('Headings for the outline', null, `${headings(lastClaude.el).length} in the last answer`);
+  }
+
+  // Readability: html[data-cx-on], width containers marked data-cx-col, code blocks marked cx-pre.
+  let prefs = {};
+  try {
+    prefs = (await chrome.storage.local.get('chatPrefs')).chatPrefs ?? {};
+  } catch {}
+  const html = document.documentElement;
+  add('Reading styles on', html.hasAttribute('data-cx-on') || (prefs.enabled === false ? null : false), prefs.enabled === false ? 'turned off in the popup' : `theme ${html.getAttribute('data-cx-theme') || 'Claude\'s own'}`);
+  const cols = document.querySelectorAll('[data-cx-col]').length;
+  const para = lastClaude?.el.querySelector('p');
+  const inCol = !!para?.closest('[data-cx-col]');
+  add('Column width control finds the chat column', onChat ? cols > 0 && (!para || inCol) : null, `${cols} width container(s); last answer ${para ? (inCol ? 'inside' : 'NOT inside') : 'n/a'}`);
+  if (para) {
+    const cs = getComputedStyle(para);
+    const want = Number(prefs.fontSize ?? 17);
+    add('Text size and spacing applied', prefs.enabled === false ? null : Math.abs(parseFloat(cs.fontSize) - want) < 0.6, `paragraph ${cs.fontSize} / line-height ${cs.lineHeight} (setting ${want}px); font ${cs.fontFamily.split(',')[0]}`);
+  }
+  const pres = document.querySelectorAll('pre').length;
+  const cxPres = document.querySelectorAll('pre.cx-pre').length;
+  add('Code blocks enhanced (line numbers, wrap, toolbar)', pres ? cxPres === pres : null, `${cxPres}/${pres} code blocks, ${document.querySelectorAll('cx-code-toolbar').length} toolbars`);
+
+  // Inline answers: questions Claude asked in the last answer, and the answer cards placed under them.
+  if (lastClaude && api.findQuestions) {
+    const qs = api.findQuestions(lastClaude.el);
+    const withOptions = qs.filter((q) => q.options.length).length;
+    add(
+      'Questions found in the last answer',
+      qs.length ? true : null,
+      qs.length ? `${qs.length} (${withOptions} multiple choice): ${qs.slice(0, 3).map((q) => `"${q.text.slice(0, 50)}"${q.options.length ? ` [${q.options.map((o) => o.key).join('')}]` : ''}`).join('; ')}` : 'none (fine if the last answer asks nothing)',
+    );
+    const cards = api.quizHosts?.() ?? 0;
+    add('Answer cards shown', qs.length >= 2 || withOptions ? cards > 0 : null, `${cards} card(s) on the page${prefs.quizzes === false ? ' (turned off in the popup)' : ''}`);
   }
   add('Claude still writing', isStreaming() ? false : true, isStreaming() ? 'wait for the answer to finish, then check again' : 'no');
 
@@ -83,10 +113,12 @@ export async function selfCheck(api, { save = true } = {}) {
     checks,
     structure: {
       selectorCounts: Object.fromEntries(
-        ['[data-testid="user-message"]', '[data-testid="assistant-message"]', '.font-claude-response', '.font-claude-message', '[data-is-streaming]', 'pre code', 'div.ProseMirror[contenteditable="true"]', 'button[aria-label="Send message"]'].map((s) => [s, document.querySelectorAll(s).length]),
+        ['[data-testid="user-message"]', '[data-testid="assistant-message"]', '.font-claude-response', '.font-claude-message', '[data-is-streaming]', 'pre code', 'div.ProseMirror[contenteditable="true"]', 'button[aria-label="Send message"]', '[data-cx-col]', 'pre.cx-pre', 'cx-code-toolbar', 'cx-quiz', 'main'].map((s) => [s, document.querySelectorAll(s).length]),
       ),
       lastAnswerPath: lastClaude ? chain(lastClaude.el) : null,
       codeBlockPath: firstPre ? chain(firstPre) : null,
+      lastParagraphPath: para ? chain(para, 8) : null,
+      widthContainers: [...document.querySelectorAll('[data-cx-col]')].slice(0, 4).map((e) => `${e.getAttribute('data-cx-col')} ${chain(e, 1)[0]} max-width=${getComputedStyle(e).maxWidth}`),
       codeBlockSiblings: firstPre ? [...(firstPre.parentElement?.parentElement?.children ?? [])].map((c) => `${c.tagName.toLowerCase()} "${c.textContent.trim().slice(0, 30)}"`) : null,
     },
     lastAnswerMarkdown: md.slice(0, 4000),
