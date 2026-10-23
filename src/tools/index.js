@@ -8,6 +8,8 @@ import { h, store } from './dom.js';
 import { Doubts, DOUBT_CSS } from './doubts.js';
 import { renderConcepts, conceptLabel, quizPrompt } from './concepts-view.js';
 import { checkGrading, recordSeen, recordDoubt } from './learn.js';
+import { restoreResults } from './results.js';
+import { renderInterview } from './interview-view.js';
 
 const BOOKMARKS_KEY = 'ccpBookmarks';
 const PREFS_KEY = 'chatPrefs';
@@ -25,6 +27,7 @@ class Tools {
     this.api = api;
     this.tab = 'concepts';
     this.conceptState = { filter: 'all', query: '', open: null };
+    this.interviewState = { section: 'lld' };
     this.enabled = true;
     this.prompts = DEFAULT_PROMPTS;
     this.bookmarks = [];
@@ -53,7 +56,8 @@ class Tools {
       if (changes[PROMPTS_KEY]) this.prompts = normalizePrompts(changes[PROMPTS_KEY].newValue);
       if (changes[BOOKMARKS_KEY]) this.bookmarks = changes[BOOKMARKS_KEY].newValue ?? [];
       if (changes.ccpDoubtLinks) this.doubts.refreshRole();
-      if (!this.panel.hidden && (this.tab !== 'concepts' || changes.ccpEvidence || changes.ccpMarks)) this.render({ keepScroll: true });
+      const learning = ['ccpEvidence', 'ccpMarks', 'ccpActivity', 'mistakes', 'ccpBadges', 'ccpKit', 'ccpRound'].some((k) => changes[k]);
+      if (!this.panel.hidden && (!['concepts', 'interview'].includes(this.tab) || learning)) this.render({ keepScroll: true });
     });
     let timer = null;
     new MutationObserver((records) => {
@@ -63,6 +67,8 @@ class Tools {
     }).observe(document.body, { childList: true, subtree: true });
     window.addEventListener('keydown', (e) => this.onKey(e), true);
     setInterval(() => this.syncShift(), 1000);
+    // The system-design round guide shows elapsed minutes: refresh it while it is on screen.
+    setInterval(() => !this.panel.hidden && this.tab === 'interview' && this.interviewState.section === 'hld' && this.render({ keepScroll: true }), 30000);
     this.sync();
     this.resumeJump();
   }
@@ -80,9 +86,10 @@ class Tools {
     this.fab = h('button', { class: 'fab', type: 'button', title: 'Chat tools: outline, prompts, bookmarks, export (Alt+Shift+O)', 'aria-label': 'Chat tools', 'aria-expanded': 'false', onClick: () => this.toggle() }, '☰');
     this.tabButtons = [
       ['concepts', 'Concepts'],
+      ['interview', 'Interview'],
       ['outline', 'Outline'],
       ['prompts', 'Prompts'],
-      ['bookmarks', 'Bookmarks'],
+      ['bookmarks', 'Saved'],
       ['export', 'Export'],
     ].map(([id, label]) => h('button', { class: 'tab', type: 'button', role: 'tab', 'data-tab': id, onClick: () => this.openTab(id) }, label));
     this.body = h('div', { class: 'body', role: 'tabpanel' });
@@ -146,8 +153,13 @@ class Tools {
     const claude = turns.filter((t) => t.role === 'assistant');
     const last = claude[claude.length - 1];
     if (!last) return;
-    const g = await checkGrading(claude.map((t) => t.el));
-    if (g?.graded) this.toast(`Quiz graded: ${g.right}/${g.graded} right.${g.wrong ? ` ${g.wrong} saved to your review notebook.` : ''} Concepts updated.`, g.wrong ? 'warn' : 'ok', true);
+    const els = claude.map((t) => t.el);
+    const g = await checkGrading(els);
+    if (g) {
+      const missed = g.total - g.right;
+      this.toast(`${g.right}/${g.total} right · +${g.xp} XP${missed ? ` · ${missed} saved for review` : ''}${g.celebrations?.length ? ` · ${g.celebrations.join(' · ')}` : ''}`, missed ? 'warn' : 'ok', true);
+    }
+    restoreResults(els, this.resultActions());
     recordSeen(last.el);
     if (this.doubts.role === 'doubts') {
       const mine = turns.filter((t) => t.role === 'user');
@@ -157,6 +169,10 @@ class Tools {
         if (!/^This is my doubts chat|^From my lesson:/.test(q.text)) recordDoubt(q.text);
       }
     }
+  }
+
+  resultActions() {
+    return { quiz: (ids) => this.quizOn(ids), review: () => this.openWorkspace('review') };
   }
 
   onKey(e) {
@@ -220,20 +236,43 @@ class Tools {
     }
     const scroll = keepScroll ? this.body.querySelector('.scroll')?.scrollTop : 0;
     const active = keepScroll ? this.host.shadowRoot.activeElement : null;
-    if (this.tab === 'concepts') {
-      const keep = keepScroll ? this.body.querySelector('.scroll')?.scrollTop : 0;
-      renderConcepts(
-        {
-          quiz: (ids) => this.quizOn(ids),
-          explain: (id) => this.doubts.ask({ question: `Explain "${conceptLabel(id)}" in Java simply: the idea, a short example, and the mistake people make most often.` }),
-        },
-        this.conceptState,
-        () => this.render({ keepScroll: true }),
-      ).then((v) => {
-        if (this.tab !== 'concepts') return;
+    const asyncView = {
+      interview: () =>
+        renderInterview(
+          {
+            start: (text) => this.sendPrompt(text, 'Round started: Claude is your interviewer.'),
+            insert: async (text) => {
+              try {
+                await this.api.insert(text);
+                this.toast('Added to the message box.', 'ok', true);
+              } catch (e) {
+                this.toast(e.message, 'error', true);
+              }
+            },
+            explain: (text) => this.doubts.ask({ question: text }),
+            addFiles: async (files) => (await this.openWorkspace('code'))?.views?.code?.addFiles?.(files),
+          },
+          this.interviewState,
+          () => this.render({ keepScroll: true }),
+        ),
+      concepts: () =>
+        renderConcepts(
+          {
+            quiz: (ids) => this.quizOn(ids),
+            review: () => this.openWorkspace('review'),
+            explain: (id) => this.doubts.ask({ question: `Explain "${conceptLabel(id)}" in Java simply: the idea, a short example, and the mistake people make most often.` }),
+          },
+          this.conceptState,
+          () => this.render({ keepScroll: true }),
+        ),
+    }[this.tab];
+    if (asyncView) {
+      const tab = this.tab;
+      asyncView().then((v) => {
+        if (this.tab !== tab) return;
         this.body.replaceChildren(v);
         const sc = this.body.querySelector('.scroll');
-        if (sc && keep) sc.scrollTop = keep;
+        if (sc && scroll) sc.scrollTop = scroll;
       });
       return;
     }
@@ -248,14 +287,28 @@ class Tools {
     }
   }
 
-  async quizOn(ids) {
+  quizOn(ids) {
+    return this.sendPrompt(quizPrompt(ids), 'Quiz requested. Answer it in the card under Claude\'s reply.');
+  }
+
+  /** Put a prepared prompt in Claude's box and send it. */
+  async sendPrompt(text, okMessage) {
     try {
-      await this.api.insert(quizPrompt(ids));
+      await this.api.insert(text);
       const sent = await this.api.send();
-      this.toast(sent ? 'Quiz requested. Answer it in the card under Claude\'s reply.' : 'Added to the message box. Press Send.', sent ? 'ok' : 'warn', true);
+      this.toast(sent ? okMessage : 'Added to the message box. Press Send.', sent ? 'ok' : 'warn', true);
     } catch (e) {
       this.toast(e.message, 'error', true);
     }
+  }
+
+  /** Open the code workspace on a tab; returns it (or null when it failed to start). */
+  async openWorkspace(tab) {
+    const w = this.api.workspace;
+    if (!w) return null;
+    await w.openPanel?.();
+    await w.openTab?.(tab);
+    return w;
   }
 
   // ---------- outline ----------

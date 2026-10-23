@@ -4,8 +4,9 @@ import { startTools } from "../tools/index.js";
 import { selfCheck } from "../tools/selfcheck.js";
 import { runCodeBlock } from "../tools/runblock.js";
 import { looksLikeJava } from "../tools/snippet.js";
-import { quizSubmitted, recordRunResult } from "../tools/learn.js";
+import { quizSubmitted, recordRunResult, recordReview } from "../tools/learn.js";
 import { listTurns } from "../tools/page.js";
+import { mergeFromChat } from "../prep/collect.js";
   function m(i, e = {}, ...t) {
     let n = document.createElement(i);
     for (let [s, r] of Object.entries(e ?? {}))
@@ -28346,6 +28347,11 @@ ${qe(s)}
           this.testBtn,
           this.inputBtn,
           m("span", { class: "sep" }),
+          j("\u21E3 Collect", {
+            class: "btn small ghost",
+            title: "Add every Java class from this chat to the project: one file per class, latest version wins, your edits are kept",
+            onClick: () => this.ctx.collectFromChat({ silent: !1 }),
+          }),
           j("Compare", {
             class: "btn small ghost",
             title: "Compare this file with the starter code",
@@ -31808,6 +31814,7 @@ ${n}`;
       includeContext: !0,
       runTimeoutSec: 10,
       pushChat: !0,
+      autoCollect: !0,
     };
   function Xn(i) {
     let e = 2166136261;
@@ -32143,6 +32150,10 @@ ${n}`;
         );
       }
       async grade(e, t) {
+        recordReview(e, t).then((x) => {
+          let n = [x.levelUp ? `Level ${x.levelUp.level}: ${x.levelUp.name}` : "", ...x.badges.map((s) => `Badge: ${s}`)].filter(Boolean);
+          this.ctx.toast(`+${x.xp} XP${n.length ? ` \xB7 ${n.join(" \xB7 ")}` : ""}`, "ok");
+        });
         ((e.card = Fb(e.card, t)),
           (e.updatedAt = Date.now()),
           await this.persist(),
@@ -33315,6 +33326,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           },
           updateTitle: () => e.updateTitle(),
           importBlock: (t, n) => e.importBlock(t, n),
+          collectFromChat: (t) => e.collectFromChat(t),
           importFiles: (t) => e.importFiles(t),
           mistakes: () => e.views.review.mistakes,
           projectKey: () => e.key,
@@ -33386,9 +33398,48 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.renderInterview(),
           this.updateTitle(),
           this.setStatus(s ? "Draft restored" : "New exercise"),
+          this.prefs.autoCollect !== !1 && this.collectFromChat(),
           s ||
             (t && (await this.views.exercise.detect({ interactive: !1 })),
             await this.saveNow(!1)));
+      }
+      collectFromChat({ silent: e = !0 } = {}) {
+        let t = this.project;
+        if (!t || (t.language ?? "java") !== "java") return;
+        if (document.querySelector('[data-is-streaming="true"]')) return;
+        let n = Object.fromEntries((t.starter ?? []).map((a) => [a.name, a.content])),
+          s = mergeFromChat(
+            Mi().map((a) => ({ text: a.text, language: a.language })),
+            t.files,
+            t.synced ?? {},
+            n,
+          ),
+          r = s.added.length + s.updated.length,
+          seen = (t.chatConflicts = t.chatConflicts ?? {});
+        // Report each conflicting chat version once, not on every page update.
+        s.conflicts = s.conflicts.filter((a) => seen[a.name] !== a.chat && (seen[a.name] = a.chat));
+        for (let a of s.conflicts) {
+          let l = `${a.name.replace(/\.java$/, "")} (chat).java`,
+            c = t.references.find((h) => h.name === l);
+          c ? (c.content = a.chat) : t.references.push({ name: l, content: a.chat, kind: "reference" });
+        }
+        if (((t.synced = s.synced), r || s.conflicts.length)) {
+          let a = t.active;
+          ((t.files = s.files),
+            this.views.code.load(),
+            t.files.some((l) => l.name === a) && this.views.code.editor?.open?.(a),
+            this.changed("files"));
+        }
+        let o = [
+          s.added.length ? `Added ${s.added.join(", ")}` : "",
+          s.updated.length ? `Updated ${s.updated.join(", ")}` : "",
+          s.conflicts.length
+            ? `${s.conflicts.map((a) => a.name).join(", ")}: you edited ${s.conflicts.length === 1 ? "it" : "them"}, so Claude's newer version is under References`
+            : "",
+        ].filter(Boolean);
+        o.length
+          ? this.toast(`${o.join(". ")}.`, s.conflicts.length ? "warn" : "ok", 7e3)
+          : e || this.toast("Already up to date: every class in the chat is in the project.", "ok");
       }
       changed(e) {
         this.project &&
@@ -34126,6 +34177,10 @@ ${c.content}`,
             this.prefs.tab === "code" &&
             !this.views.exercise.root.hidden &&
             this.views.exercise.renderBlocks(),
+          this.project &&
+            this.loadedConversation === ji() &&
+            this.prefs.autoCollect !== !1 &&
+            this.collectFromChat(),
           this.checkSuggestion());
       }
       async onRouteChange() {
@@ -35364,7 +35419,7 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
     if (((Rd = 0), !ye)) return;
     let i = Ms();
     if (!i) {
-      ye.hidden = !0;
+      ye.style.display = "none";
       return;
     }
     let t = (
@@ -35373,10 +35428,10 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
       i
     ).getBoundingClientRect();
     if (!t.width || !cxAtBottom()) {
-      ye.hidden = !0;
+      ye.style.display = "none";
       return;
     }
-    ((ye.hidden = !1),
+    ((ye.style.display = ""),
       (ye.style.left = `${Math.round(t.left)}px`),
       (ye.style.width = `${Math.round(t.width)}px`));
     let n = ye.getBoundingClientRect().height || 30;
@@ -35413,6 +35468,8 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
       "CX-QUIZ",
       "CX-QUICK",
       "CX-TOAST",
+      "CX-RUN",
+      "CX-RESULTS",
     ]),
     TP = "claude-java-ide-host";
   function ZP(i) {

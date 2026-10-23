@@ -212,6 +212,17 @@ await check('readability: reading styles, width containers and code-block toolba
   assert(r.font === '17px', `paragraph font ${r.font}`);
 });
 
+await check('quick-reply pills hide while you read older messages, show at the bottom', async () => {
+  const shown = () => page.evaluate(() => { const q = document.querySelector('cx-quick'); return !!q && getComputedStyle(q).display !== 'none'; });
+  await page.evaluate(() => (document.querySelector('main').scrollTop = 0));
+  await page.waitForTimeout(400);
+  const top = await shown();
+  await page.evaluate(() => { const m = document.querySelector('main'); m.scrollTop = m.scrollHeight; });
+  await page.waitForTimeout(400);
+  const bottom = await shown();
+  assert(top === false && bottom === true, JSON.stringify({ top, bottom }));
+});
+
 await check('inline answers: answer card for the quiz, choices and open answers are sent to Claude', async () => {
   const card = page.locator('cx-quiz');
   await card.first().waitFor({ timeout: 5000 });
@@ -250,13 +261,28 @@ await check('quiz grading from Claude updates the concept map and saves wrong an
   const kinds = (data.ccpEvidence ?? []).map((e) => `${e.kind}:${e.concept}`);
   assert(kinds.includes('quiz-right:interfaces') && kinds.some((k) => k.startsWith('quiz-wrong:')), kinds.join(' '));
   assert(!Object.keys(data.ccpPendingQuiz ?? {}).length, 'pending quiz not cleared');
+  // the results card under the grading reply
+  const card = page.locator('cx-results .card');
+  await card.waitFor({ timeout: 5000 });
+  const cardText = await card.innerText();
+  assert(/3\/4 right/.test(cardText) && /\+33 XP/.test(cardText), cardText.slice(0, 300));
+  await page.screenshot({ path: path.join(shots, 'results-card.png') });
   await page.keyboard.press('Alt+Shift+KeyO');
   await tools.locator('.tab[data-tab="concepts"]').click();
   await page.waitForTimeout(400);
   const focus = await tools.locator('.focus').innerText().catch(() => '');
+  const hud = await tools.locator('.hud').innerText();
   await page.screenshot({ path: path.join(shots, 'concepts.png') });
-  assert(/Focus next/.test(focus) && /1 wrong answer/.test(focus), focus);
+  assert(kinds.includes('quiz-wrong:abstract') && !kinds.includes('quiz-wrong:classes'), `wrong answer should count against Abstract classes only: ${kinds.join(' ')}`);
+  assert(/Level 1 · Novice/.test(hud) && /33 XP/.test(hud) && /1-day streak/.test(hud) && /1 mistake due/.test(hud), hud);
   await tools.locator('.x').click();
+  // correct a misread grade: question 2 was right after all
+  await card.locator('li').nth(1).getByRole('button', { name: '✓' }).click();
+  await page.waitForFunction(() => /4\/4 right/.test(document.querySelector('cx-results').shadowRoot.textContent), null, { timeout: 5000 });
+  const after = await sw.evaluate(() => chrome.storage.local.get(['mistakes', 'ccpEvidence', 'ccpActivity']));
+  assert(!(after.mistakes ?? []).some((m) => m.auto && /abstract classes can a class extend/.test(m.title)), 'mistake not removed after correction');
+  assert(!(after.ccpEvidence ?? []).some((e) => e.kind === 'quiz-wrong'), 'quiz-wrong evidence not removed');
+  assert(/\+40 XP/.test(await card.innerText()), await card.innerText());
 });
 
 await check('doubts: select text, Explain opens one side chat, the doubt is sent there, windows link both ways', async () => {
@@ -332,6 +358,56 @@ await check('workspace: compile and run the starter with input', async () => {
   await ws.locator('.run-status').waitFor({ timeout: 30000 });
   const out = await ws.locator('.bottom-body').innerText();
   assert(/exit code 0/.test(out) && /^0$/m.test(out), out.slice(0, 300));
+});
+
+await check('collect: classes from later messages join the project as one runnable app (no duplicates)', async () => {
+  await page.evaluate(() => {
+    const m = document.createElement('div');
+    m.className = 'font-claude-response';
+    m.setAttribute('data-is-streaming', 'false');
+    const code = (s) => { const pre = document.createElement('pre'); const c = document.createElement('code'); c.className = 'language-java'; c.textContent = s; pre.append(c); return pre; };
+    m.append(code('import java.util.*;\n\npublic interface Shape {\n    double area();\n}\n\nclass Circle implements Shape {\n    private final double r;\n    Circle(double r) { this.r = r; }\n    public double area() { return Math.PI * r * r; }\n}'),
+      code('import java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        List<Shape> shapes = List.of(new Circle(1), new Circle(2));\n        System.out.printf("%.2f%n", shapes.stream().mapToDouble(Shape::area).sum());\n    }\n}'));
+    document.querySelector('main').append(m);
+  });
+  await page.waitForTimeout(2000);
+  const files = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
+  assert(files.filter((f) => f.endsWith('Main.java')).length === 1, `duplicate Main: ${files}`);
+  assert(files.some((f) => f.endsWith('Shape.java')) && files.some((f) => f.endsWith('Circle.java')), `files: ${files}`);
+  await ws.locator('textarea.stdin').fill('');
+  const before = await ws.locator('.bottom-body').innerText();
+  await ws.locator('button', { hasText: '▶ Run' }).first().click();
+  await page.waitForFunction((b) => {
+    const t = document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.bottom-body')?.innerText ?? '';
+    return t !== b && /exit code|failed|error/i.test(t);
+  }, before, { timeout: 30000 });
+  const out = await ws.locator('.bottom-body').innerText();
+  assert(/exit code 0/.test(out) && /15\.71/.test(out), out.slice(0, 300));
+});
+
+await check('interview tab: start an LLD round, estimate capacity, add a pattern to the workspace', async () => {
+  await ws.locator('#close').click();
+  await page.waitForTimeout(1200);
+  await page.keyboard.press('Alt+Shift+KeyO');
+  await tools.locator('.tab[data-tab="interview"]').click();
+  await page.waitForTimeout(400);
+  const n = (await page.evaluate(() => window.__sent ?? [])).length;
+  await tools.locator('.problem', { hasText: 'Parking Lot' }).getByRole('button', { name: 'Start' }).click();
+  await page.waitForFunction((k) => (window.__sent ?? []).length > k, n, { timeout: 5000 });
+  const sent = (await page.evaluate(() => window.__sent)).pop();
+  assert(/low-level design \(machine coding\) round: \*\*Parking Lot\*\*/.test(sent), sent.slice(0, 200));
+  await page.waitForTimeout(400);
+  assert((await tools.locator('.problem', { hasText: 'Parking Lot' }).locator('select').inputValue()) === 'attempted', 'status not set to attempted');
+  await page.screenshot({ path: path.join(shots, 'interview-lld.png') });
+  await tools.locator('.chip', { hasText: 'Estimate' }).click();
+  const est = await tools.locator('.est-out').innerText();
+  assert(/Writes\s+1\.2k\/s avg/.test(est) && /274 TB total/.test(est), est);
+  await tools.locator('.chip', { hasText: 'Patterns' }).click();
+  await tools.locator('.concept-name', { hasText: 'Strategy' }).click();
+  await tools.getByRole('button', { name: 'Add to workspace' }).click();
+  await page.waitForTimeout(1500);
+  const files = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
+  assert(files.some((f) => f.endsWith('PricingStrategy.java')) && files.some((f) => f.endsWith('HourlyPricing.java')), `files: ${files}`);
 });
 
 await check('tools step aside while the workspace is open', async () => {

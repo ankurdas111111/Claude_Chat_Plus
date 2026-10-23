@@ -1,7 +1,8 @@
 // Java concept map: catalogue, evidence -> strength/status, grading parser. Pure (test/unit/concepts.test.mjs).
 //
 // Evidence kinds and weights (positive = understanding shown, negative = struggle):
-//   quiz-right +2 · quiz-wrong -3 · mistake -2 · runtime -1.5 · compile -1 · doubt -0.5 · seen +0.3
+//   quiz-right +2 · quiz-partial -0.5 · quiz-wrong -3 · review-right +1.5 · review-forgot -1.5 · mistake -2
+//   runtime -1.5 · compile -1 · doubt -0.5 · seen +0.3
 // Older evidence counts less (half-life 30 days).
 
 const C = (id, label, group, re, errors = null) => ({ id, label, group, re, errors });
@@ -58,29 +59,38 @@ export const CONCEPTS = [
 ];
 
 export const CONCEPT_BY_ID = Object.fromEntries(CONCEPTS.map((c) => [c.id, c]));
+// Global copies, compiled once (String#match with /g resets lastIndex itself).
+const GLOBAL_RE = CONCEPTS.map((c) => new RegExp(c.re.source, 'gi'));
 export const GROUPS = [...new Set(CONCEPTS.map((c) => c.group))];
 
-export const WEIGHTS = { 'quiz-right': 2, 'quiz-wrong': -3, mistake: -2, runtime: -1.5, compile: -1, doubt: -0.5, seen: 0.3 };
+export const WEIGHTS = { 'quiz-right': 2, 'quiz-partial': -0.5, 'quiz-wrong': -3, 'review-right': 1.5, 'review-forgot': -1.5, mistake: -2, runtime: -1.5, compile: -1, doubt: -0.5, seen: 0.3 };
 const HALF_LIFE_DAYS = 30;
 const DAY = 86400000;
 
 /** Concepts a piece of text is about (question, doubt, lesson). Most specific first, at most `max`. */
 export function classify(text, max = 3) {
+  return scored(text).slice(0, max).map(([id]) => id);
+}
+
+/** [[conceptId, score]] best first. */
+function scored(text) {
   const t = String(text ?? '');
   if (!t.trim()) return [];
   const hits = [];
-  for (const c of CONCEPTS) {
+  CONCEPTS.forEach((c, i) => {
     // Total matched characters: "HashMap" outweighs a passing "null", and repeats add up.
-    const n = (t.match(new RegExp(c.re.source, 'gi')) ?? []).reduce((s, m) => s + m.length, 0);
+    const n = (t.match(GLOBAL_RE[i]) ?? []).reduce((s, m) => s + m.length, 0);
     if (n) hits.push([c.id, n]);
-  }
-  return hits.sort((a, b) => b[1] - a[1]).slice(0, max).map(([id]) => id);
+  });
+  return hits.sort((a, b) => b[1] - a[1]);
 }
 
 /** A quiz question: its stem decides; the options only break a tie or fill in when the stem names nothing. */
-export function classifyQuestion(q, max = 2) {
-  const stem = classify(q.text, max);
-  return stem.length ? stem : classify((q.options ?? []).map((o) => o.text).join('\n'), max);
+export function classifyQuestion(q) {
+  let hits = scored(q.text);
+  if (!hits.length) hits = scored((q.options ?? []).map((o) => o.text).join('\n'));
+  // The top concept, plus the runner-up only when it is nearly as strong (avoid blaming bystanders).
+  return hits.filter(([, s], i) => i === 0 || (i === 1 && s >= 0.6 * hits[0][1])).map(([id]) => id);
 }
 
 /** Concepts behind a compiler message or a runtime error / stack trace. */
@@ -134,8 +144,8 @@ export function summarize(events, marks = {}, now = Date.now()) {
     r.score += (WEIGHTS[e.kind] ?? 0) * Math.pow(0.5, age / HALF_LIFE_DAYS);
     r.n += 1;
     r.last = Math.max(r.last, e.at);
-    if (e.kind === 'quiz-right') r.right += 1;
-    if (e.kind === 'quiz-wrong' || e.kind === 'mistake') r.wrong += 1;
+    if (e.kind === 'quiz-right' || e.kind === 'review-right') r.right += 1;
+    if (e.kind === 'quiz-wrong' || e.kind === 'mistake' || e.kind === 'review-forgot') r.wrong += 1;
     if (e.kind === 'compile' || e.kind === 'runtime') r.errors += 1;
     if (e.kind === 'doubt') r.doubts += 1;
     if ((WEIGHTS[e.kind] ?? 0) > 0.5) r.lastGood = Math.max(r.lastGood, e.at);

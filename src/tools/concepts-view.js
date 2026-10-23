@@ -1,6 +1,7 @@
 // Concepts tab: Java concept checklist with status, strength from evidence, and what to focus on next.
 import { GROUPS, CONCEPT_BY_ID, summarize, focusList, quizPrompt } from '../prep/concepts.js';
 import { h, store } from './dom.js';
+import { progressSummary, BADGES } from '../prep/progress.js';
 
 const STATUS = [
   ['new', 'To learn', '○'],
@@ -8,15 +9,23 @@ const STATUS = [
   ['learned', 'Learned', '●'],
   ['revise', 'Revise', '↻'],
 ];
-const STATUS_LABEL = Object.fromEntries(STATUS.map(([id, label]) => [id, label]));
+export const STATUS_LABEL = Object.fromEntries(STATUS.map(([id, label]) => [id, label]));
 const STATUS_ICON = Object.fromEntries(STATUS.map(([id, , icon]) => [id, icon]));
-const KIND_LABEL = { 'quiz-right': '✓ quiz', 'quiz-wrong': '✗ quiz', mistake: '✗ mistake', compile: '✗ compile', runtime: '✗ runtime', doubt: '? doubt', seen: '· lesson' };
+const KIND_LABEL = { 'quiz-right': '✓ quiz', 'quiz-partial': '~ quiz', 'quiz-wrong': '✗ quiz', 'review-right': '✓ review', 'review-forgot': '✗ review', mistake: '✗ mistake', compile: '✗ compile', runtime: '✗ runtime', doubt: '? doubt', seen: '· lesson' };
 
 /**
- * actions: { quiz(ids), explain(id), toast(text) }; state: { filter, query, open } (kept by the panel)
+ * actions: { quiz(ids), review(), explain(id) }; state: { filter, query, open } (kept by the panel)
  */
 export async function renderConcepts(actions, state, rerender) {
-  const [events, marks] = await Promise.all([store.get('ccpEvidence', []), store.get('ccpMarks', {})]);
+  const [events, marks, activity, mistakes, badges] = await Promise.all([
+    store.get('ccpEvidence', []),
+    store.get('ccpMarks', {}),
+    store.get('ccpActivity', []),
+    store.get('mistakes', []),
+    store.get('ccpBadges', []),
+  ]);
+  const p = progressSummary(activity);
+  const due = mistakes.filter((m) => (m.card?.due ?? 0) <= Date.now()).length;
   const rows = summarize(events, marks);
   const focus = focusList(rows);
   const counts = Object.fromEntries(STATUS.map(([id]) => [id, rows.filter((r) => r.status === id).length]));
@@ -89,9 +98,29 @@ export async function renderConcepts(actions, state, rerender) {
   };
 
   drawList();
+  const ring = Math.min(100, Math.round((100 * p.today) / p.goal));
+  const hud = h(
+    'div',
+    { class: 'hud' },
+    h(
+      'div',
+      { class: 'hud-row' },
+      h('span', { class: 'ring', style: `--p:${ring}`, title: `Today ${p.today}/${p.goal} XP`, role: 'img', 'aria-label': `Today's goal ${ring}%` }, h('span', {}, p.goalMet ? '✓' : `${ring}%`)),
+      h(
+        'div',
+        { class: 'hud-main' },
+        h('div', { class: 'hud-title' }, `Level ${p.level} · ${p.name}`, h('span', { class: 'meta' }, ` ${p.xp} XP`)),
+        h('span', { class: 'lvl', title: `${p.into}/${p.span} XP to level ${p.level + 1}` }, h('span', { style: `width:${Math.round((100 * p.into) / p.span)}%` })),
+        h('div', { class: 'meta' }, `🔥 ${p.streak.days}-day streak${p.streak.activeToday ? '' : ' · practise today to keep it'} · today ${p.today}/${p.goal} XP${p.accuracyToday != null ? ` · ${p.accuracyToday}% right today` : ''}`),
+      ),
+    ),
+    due ? h('button', { type: 'button', class: 'btn small due', onClick: () => actions.review() }, `${due} mistake${due === 1 ? '' : 's'} due for review →`) : null,
+    h('div', { class: 'badges' }, h('span', { class: 'meta' }, `${badges.length}/${BADGES.length} badges `), BADGES.map((b) => h('span', { class: `bdg${badges.includes(b.id) ? ' on' : ''}`, title: `${b.label}: ${b.why}${badges.includes(b.id) ? '' : ' (not yet)'}` }, badges.includes(b.id) ? '🏅' : '○'))),
+  );
   return h(
     'div',
     { class: 'view' },
+    hud,
     focus.length
       ? h(
           'div',

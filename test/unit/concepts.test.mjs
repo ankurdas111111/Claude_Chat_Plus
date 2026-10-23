@@ -12,6 +12,7 @@ test('catalogue ids are unique', () => {
 test('classify finds the concept a question is about', () => {
   assert.equal(classifyQuestion({ text: 'Which of these can an interface have since Java 8?', options: [{ text: 'Constructors' }, { text: 'Default methods' }] })[0], 'interfaces');
   assert.equal(classifyQuestion({ text: 'Which one is correct?', options: [{ text: 'A HashMap allows one null key' }] })[0], 'map');
+  assert.deepEqual(classifyQuestion({ text: 'How many abstract classes can a class extend?' }), ['abstract'], 'no bystander concepts');
   assert.ok(classify('What happens when you modify an ArrayList while iterating with a for-each loop?').includes('iteration'));
   assert.equal(classify('Explain checked vs unchecked exceptions')[0], 'exceptions');
   assert.deepEqual(classify(''), []);
