@@ -60,11 +60,16 @@ class Tools {
   }
 
   async init() {
-    const prefs = await store.get(PREFS_KEY, {});
+    const [prefs, prompts, bookmarks, tab] = await Promise.all([
+      store.get(PREFS_KEY, {}),
+      store.get(PROMPTS_KEY, null),
+      store.get(BOOKMARKS_KEY, []),
+      store.get('ccpToolsTab', 'outline'),
+    ]);
     this.enabled = prefs.enabled !== false && prefs.tools !== false;
-    this.prompts = normalizePrompts(await store.get(PROMPTS_KEY, null));
-    this.bookmarks = await store.get(BOOKMARKS_KEY, []);
-    this.tab = (await store.get('ccpToolsTab', 'outline')) || 'outline';
+    this.prompts = normalizePrompts(prompts);
+    this.bookmarks = bookmarks;
+    this.tab = tab || 'outline';
     this.build();
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
@@ -156,15 +161,11 @@ class Tools {
 
   onKey(e) {
     if (!this.enabled || !isChatPage() || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return;
-    if (e.code === 'KeyO') {
-      e.preventDefault();
-      e.stopPropagation();
-      this.toggle();
-    } else if (e.code === 'KeyP') {
-      e.preventDefault();
-      e.stopPropagation();
-      this.openPalette();
-    }
+    const action = { KeyO: () => this.toggle(), KeyP: () => this.openPalette() }[e.code];
+    if (!action) return;
+    e.preventDefault();
+    e.stopPropagation();
+    action();
   }
 
   toggle() {
@@ -507,6 +508,7 @@ class Tools {
     let mode = pick ? 'input' : 'search';
     let chosen = pick;
     let index = 0;
+    let paletteFound = [];
     const input = h('input', { class: 'pal-input', type: 'text', 'aria-label': 'Search prompts', autocomplete: 'off' });
     const hint = h('p', { class: 'pal-hint' });
     const list = h('ul', { class: 'pal-list', role: 'listbox' });
@@ -534,7 +536,7 @@ class Tools {
           : [h('li', { class: 'pal-empty' }, 'No prompt matches. Add one in the Prompts tab.')]),
       );
       list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
-      this.paletteFound = found;
+      paletteFound = found;
     };
     const choose = async (p, sendNow) => {
       if (needsInput(p.body)) {
@@ -562,7 +564,7 @@ class Tools {
         } else this.closePalette();
       } else if (mode === 'search' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
         e.preventDefault();
-        const n = this.paletteFound?.length ?? 0;
+        const n = paletteFound.length;
         if (n) index = (index + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
         draw();
       } else if (e.key === 'Enter') {
@@ -571,7 +573,7 @@ class Tools {
           if (!input.value.trim()) return;
           this.closePalette();
           await this.usePrompt(chosen, { send: sendNow || send, selection, input: input.value });
-        } else if (this.paletteFound?.[index]) await choose(this.paletteFound[index], sendNow);
+        } else if (paletteFound[index]) await choose(paletteFound[index], sendNow);
       }
     });
     this.palette.replaceChildren(h('div', { class: 'palette', role: 'dialog', 'aria-label': 'Insert a saved prompt' }, input, list, hint));

@@ -2,7 +2,7 @@
 //   {{selection}}  text selected on the page (or in the workspace editor)
 //   {{code}}       the file open in the code workspace
 //   {{input}}      asked for when inserting (a one-line value, e.g. a topic)
-// Pure helpers only; storage lives in panel.js.
+// Pure helpers only; storage lives in index.js.
 
 export const PROMPTS_KEY = 'ccpPrompts';
 

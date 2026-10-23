@@ -2,24 +2,24 @@
 // Pure functions only (unit-tested in test/unit/patterns.test.mjs).
 
 export const PATTERNS = [
-  ['arrays-hashing', 'Arrays & hashing', /\b(hash ?map|hash ?set|frequency|anagram|two sum|duplicate|group by|count(ing)? occurrences)\b/i],
-  ['two-pointers', 'Two pointers', /\b(two[- ]pointers?|palindrome|pair with|3sum|three sum|container with most water|remove duplicates from sorted)\b/i],
-  ['sliding-window', 'Sliding window', /\b(sliding window|substring|subarray of size|longest (substring|subarray)|at most k|minimum window)\b/i],
-  ['prefix-sum', 'Prefix sums', /\b(prefix sums?|range sum|subarray sum equals|cumulative sum)\b/i],
-  ['binary-search', 'Binary search', /\b(binary search|sorted array|search in rotated|lower bound|upper bound|minimi[sz]e the maximum|koko|capacity to ship)\b/i],
-  ['stack', 'Stack / monotonic stack', /\b(stack|valid parenthes[ie]s|next greater|monotonic|daily temperatures|histogram)\b/i],
-  ['linked-list', 'Linked list', /\b(linked ?list|listnode|reverse a list|cycle detection|merge two sorted lists)\b/i],
-  ['trees', 'Trees & BST', /\b(binary tree|bst|treenode|inorder|preorder|postorder|lowest common ancestor|level order|tree depth)\b/i],
-  ['heap', 'Heap / top-k', /\b(heap|priority ?queue|top[- ]?k|kth (largest|smallest)|median of|merge k)\b/i],
-  ['intervals', 'Intervals', /\b(intervals?|meeting rooms?|merge overlapping|insert interval)\b/i],
-  ['greedy', 'Greedy', /\b(greedy|jump game|gas station|activity selection|minimum number of (coins|arrows))\b/i],
-  ['backtracking', 'Backtracking', /\b(backtrack(ing)?|permutations?|combinations?|subsets?|n[- ]queens|sudoku|word search)\b/i],
-  ['graphs', 'Graphs (BFS/DFS)', /\b(graph|bfs|dfs|breadth[- ]first|depth[- ]first|number of islands|connected components?|topological|course schedule|shortest path|dijkstra)\b/i],
-  ['union-find', 'Union-find', /\b(union[- ]find|disjoint set|dsu|redundant connection)\b/i],
-  ['dp', 'Dynamic programming', /\b(dynamic programming|\bdp\b|memoi[sz]|knapsack|longest common subsequence|edit distance|coin change|climbing stairs|house robber|lis\b)\b/i],
-  ['trie', 'Trie', /\b(trie|prefix tree|autocomplete|word dictionary)\b/i],
-  ['bits', 'Bit manipulation', /\b(bit(wise)?|xor|single number|power of two|count(ing)? bits)\b/i],
-  ['math', 'Math & simulation', /\b(gcd|lcm|prime|sieve|modulo|matrix rotation|spiral|simulation)\b/i],
+  ['arrays-hashing', 'Arrays & hashing', /\b(hash ?map|hash ?set|frequency|anagram|two sum|duplicate|group by|count(ing)? occurrences)\b/gi],
+  ['two-pointers', 'Two pointers', /\b(two[- ]pointers?|palindrome|pair with|3sum|three sum|container with most water|remove duplicates from sorted)\b/gi],
+  ['sliding-window', 'Sliding window', /\b(sliding window|substring|subarray of size|longest (substring|subarray)|at most k|minimum window)\b/gi],
+  ['prefix-sum', 'Prefix sums', /\b(prefix sums?|range sum|subarray sum equals|cumulative sum)\b/gi],
+  ['binary-search', 'Binary search', /\b(binary search|sorted array|search in rotated|lower bound|upper bound|minimi[sz]e the maximum|koko|capacity to ship)\b/gi],
+  ['stack', 'Stack / monotonic stack', /\b(stack|valid parenthes[ie]s|next greater|monotonic|daily temperatures|histogram)\b/gi],
+  ['linked-list', 'Linked list', /\b(linked ?list|listnode|reverse a list|cycle detection|merge two sorted lists)\b/gi],
+  ['trees', 'Trees & BST', /\b(binary tree|bst|treenode|inorder|preorder|postorder|lowest common ancestor|level order|tree depth)\b/gi],
+  ['heap', 'Heap / top-k', /\b(heap|priority ?queue|top[- ]?k|kth (largest|smallest)|median of|merge k)\b/gi],
+  ['intervals', 'Intervals', /\b(intervals?|meeting rooms?|merge overlapping|insert interval)\b/gi],
+  ['greedy', 'Greedy', /\b(greedy|jump game|gas station|activity selection|minimum number of (coins|arrows))\b/gi],
+  ['backtracking', 'Backtracking', /\b(backtrack(ing)?|permutations?|combinations?|subsets?|n[- ]queens|sudoku|word search)\b/gi],
+  ['graphs', 'Graphs (BFS/DFS)', /\b(graph|bfs|dfs|breadth[- ]first|depth[- ]first|number of islands|connected components?|topological|course schedule|shortest path|dijkstra)\b/gi],
+  ['union-find', 'Union-find', /\b(union[- ]find|disjoint set|dsu|redundant connection)\b/gi],
+  ['dp', 'Dynamic programming', /\b(dynamic programming|\bdp\b|memoi[sz]|knapsack|longest common subsequence|edit distance|coin change|climbing stairs|house robber|lis\b)\b/gi],
+  ['trie', 'Trie', /\b(trie|prefix tree|autocomplete|word dictionary)\b/gi],
+  ['bits', 'Bit manipulation', /\b(bit(wise)?|xor|single number|power of two|count(ing)? bits)\b/gi],
+  ['math', 'Math & simulation', /\b(gcd|lcm|prime|sieve|modulo|matrix rotation|spiral|simulation)\b/gi],
 ].map(([id, label, re]) => ({ id, label, re }));
 
 export const PATTERN_LABEL = Object.fromEntries(PATTERNS.map((p) => [p.id, p.label]));
@@ -30,7 +30,7 @@ export function detectPattern(text) {
   let best = null;
   let bestCount = 0;
   for (const p of PATTERNS) {
-    const n = (t.match(new RegExp(p.re.source, 'gi')) ?? []).length;
+    const n = (t.match(p.re) ?? []).length; // p.re is global: match() counts every hit
     if (n > bestCount) {
       best = p.id;
       bestCount = n;
@@ -99,14 +99,16 @@ export function problemRequestPrompt(patternId, level = 'medium') {
 export function summarizeInterviews(projects) {
   const all = [];
   for (const p of projects) {
-    for (const iv of p.project?.interviews ?? p.interviews ?? []) {
-      all.push({ ...iv, title: (p.project ?? p).meta?.title || (p.project ?? p).files?.[0]?.name || 'Untitled', key: p.key });
+    const project = p.project ?? p;
+    for (const iv of project.interviews ?? []) {
+      all.push({ ...iv, title: project.meta?.title || project.files?.[0]?.name || 'Untitled', key: p.key });
     }
   }
   all.sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
   const done = all.filter((x) => x.endedAt);
   const withCases = done.filter((x) => x.cases?.total);
   const inTime = done.filter((x) => !x.limitMin || x.minutesUsed <= x.limitMin);
+  const rated = done.filter((x) => x.selfScore);
   return {
     list: all,
     count: done.length,
@@ -115,9 +117,6 @@ export function summarizeInterviews(projects) {
       ? Math.round((100 * withCases.reduce((s, x) => s + x.cases.passed, 0)) / withCases.reduce((s, x) => s + x.cases.total, 0))
       : null,
     inTimeRate: done.length ? Math.round((100 * inTime.length) / done.length) : null,
-    avgSelfScore: (() => {
-      const s = done.filter((x) => x.selfScore);
-      return s.length ? Math.round((10 * s.reduce((a, x) => a + x.selfScore, 0)) / s.length) / 10 : null;
-    })(),
+    avgSelfScore: rated.length ? Math.round((10 * rated.reduce((a, x) => a + x.selfScore, 0)) / rated.length) / 10 : null,
   };
 }

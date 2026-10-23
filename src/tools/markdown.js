@@ -6,8 +6,7 @@ const ELEMENT = 1;
 const SKIP = /^(BUTTON|SVG|STYLE|SCRIPT|TEMPLATE|NOSCRIPT|CX-[A-Z-]+|CLAUDE-[A-Z-]+)$/;
 
 export function toMarkdown(root) {
-  const out = block(root, { listDepth: 0 }).replace(/\n{3,}/g, '\n\n').trim();
-  return out;
+  return children(root, { listDepth: 0 }).replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function children(node, ctx) {
@@ -16,8 +15,11 @@ function children(node, ctx) {
   return s;
 }
 
-function block(node, ctx) {
-  return children(node, ctx);
+/** A <pre> block's language (from its language-* class) and text without trailing newlines. */
+function codeBlock(pre) {
+  const code = pre.querySelector?.('code') ?? pre;
+  const lang = [...(code.classList ?? [])].find((c) => c.startsWith('language-'))?.slice(9) ?? '';
+  return { lang, text: code.textContent.replace(/\n+$/, '') };
 }
 
 function inlineText(node, ctx) {
@@ -63,14 +65,12 @@ function render(node, ctx) {
       return `${fence}${t}${fence}`;
     }
     case 'PRE': {
-      const code = node.querySelector?.('code') ?? node;
-      const lang = [...(code.classList ?? [])].find((c) => c.startsWith('language-'))?.slice(9) ?? '';
-      const text = code.textContent.replace(/\n+$/, '');
+      const { lang, text } = codeBlock(node);
       const fence = text.includes('```') ? '````' : '```';
       return `\n\n${fence}${lang}\n${text}\n${fence}\n\n`;
     }
     case 'BLOCKQUOTE': {
-      const inner = block(node, ctx).trim().split('\n').map((l) => `> ${l}`.trimEnd()).join('\n');
+      const inner = children(node, ctx).trim().split('\n').map((l) => `> ${l}`.trimEnd()).join('\n');
       return `\n\n${inner}\n\n`;
     }
     case 'UL': case 'OL': {
@@ -81,7 +81,7 @@ function render(node, ctx) {
       for (const li of node.childNodes ?? []) {
         if (li.nodeType !== ELEMENT || li.tagName.toUpperCase() !== 'LI') continue;
         const marker = ordered ? `${i++}.` : '-';
-        const body = block(li, { ...ctx, listDepth: ctx.listDepth + 1 })
+        const body = children(li, { ...ctx, listDepth: ctx.listDepth + 1 })
           .replace(/\n{2,}/g, '\n')
           .trim()
           .split('\n');
@@ -127,9 +127,7 @@ export function allCode(turns) {
   const blocks = [];
   turns.forEach((t, i) => {
     for (const pre of t.el.querySelectorAll?.('pre') ?? []) {
-      const code = pre.querySelector('code') ?? pre;
-      const lang = [...(code.classList ?? [])].find((c) => c.startsWith('language-'))?.slice(9) ?? '';
-      const text = code.textContent.replace(/\n+$/, '');
+      const { lang, text } = codeBlock(pre);
       if (text.trim()) blocks.push({ turn: i + 1, role: t.role, lang, text });
     }
   });

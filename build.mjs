@@ -42,13 +42,13 @@ await esbuild.build({
 for (const f of fs.readdirSync(out).filter((f) => f.endsWith('.js'))) {
   // Chrome refuses content scripts that are not valid UTF-8 (raw lone surrogates from charset: 'utf8'
   // were the cause once); esbuild's default ASCII output avoids that.
+  let code;
   try {
-    new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(path.join(out, f)));
+    code = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(path.join(out, f)));
   } catch {
     console.error(`build: ${f} is not valid UTF-8`);
     process.exit(1);
   }
-  const code = fs.readFileSync(path.join(out, f), 'utf8');
   if (/\beval\(|new Function\(/.test(code)) {
     console.error(`build: ${f} contains eval/new Function`);
     process.exit(1);

@@ -1,7 +1,7 @@
 // claude.ai page adapter for the chat tools. Every selector the tools depend on lives here.
 
-export const USER_SEL = '[data-testid="user-message"]';
-export const ASSISTANT_SEL = [
+const USER_SEL = '[data-testid="user-message"]';
+const ASSISTANT_SEL = [
   '[data-testid="assistant-message"]',
   '.font-claude-response',
   '.font-claude-message',
@@ -24,15 +24,17 @@ export function conversationTitle() {
 
 /** Conversation turns in page order: [{ role, el, text }]. Nested matches collapse to the outermost. */
 export function listTurns() {
-  const all = [...document.querySelectorAll(`${USER_SEL}, ${ASSISTANT_SEL}`)].filter((el) => !el.closest(OWN_HOSTS));
-  const outer = all.filter((el) => !all.some((o) => o !== el && o.contains(el)));
-  return outer.map((el) => ({
-    role: el.matches(USER_SEL) || el.querySelector(USER_SEL) ? 'user' : 'assistant',
-    el,
-    get text() {
-      return (el.innerText ?? el.textContent ?? '').trim();
-    },
-  }));
+  const any = `${USER_SEL}, ${ASSISTANT_SEL}`;
+  return [...document.querySelectorAll(any)]
+    .filter((el) => !el.closest(OWN_HOSTS) && !el.parentElement?.closest(any))
+    .map((el) => ({
+      role: el.matches(USER_SEL) || el.querySelector(USER_SEL) ? 'user' : 'assistant',
+      el,
+      // innerText forces layout; read it once per listTurns() (search re-reads it on every keystroke).
+      get text() {
+        return (this._text ??= (el.innerText ?? el.textContent ?? '').trim());
+      },
+    }));
 }
 
 export function isStreaming() {
