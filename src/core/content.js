@@ -7,6 +7,7 @@ import { looksLikeJava } from "../tools/snippet.js";
 import { quizSubmitted, recordRunResult, recordReview, applyAssessment } from "../tools/learn.js";
 import { parseAssessment, quizPrompt } from "../prep/concepts.js";
 import { createJavaView, javaViewSheet } from "../tools/java-view.js";
+import { createDesignView } from "../tools/design-view.js";
 import { listTurns, isStreaming } from "../tools/page.js";
 import { mergeFromChat, applySnapshot, SNAPSHOT_PROMPT } from "../prep/collect.js";
   function m(i, e = {}, ...t) {
@@ -28619,7 +28620,7 @@ ${qe(s)}
               "The method under the cursor; you add the question",
               () => this.submit("method"),
             ),
-            e("Design review", "LLD notes + class diagram + code", () =>
+            e("Design review", "Class diagram + code, reviewed like an interview", () =>
               this.ctx.requestDesignReview("lld"),
             ),
             m("div", { class: "menu-sep" }),
@@ -33112,6 +33113,16 @@ textarea.fallback { flex: 1; width: 100%; height: 100%; resize: none; border: 0;
 .arch-diagram .type-queue .box { fill: #331f24; stroke: #c86a7d; }
 .arch-diagram .type-external .box { fill: #23252b; stroke: #6b6f7a; stroke-dasharray: 4 3; }
 
+/* ---------- design (live) ---------- */
+.design-live { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px 16px; display: flex; flex-direction: column; gap: 8px; }
+.design-live h4 { margin: 8px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.design-note { margin: 0; }
+.design-live .diagram-canvas { min-height: 160px; }
+.check { border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: 8px; padding: 7px 10px; background: var(--bg-2); }
+.check-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: space-between; }
+.check-why, .check-fix { margin: 4px 0 0; font-size: 12.5px; }
+.check-why { color: var(--muted); }
+
 /* ---------- review ---------- */
 .review-body, .progress-body { flex: 1; overflow: auto; padding: 10px 12px 16px; }
 .mistake { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; background: var(--bg-2); }
@@ -33206,7 +33217,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
     e0 = [
       ["code", "Code"],
       ["java", "Java"],
-      ["lld", "LLD design"],
+      ["lld", "Design"],
       ["hld", "System design"],
       ["review", "Review"],
       ["progress", "Progress"],
@@ -33315,7 +33326,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
                 title: {
                   code: "Write, compile and run your Java",
                   java: "The Java you need for LLD: what you know, what to revise, what to focus on",
-                  lld: "Design notebook for LLD / machine-coding problems: guided sections + class diagram, reviewed by Claude",
+                  lld: "Your design, drawn from your code: class diagram, design checks, interviewer review",
                   hld: "Design notebook for system design problems: requirements, capacity, APIs, architecture diagram",
                   review: "Your mistakes, brought back on a spaced-repetition schedule",
                   progress: "Exercises, mock interviews, backups",
@@ -33399,7 +33410,15 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
         ((this.views = {
           exercise: new la(e),
           code: new oa(e),
-          lld: new _s(e, "lld"),
+          lld: createDesignView(e, {
+            files: () => this.project?.files ?? [],
+            toModel: Tb,
+            toText: $b,
+            parse: vb,
+            render: qb,
+            jump: (t, n) => (this.openTab("code"), this.views.code.jumpTo(t, n)),
+            send: (t) => this.submit(t, { kind: "design" }),
+          }),
           hld: new _s(e, "hld"),
           review: new ma(e),
           progress: new ga(e),
@@ -33650,6 +33669,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           : e || this.toast("Already up to date: every class in the chat is in the project.", "ok");
       }
       changed(e) {
+        (e === "files" || e === "run") && this.views?.lld?.refreshSoon?.();
         this.project &&
           ((this.dirty = !0),
           (this.project.updatedAt = Date.now()),
@@ -33756,6 +33776,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.applyLayout(),
           e === "progress" && (await this.views.progress.load()),
           e === "java" && (await this.views.java.load()),
+          e === "lld" && this.views.lld.load(),
           e === "review" && this.views.review.render());
       }
       applyLayout() {
@@ -33775,6 +33796,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             (n.push(t), (s = "code"));
         let r = t;
         (this.tabButtons.forEach((o) => {
+          o.dataset.tab === "hld" && (o.hidden = !(t === "hld" || this.project?.meta?.track === "hld"));
           let a = o.dataset.tab === r;
           (o.setAttribute("aria-selected", String(a)),
             o.classList.toggle("active", a));

@@ -390,11 +390,9 @@ await check('editor: Format re-indents the file, toolbar fits on one row, design
   await page.mouse.click(200, 300);
   await page.waitForTimeout(200);
   assert(!(await more.isVisible()), 'click in the chat did not close the menu');
-  await ws.locator('#tab-lld').click();
-  const intro = await ws.locator('.design-intro').first().innerText();
-  assert(/class-design notebook/.test(intro) && /Send design for review/.test(intro), intro);
-  assert(/Design notebook for LLD/.test(await ws.locator('#tab-lld').getAttribute('title')), 'tab tooltip missing');
-  await ws.locator('#tab-code').click();
+  assert(/drawn from your code/.test(await ws.locator('#tab-lld').getAttribute('title')), 'Design tab tooltip missing');
+  assert((await ws.locator('#tab-lld').innerText()).trim() === 'Design', 'tab should be called Design');
+  assert(!(await ws.locator('#tab-hld').isVisible()), 'System design tab should hide for non-HLD work');
 });
 
 await check('collect: asks Claude for the full code, loads the reply as one runnable project and compiles it', async () => {
@@ -450,6 +448,15 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
   assert(!/Operators & expressions|JVM memory/.test(text), 'non-LLD topics shown');
   assert(/Dependency injection/.test(text), 'LLD topics missing');
   await page.screenshot({ path: path.join(shots, 'java-tab.png') });
+  // the Design tab draws the collected classes and runs the design checks
+  await ws.locator('#tab-lld').click();
+  await page.waitForTimeout(600);
+  const design = ws.locator('.live-design-view');
+  const svgText = await design.locator('svg').first().textContent();
+  assert(/Circle/.test(svgText) && /Shape/.test(svgText) && /Main/.test(svgText), `diagram: ${svgText?.slice(0, 200)}`);
+  assert(/3 types/.test(await design.locator('.pane-hdr').innerText()), await design.locator('.pane-hdr').innerText());
+  assert(/No design smells found|Fix:/.test(await design.locator('.checks').innerText()), 'checks missing');
+  await page.screenshot({ path: path.join(shots, 'design-tab.png') });
   await ws.locator('#tab-code').click();
   await ws.locator('textarea.stdin').fill('');
   const before = await ws.locator('.bottom-body').innerText();
