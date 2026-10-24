@@ -27017,10 +27017,39 @@ public void \${update}() {
   function As(i) {
     return P.theme({ ".cm-scroller": { fontSize: `${i}px` } });
   }
+  // X = Decoration, te = ViewPlugin (CodeMirror, minified in this bundle).
+  var xHang = te.fromClass(
+      class {
+        constructor(i) {
+          ((this.cache = new Map()), (this.decorations = this.build(i)));
+        }
+        update(i) {
+          (i.docChanged || i.viewportChanged) && (this.decorations = this.build(i.view));
+        }
+        build(i) {
+          let e = [];
+          for (let { from: t, to: n } of i.visibleRanges)
+            for (let s = t; s <= n; ) {
+              let r = i.state.doc.lineAt(s),
+                o = /^[ \t]*/.exec(r.text)[0].replace(/\t/g, "    ").length + 4,
+                a = this.cache.get(o);
+              (a ||
+                ((a = X.line({ attributes: { style: `padding-left: calc(${o}ch + 6px); text-indent: -${o}ch` } })),
+                this.cache.set(o, a)),
+                e.push(a.range(r.from)),
+                (s = r.to + 1));
+            }
+          return X.set(e);
+        }
+      },
+      { decorations: (i) => i.decorations },
+    ),
+    xWrap = [P.lineWrapping, xHang];
   function Ig({
     parent: i,
     fontSize: e = 14,
     folding: t = !0,
+    wrap: xw = !0,
     callbacks: n = {},
   }) {
     let s = new Map(),
@@ -27030,7 +27059,19 @@ public void \${update}() {
       l = new Ge(),
       c = new Ge(),
       h = new Ge(),
-      d = { fontSize: e, folding: t },
+      xc = new Ge(),
+      d = { fontSize: e, folding: t, wrap: xw },
+      // Re-indent the whole file with the Java language's rules, keeping the cursor on its line.
+      xf = (b) => {
+        let y = b.state.selection.main.head,
+          x = null;
+        // indentSelection on a select-all copy of the state; apply its changes with the cursor mapped.
+        return (
+          V1({ state: b.state.update({ selection: { anchor: 0, head: b.state.doc.length } }).state, dispatch: (w) => (x = w) }),
+          x && b.dispatch({ changes: x.changes, selection: { anchor: x.changes.mapPos(y) }, userEvent: "input.indent" }),
+          !0
+        );
+      },
       f = () => {
         let b = new Set();
         for (let [y, x] of s) {
@@ -27043,6 +27084,7 @@ public void \${update}() {
       return [
         _r(),
         h.of(d.folding ? Jr() : []),
+        xc.of(d.wrap ? xWrap : []),
         wm(),
         cO(),
         hc(),
@@ -27067,6 +27109,7 @@ public void \${update}() {
           { key: "Mod-Enter", run: () => (n.onSubmit?.(), !0) },
           { key: "Mod-s", run: () => (n.onSave?.(), !0) },
           { key: "Mod-Shift-f", run: ws },
+          { key: "Shift-Alt-f", run: xf },
           { key: "Mod-Shift-p", run: () => (n.onSnippets?.(), !0) },
           ...Fp,
           ...fh,
@@ -27129,7 +27172,8 @@ public void \${update}() {
           O.setState(s.get(b)),
           (a = !1),
           O.dispatch({ effects: c.reconfigure(As(d.fontSize)) }),
-          O.dispatch({ effects: h.reconfigure(d.folding ? Jr() : []) }));
+          O.dispatch({ effects: h.reconfigure(d.folding ? Jr() : []) }),
+          O.dispatch({ effects: xc.reconfigure(d.wrap ? xWrap : []) }));
       },
       current: () => o,
       has: (b) => s.has(b),
@@ -27227,6 +27271,10 @@ public void \${update}() {
         ((d.folding = b),
           O.dispatch({ effects: h.reconfigure(b ? Jr() : []) }));
       },
+      setWrap(b) {
+        ((d.wrap = b), O.dispatch({ effects: xc.reconfigure(b ? xWrap : []) }));
+      },
+      format: () => (xf(O), O.focus()),
       openSearch: () => ws(O),
       focus: () => O.focus(),
     };
@@ -28326,17 +28374,18 @@ ${qe(s)}
             class: "icon small",
             onClick: () => this.toggleExplorer(),
           })),
-          (this.submitMain = j("Submit to Claude", {
+          (this.submitMain = j("Submit", {
             class: "btn small primary",
             id: "submit",
-            title: "Ctrl+Enter",
+            title: "Submit your solution to Claude (Ctrl+Enter)",
             onClick: () => this.submit("solution"),
           })),
           (this.submitMore = Pe("\u25BE", "More ways to send to Claude", {
             class: "btn small primary split",
             onClick: (t) => this.toggleSubmitMenu(t),
           })),
-          (this.submitMenu = this.buildSubmitMenu()));
+          (this.submitMenu = this.buildSubmitMenu()),
+          (this.submitMenu.cxToggle = this.submitMore));
         let e = m(
           "div",
           { class: "toolbar", role: "toolbar", "aria-label": "Code actions" },
@@ -28354,17 +28403,7 @@ ${qe(s)}
             title: "Ask Claude for the complete code written so far; its reply loads here (one file per class) and compiles",
             onClick: () => this.ctx.requestSnapshot(),
           }),
-          j("Compare", {
-            class: "btn small ghost",
-            title: "Compare this file with the starter code",
-            onClick: () => this.compare(),
-          }),
-          j("Snippets", {
-            class: "btn small ghost",
-            title: "Insert a Java snippet (Ctrl+Shift+P)",
-            onClick: () => this.openSnippets(),
-          }),
-          this.chip,
+          this.buildMoreMenu(),
           m("span", { class: "spacer" }),
           m(
             "div",
@@ -28471,6 +28510,7 @@ ${qe(s)}
               this.tabOutput,
               this.tabTests,
               m("span", { class: "spacer" }),
+              this.chip,
               this.cursorInfo,
               Pe("\u2581", "Hide or show the output panel", {
                 class: "icon small",
@@ -28504,6 +28544,33 @@ ${qe(s)}
               ),
             ),
           ));
+      }
+      buildMoreMenu() {
+        let e = m("div", { class: "menu more-menu", role: "menu", hidden: !0 }),
+          t = m("button", {
+            type: "button",
+            class: "btn small ghost",
+            title: "More: compare, snippets, format, wrap",
+            "aria-haspopup": "menu",
+            "aria-expanded": "false",
+            onClick: (o) => ((s.checked = this.ctx.prefs.wrapLines !== !1), this.toggleMenu(e, o)),
+          }, "\u22EF"),
+          n = (o, a, l) =>
+            m("button", { type: "button", role: "menuitem", class: "menu-item", onClick: () => (this.hideMenu(e), l()) }, m("strong", {}, o), m("span", {}, a)),
+          s = m("input", {
+            type: "checkbox",
+            onChange: () => (this.ctx.savePrefs({ wrapLines: s.checked }), this.editor?.setWrap?.(s.checked)),
+          });
+        (e.append(
+          n("Format code", "Re-indent this file (Shift+Alt+F)", () => this.editor?.format?.()),
+          n("Compare with starter", "See what you changed", () => this.compare()),
+          n("Insert snippet", "Java patterns and idioms (Ctrl+Shift+P)", () => this.openSnippets()),
+          m("div", { class: "menu-sep" }),
+          m("label", { class: "menu-check" }, s, " Wrap long lines"),
+        ),
+          (this.moreMenu = e),
+          (e.cxToggle = t));
+        return m("div", { class: "split-btn" }, t, e);
       }
       buildSubmitMenu() {
         let e = (t, n, s) =>
@@ -28572,31 +28639,32 @@ ${qe(s)}
         );
       }
       toggleSubmitMenu(e) {
-        if (
-          (e?.stopPropagation(),
-          (this.includeContextBox.checked = this.ctx.prefs.includeContext),
+        ((this.includeContextBox.checked = this.ctx.prefs.includeContext),
           (this.sendModeBox.checked = this.ctx.prefs.submitMode === "send"),
-          (this.submitMenu.hidden = !this.submitMenu.hidden),
-          !this.submitMenu.hidden)
-        ) {
-          this.submitMenu.querySelector(".menu-item")?.focus();
-          let t = (n) => {
-            this.submitMenu.contains(n.composedPath()[0]) ||
-              this.hideSubmitMenu();
-          };
-          ((this.closeMenuListener = t),
-            setTimeout(
-              () => this.root.getRootNode().addEventListener("mousedown", t),
-              0,
-            ));
-        }
+          this.toggleMenu(this.submitMenu, e));
       }
       hideSubmitMenu() {
-        ((this.submitMenu.hidden = !0),
-          this.closeMenuListener &&
-            this.root
-              .getRootNode()
-              .removeEventListener("mousedown", this.closeMenuListener));
+        this.hideMenu(this.submitMenu);
+      }
+      openMenu() {
+        return [this.submitMenu, this.moreMenu].find((e) => e && !e.hidden) ?? null;
+      }
+      toggleMenu(e, t) {
+        if ((t?.stopPropagation(), !e.hidden)) return this.hideMenu(e);
+        let n = this.openMenu();
+        (n && this.hideMenu(n), (e.hidden = !1), e.cxToggle?.setAttribute("aria-expanded", "true"), e.querySelector(".menu-item")?.focus());
+        // Any press outside the menu closes it: the chat, the page, the rest of the workspace.
+        let s = (r) => {
+          let o = r.composedPath();
+          o.includes(e) || o.includes(e.cxToggle) || this.hideMenu(e);
+        };
+        ((e.cxClose = s), setTimeout(() => document.addEventListener("mousedown", s, !0), 0));
+      }
+      hideMenu(e) {
+        ((e.hidden = !0),
+          e.cxToggle?.setAttribute("aria-expanded", "false"),
+          e.cxClose && document.removeEventListener("mousedown", e.cxClose, !0),
+          (e.cxClose = null));
       }
       bindResize() {
         let e = (t) => {
@@ -28644,6 +28712,7 @@ ${qe(s)}
             parent: this.editHost,
             fontSize: this.ctx.prefs.fontSize,
             folding: this.ctx.prefs.folding,
+            wrap: this.ctx.prefs.wrapLines !== !1,
             callbacks: e,
           });
         } catch (t) {
@@ -28680,6 +28749,7 @@ ${qe(s)}
         let e = this.ctx.prefs;
         (this.editor?.setFontSize(e.fontSize),
           this.editor?.setFolding(e.folding),
+          this.editor?.setWrap?.(e.wrapLines !== !1),
           (this.explorer.hidden = !e.explorer),
           this.filesBtn.setAttribute("aria-pressed", String(e.explorer)),
           (this.bottom.hidden = !e.bottomPanel),
@@ -31575,10 +31645,31 @@ Card ..|> PaymentMethod`,
           ),
         );
       }
+      intro() {
+        let e = this.track === "hld",
+          t = `hide${e ? "Hld" : "Lld"}Intro`;
+        if (this.ctx.prefs[t]) return [];
+        let n = m(
+          "div",
+          { class: "design-intro" },
+          m("strong", {}, e ? "Your system design notebook for this problem" : "Your class-design notebook for this problem"),
+          m(
+            "ol",
+            {},
+            m("li", {}, e ? "Design in the order interviewers expect: requirements \u2192 capacity estimates \u2192 APIs \u2192 data model \u2192 architecture \u2192 scaling and trade-offs. Fill each section below as you go." : "Design before you code: requirements \u2192 entities \u2192 relationships \u2192 interfaces \u2192 method signatures. Fill each section below as you go."),
+            m("li", {}, e ? "Draw the architecture on the right with simple text, e.g. Client -> Load Balancer -> API, API -> Redis [cache]." : "Draw the class diagram on the right with simple text, or press Generate from code to build it from your Java files."),
+            m("li", {}, "Press Send design for review: Claude reviews it like an interviewer. Stuck on one part? Ask Claude about that section."),
+          ),
+          m("p", { class: "muted small-print" }, e ? "For high-level design problems (URL shortener, chat app, payments\u2026). Start one from the chat tools \u2630 \u2192 Interview \u2192 System design." : "For LLD / machine-coding problems (Parking Lot, Elevator, Splitwise\u2026). Start one from the chat tools \u2630 \u2192 Interview \u2192 LLD."),
+          j("Got it", { class: "btn tiny", onClick: () => (this.ctx.savePrefs({ [t]: !0 }), n.remove()) }),
+        );
+        return [n];
+      }
       load() {
         let e = this.data,
           t = this.catalog.filter(([n]) => (e.sections[n] ?? "").trim()).length;
         (this.sectionsEl.replaceChildren(
+          ...this.intro(),
           m(
             "p",
             { class: "muted progress-line" },
@@ -31820,6 +31911,7 @@ ${n}`;
       includeContext: !0,
       runTimeoutSec: 10,
       pushChat: !0,
+      wrapLines: !0,
       autoCollect: !1,
     };
   function Xn(i) {
@@ -32893,7 +32985,7 @@ code, pre, kbd { font-family: var(--mono); }
 .menu-sep { height: 1px; background: var(--border-2); margin: 6px 4px; }
 .menu-check { display: flex; align-items: center; gap: 6px; padding: 4px 9px; font-size: 12.5px; cursor: pointer; }
 .code-main { flex: 1; min-height: 0; display: flex; }
-.explorer { flex: none; width: 190px; border-right: 1px solid var(--border); overflow: auto; background: var(--bg-2); }
+.explorer { flex: none; width: 150px; border-right: 1px solid var(--border); overflow: auto; background: var(--bg-2); }
 .explorer-hdr { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 .refs-hdr { margin-top: 8px; border-top: 1px solid var(--border); }
 .file-list { list-style: none; margin: 0; padding: 0 4px 8px; }
@@ -32921,7 +33013,12 @@ textarea.fallback { flex: 1; width: 100%; height: 100%; resize: none; border: 0;
 .stdin { width: 100%; font: 12.5px var(--mono); background: var(--bg-input); border: 1px solid var(--border-2); border-radius: 6px; padding: 6px; resize: vertical; }
 .vresize { flex: none; height: 5px; cursor: row-resize; background: var(--bg-2); border-top: 1px solid var(--border); }
 .vresize:hover, .vresize:focus-visible { background: var(--accent); }
-.bottom { flex: none; height: 190px; min-height: 80px; display: flex; flex-direction: column; background: var(--bg-2); }
+.bottom { flex: none; height: 150px; min-height: 80px; display: flex; flex-direction: column; background: var(--bg-2); }
+.bottom-tabs .chip { font-size: 11.5px; padding: 1px 8px; margin-right: 8px; }
+.toolbar { gap: 4px; }
+.toolbar .btn.small { padding: 4px 8px; }
+.more-menu { width: 260px; }
+.file-name { font-size: 12px; }
 .bottom-tabs { flex: none; display: flex; align-items: center; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--border); }
 .btab { border: 0; background: transparent; padding: 6px 9px; font-size: 12px; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; }
 .btab.active { color: var(--text); border-bottom-color: var(--accent); }
@@ -32973,6 +33070,10 @@ textarea.fallback { flex: 1; width: 100%; height: 100%; resize: none; border: 0;
 .view[data-slot="left"] .design-notes, .panel[data-layout="chat"] .design-notes { border-right: 0; border-bottom: 1px solid var(--border); }
 .design-notes { padding: 8px 12px 16px; overflow: auto; border-right: 1px solid var(--border); }
 .design-diagram { padding: 8px 12px 16px; overflow: auto; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.design-intro { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--border-2); border-radius: 8px; background: var(--bg-2); font-size: 12.5px; line-height: 1.5; }
+.design-intro ol { margin: 6px 0; padding-left: 18px; }
+.design-intro li { margin: 3px 0; }
+.design-intro .small-print { margin: 0 0 8px; }
 .progress-line { margin: 2px 0 8px; font-size: 12px; }
 .section { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; background: var(--bg-2); }
 .section summary { cursor: pointer; padding: 7px 10px; font-weight: 600; font-size: 12.5px; }
@@ -33211,6 +33312,14 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
                 id: `tab-${t}`,
                 dataset: { tab: t },
                 "aria-selected": "false",
+                title: {
+                  code: "Write, compile and run your Java",
+                  java: "The Java you need for LLD: what you know, what to revise, what to focus on",
+                  lld: "Design notebook for LLD / machine-coding problems: guided sections + class diagram, reviewed by Claude",
+                  hld: "Design notebook for system design problems: requirements, capacity, APIs, architecture diagram",
+                  review: "Your mistakes, brought back on a spaced-repetition schedule",
+                  progress: "Exercises, mock interviews, backups",
+                }[t],
                 onClick: () => this.openTab(t),
               },
               n,
@@ -33754,8 +33863,9 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             let t = e.ctrlKey || e.metaKey;
             if (e.key === "Escape") {
               if (this.dialogs.isOpen()) return;
-              if (!this.views.code.submitMenu.hidden) {
-                this.views.code.hideSubmitMenu();
+              let xo = this.views.code.openMenu();
+              if (xo) {
+                this.views.code.hideMenu(xo);
                 return;
               }
               this.prefs.layout !== "chat" &&
@@ -35694,13 +35804,16 @@ ${u}
       window.addEventListener(
         "keydown",
         (f) => {
-          if (!(
-            f.altKey &&
-            f.shiftKey &&
-            !f.ctrlKey &&
-            !f.metaKey &&
-            f.code === "KeyF"
-          ))
+          if (
+            !(
+              f.altKey &&
+              f.shiftKey &&
+              !f.ctrlKey &&
+              !f.metaKey &&
+              f.code === "KeyF"
+            ) ||
+            f.composedPath().some((n) => n.id === "claude-java-ide-host")
+          )
             return;
           f.preventDefault();
           let u = { ...t, focusMode: !t.focusMode };

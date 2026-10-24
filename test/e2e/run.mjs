@@ -363,6 +363,40 @@ await check('workspace: compile and run the starter with input', async () => {
   assert(/exit code 0/.test(out) && /^0$/m.test(out), out.slice(0, 300));
 });
 
+await check('editor: Format re-indents the file, toolbar fits on one row, design tabs explain themselves', async () => {
+  await ws.locator('.cm-content').first().click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('public class Main {\npublic static void main(String[] args) {\nint x = 1;\nSystem.out.println(x);\n}\n}');
+  await ws.locator('button[aria-haspopup="menu"]').first().click();
+  await ws.getByRole('menuitem', { name: /Format code/ }).click();
+  await page.waitForTimeout(300);
+  const code = await ws.locator('.cm-content').first().innerText();
+  assert(code.includes('\n    public static void main') && code.includes('\n        int x = 1;'), code);
+  // one row: every visible item's vertical centre within a few pixels of the others
+  const spread = await ws.locator('.code-view .toolbar').evaluate((tb) => {
+    const mids = [...tb.children].filter((c) => c.offsetParent).map((c) => { const r = c.getBoundingClientRect(); return r.top + r.height / 2; });
+    return Math.max(...mids) - Math.min(...mids);
+  });
+  assert(spread < 8, `toolbar wraps (centres spread ${spread}px)`);
+  // ⋯ menu: Escape closes it (and only it); a click in the chat closes it too
+  const more = ws.locator('.more-menu');
+  const layout = () => ws.locator('#panel').getAttribute('data-layout');
+  const before = await layout();
+  await ws.locator('button[aria-haspopup="menu"]').first().click();
+  assert(await more.isVisible(), 'menu did not open');
+  await page.keyboard.press('Escape');
+  assert(!(await more.isVisible()) && (await layout()) === before, `Escape: menu ${await more.isVisible()}, layout ${await layout()}`);
+  await ws.locator('button[aria-haspopup="menu"]').first().click();
+  await page.mouse.click(200, 300);
+  await page.waitForTimeout(200);
+  assert(!(await more.isVisible()), 'click in the chat did not close the menu');
+  await ws.locator('#tab-lld').click();
+  const intro = await ws.locator('.design-intro').first().innerText();
+  assert(/class-design notebook/.test(intro) && /Send design for review/.test(intro), intro);
+  assert(/Design notebook for LLD/.test(await ws.locator('#tab-lld').getAttribute('title')), 'tab tooltip missing');
+  await ws.locator('#tab-code').click();
+});
+
 await check('collect: asks Claude for the full code, loads the reply as one runnable project and compiles it', async () => {
   const n = (await page.evaluate(() => window.__sent ?? [])).length;
   await ws.locator('button', { hasText: 'Collect' }).first().click();
