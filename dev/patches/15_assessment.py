@@ -12,7 +12,7 @@ p.rep('''        if (!o.total) {
         }''', '''        let xm = [...s.querySelectorAll("pre code")].find((a) => /language-(mastery|json)/.test(a.className) || /"level"\\s*:/.test(a.textContent ?? "")),
           xa = xm ? parseAssessment(xm.textContent) : [],
           xr = xa.length ? await applyAssessment(xa) : null,
-          xt = xr ? `Java topics rated: ${xr.strong} strong, ${xr.ok} ok, ${xr.weak} weak (see the Java tab)` : "";
+          xt = xr ? `Topics rated: ${xr.strong} strong, ${xr.ok} ok, ${xr.weak} weak (see the Java and LLD tabs)` : "";
         if (!o.total) {
           (this.changed("snapshot"), this.toast(xt || "No Java classes found in Claude's reply.", xt ? "ok" : "warn", 7e3));
           return;

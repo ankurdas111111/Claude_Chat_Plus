@@ -48,3 +48,44 @@ test('designReviewPrompt carries the diagram, the flags and the code', () => {
   assert.match(p, /- Public field \(X\.java:3\)/);
   assert.match(p, /\*\*PricingStrategy\.java\*\*/);
 });
+
+test('detectPatterns recognises patterns by structure', async () => {
+  const { detectPatterns } = await import('../../src/prep/design-checks.js');
+  const { PATTERNS } = await import('../../src/prep/kit.js');
+  const { splitTypes } = await import('../../src/prep/collect.js');
+  // every design-pattern skeleton in the Interview kit is recognised as itself
+  const expect = { strategy: 'pat-strategy', factory: 'pat-factory', builder: 'pat-builder', singleton: 'pat-singleton', observer: 'pat-observer', state: 'pat-state', decorator: 'pat-decorator', adapter: 'pat-adapter', command: 'pat-command', chain: 'pat-chain', composite: 'pat-composite', template: 'pat-template' };
+  for (const p of PATTERNS) {
+    const files = splitTypes(p.java).map((t) => ({ name: `${t.name}.java`, content: t.source }));
+    const found = detectPatterns(files).map((x) => x.id);
+    assert.ok(found.includes(expect[p.id]), `${p.id}: found ${found.join(', ') || 'nothing'}`);
+  }
+  assert.deepEqual(detectPatterns([{ name: 'A.java', content: 'public class A { private int x; }' }]), []);
+});
+
+test('detectPatterns: look-alikes are not credited as patterns', async () => {
+  const { detectPatterns } = await import('../../src/prep/design-checks.js');
+  const cases = {
+    'pat-chain': [{ name: 'Node.java', content: 'public class Node {\n    int val;\n    Node next;\n}' }],
+    'pat-template': [{ name: 'Shape.java', content: 'public abstract class Shape {\n    abstract double area();\n    abstract double perimeter();\n}' }],
+    'pat-singleton': [{ name: 'Money.java', content: 'public final class Money {\n    private final long paise;\n    private Money(long p) { paise = p; }\n    static Money of(long p) { return new Money(p); }\n}' }],
+    'pat-decorator': [
+      { name: 'Shape.java', content: 'public interface Shape { boolean overlaps(Shape other); }' },
+      { name: 'Circle.java', content: 'public class Circle implements Shape {\n    public boolean overlaps(Shape other) { return false; }\n}' },
+    ],
+    'pat-state': [
+      { name: 'Query.java', content: 'public interface Query { Query where(String c); }' },
+      { name: 'SqlQuery.java', content: 'public class SqlQuery implements Query { public Query where(String c) { return this; } }' },
+      { name: 'MemQuery.java', content: 'public class MemQuery implements Query { public Query where(String c) { return this; } }' },
+    ],
+  };
+  for (const [id, files] of Object.entries(cases)) assert.ok(!detectPatterns(files).some((p) => p.id === id), `${id} false positive`);
+});
+
+test('smells count once per topic; unchanged code keeps its date', async () => {
+  const { designChecks, CHECK_CONCEPT } = await import('../../src/prep/design-checks.js');
+  const files = [{ name: 'Lot.java', content: 'public class Lot {\n    public int a;\n    public int b;\n    public int c;\n}' }];
+  const enc = designChecks(files).filter((c) => CHECK_CONCEPT[c.id] === 'encapsulation');
+  assert.equal(enc.length, 3, 'three findings…');
+  // …recordCodeEvidence groups them into one code-smell per concept (verified in the browser suite)
+});

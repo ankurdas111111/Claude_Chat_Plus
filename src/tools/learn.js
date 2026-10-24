@@ -15,6 +15,7 @@
 import { classify, classifyQuestion, classifyError, parseGrading, summarize, CONCEPT_BY_ID } from '../prep/concepts.js';
 import { xpFor, levelFor, earnedBadges, BADGES } from '../prep/progress.js';
 import { store, hash } from './dom.js';
+import { designChecks, detectPatterns, CHECK_CONCEPT } from '../prep/design-checks.js';
 import { conversationId as conversation } from './page.js';
 
 const MAX_EVIDENCE = 3000;
@@ -345,4 +346,31 @@ export async function applyAssessment(list) {
   ]);
   const count = (lv) => list.filter((a) => a.level === lv).length;
   return { strong: count('strong'), ok: count('ok'), weak: count('weak'), notSeen: count('not-seen') };
+}
+
+// ---------- evidence from your code (LLD sheet) ----------
+
+/**
+ * Patterns you applied (+) and design smells (-) in a project's current code. One snapshot per project:
+ * the latest code replaces that project's previous code evidence; unchanged code is not re-dated, so the
+ * evidence ages like everything else. Smells count once per topic (the count goes in the detail).
+ */
+export async function recordCodeEvidence(projectKey, files, checks = null) {
+  if (!projectKey) return;
+  const java = files.filter((f) => f.name.endsWith('.java'));
+  const sig = hash(java.map((f) => f.name + f.content).join('\0'));
+  const src = `code:${projectKey}`;
+  const at = Date.now();
+  const applied = detectPatterns(java).map((p) => ({ at, concept: p.id, kind: 'code-applied', detail: short(`Used in ${p.where}: ${p.why}`), src, sig }));
+  const perConcept = new Map();
+  for (const c of (checks ?? designChecks(java)).filter((x) => CHECK_CONCEPT[x.id])) {
+    const k = CHECK_CONCEPT[c.id];
+    perConcept.set(k, [...(perConcept.get(k) ?? []), c]);
+  }
+  const smells = [...perConcept].map(([concept, list]) => ({ at, concept, kind: 'code-smell', detail: short(`${list.length > 1 ? `${list.length} design checks: ` : ''}${list.map((c) => `${c.title} (${c.file}:${c.line})`).join('; ')}`), src, sig }));
+  await update('ccpEvidence', [], (l) => {
+    const old = l.filter((e) => e.src === src);
+    if (old.length ? old.every((e) => e.sig === sig) : !applied.length && !smells.length) return l; // nothing new
+    return [...l.filter((e) => e.src !== src), ...applied, ...smells].slice(-MAX_EVIDENCE);
+  });
 }

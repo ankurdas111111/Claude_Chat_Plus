@@ -94,3 +94,65 @@ export function designReviewPrompt(diagramText, files, checks) {
     ...files.filter((f) => f.name.endsWith('.java')).map((f) => `**${f.name}**\n\`\`\`java\n${f.content.trim()}\n\`\`\``),
   ].filter(Boolean).join('\n\n');
 }
+
+// ---------- patterns you applied (positive evidence for the LLD sheet) ----------
+
+/** Which design-check finding counts against which topic (LLD sheet, or Java for encapsulation). */
+export const CHECK_CONCEPT = {
+  'public-field': 'encapsulation',
+  'god-class': 'srp',
+  'concrete-dependency': 'dip',
+  'new-inside': 'di',
+  'instanceof-chain': 'ocp',
+  'string-state': 'state-machine',
+  'leaky-collection': 'encapsulation',
+  'no-abstraction': 'dip',
+};
+
+/**
+ * Patterns recognisable in the code, by structure (not by name alone).
+ * Returns [{ id: 'pat-strategy' | …, where: 'TypeName', why }]
+ */
+export function detectPatterns(files) {
+  const types = typesOf(files);
+  const byName = new Map(types.map((t) => [t.name, t]));
+  const ifaces = types.filter((t) => t.kind === 'interface' || /\babstract\s+class\b/.test(t.src));
+  const implsOf = (name) => types.filter((t) => t.parents.includes(name));
+  // A field of the given type (not a parameter or local): modifiers optional, ends with ; or =.
+  const holds = (t, type) => new RegExp(`^[ \\t]*(?:(?:private|protected|public|final|static)\\s+)*${type}\\s+\\w+\\s*(?:=[^;]*)?;`, 'm').test(t.src);
+  const out = [];
+  const add = (id, where, why) => out.some((o) => o.id === id) || out.push({ id, where, why });
+  for (const i of ifaces) {
+    const impls = implsOf(i.name);
+    const users = types.filter((t) => t !== i && !impls.includes(t) && holds(t, i.name));
+    if (impls.length >= 2 && users.length) add('pat-strategy', i.name, `${users[0].name} holds a ${i.name}; ${impls.map((x) => x.name).join(', ')} are interchangeable`);
+    // State: transitions return another implementation of the same interface.
+    if (i.kind === 'interface' && impls.length >= 2 && new RegExp(`\\b${i.name}\\s+\\w+\\s*\\([^)]*\\)\\s*;`).test(i.src) && impls.some((c) => impls.some((o) => o !== c && new RegExp(`return\\s+new\\s+${o.name}\\s*\\(`).test(c.src))))
+      add('pat-state', i.name, `${i.name}'s methods return the next ${i.name}`);
+    if (/\b(execute|run)\s*\(\s*\)\s*;/.test(i.src) && /\bundo\s*\(\s*\)\s*;/.test(i.src)) add('pat-command', i.name, `${i.name} has execute and undo`);
+    for (const c of impls) {
+      if (new RegExp(`(?:List|Collection|Set)<${i.name}>`).test(c.src)) add('pat-composite', c.name, `${c.name} is a ${i.name} that holds ${i.name}s`);
+      else if (holds(c, i.name)) add('pat-decorator', c.name, `${c.name} is a ${i.name} that wraps another ${i.name}`);
+    }
+  }
+  for (const t of types) {
+    if (/\bstatic\s+(?:final\s+)?class\s+Builder\b/.test(t.src) && /\bbuild\s*\(\s*\)/.test(t.src)) add('pat-builder', t.name, `${t.name} has a nested Builder`);
+    // Singleton: private constructor and a static field holding the one instance (not just a static factory).
+    if (new RegExp(`private\\s+${t.name}\\s*\\(`).test(t.src) && new RegExp(`static\\s+(?:final\\s+)?${t.name}\\s+\\w+\\s*[;=]`).test(t.src)) add('pat-singleton', t.name, `${t.name} has a private constructor and one shared instance`);
+    if (/(?:List|Set|Collection)<\w*(?:Listener|Observer|Subscriber)\w*>/.test(t.src) || (/(?:List|Set)<(\w+)>\s+(listeners|observers|subscribers)/.test(t.src))) add('pat-observer', t.name, `${t.name} keeps subscribers and notifies them`);
+    const fac = t.src.match(/static\s+(\w+)\s+\w+\s*\([^)]*\)\s*\{[\s\S]*?\n\s*\}/);
+    if (fac && byName.has(fac[1]) && implsOf(fac[1]).filter((c) => new RegExp(`new\\s+${c.name}\\s*\\(`).test(fac[0])).length >= 2) add('pat-factory', t.name, `${t.name} chooses which ${fac[1]} to create`);
+    // Chain: a handler that links to the next handler of its own abstraction (a plain linked-list node does not count).
+    const sup = t.parents.find((p) => byName.has(p));
+    const handlerType = /\babstract\s+class\b/.test(t.src) ? t.name : sup;
+    if (handlerType && new RegExp(`\\b${handlerType}\\s+next\\b`).test(t.src) && /\bnext\s*(?:\.|!=|\))/.test(t.src)) add('pat-chain', t.name, `${t.name} passes requests to the next handler`);
+    if (/\babstract\s+class\b/.test(t.src)) {
+      const abstracts = [...t.src.matchAll(/\babstract\s+[\w<>\[\]]+\s+(\w+)\s*\(/g)].map((m) => m[1]);
+      // Template method: a concrete method's body calls the abstract steps (declarations alone do not count).
+      const concrete = t.src.replace(/^[ \t]*(?:(?:public|protected|private)\s+)?abstract\s+[^;{]*;/gm, '');
+      if (abstracts.length >= 2 && new RegExp(`\\{[^}]*\\b(${abstracts.join('|')})\\s*\\([^}]*\\b(${abstracts.join('|')})\\s*\\(`).test(concrete.replace(/^[^{]*\{/, ''))) add('pat-template', t.name, `${t.name} fixes the steps; subclasses fill them in`);
+    }
+    if (/Adapter$/.test(t.name) && t.parents.length) add('pat-adapter', t.name, `${t.name} adapts another API to ${t.parents[0]}`);
+  }
+  return out;
+}

@@ -387,6 +387,7 @@ await check('editor: Format re-indents the file, toolbar fits on one row, design
   await page.keyboard.press('Escape');
   assert(!(await more.isVisible()) && (await layout()) === before, `Escape: menu ${await more.isVisible()}, layout ${await layout()}`);
   await ws.locator('button[aria-haspopup="menu"]').first().click();
+  await page.waitForTimeout(150); // the outside-click listener starts one tick after opening
   await page.mouse.click(200, 300);
   await page.waitForTimeout(200);
   assert(!(await more.isVisible()), 'click in the chat did not close the menu');
@@ -441,12 +442,12 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
   // Claude's ratings land in the workspace Java tab
   await ws.locator('#tab-java').click();
   await page.waitForTimeout(800);
-  const java = ws.locator('.java-view');
+  const java = ws.locator('[data-view="java"]');
   const ifaceRow = java.locator('.concept', { hasText: 'Interfaces & default methods' });
   assert(/●/.test(await ifaceRow.locator('.st-icon').innerText()), `interfaces not learned: ${await ifaceRow.innerText()}`);
   const text = await java.innerText();
   assert(!/Operators & expressions|JVM memory/.test(text), 'non-LLD topics shown');
-  assert(/Dependency injection/.test(text), 'LLD topics missing');
+  assert(!/Dependency injection|Strategy/.test(text) && /Interfaces & default methods/.test(text), 'Java sheet should hold the language only (design topics live in the LLD sheet)');
   await page.screenshot({ path: path.join(shots, 'java-tab.png') });
   // the Design tab draws the collected classes and runs the design checks
   await ws.locator('#tab-lld').click();
@@ -457,6 +458,14 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
   assert(/3 types/.test(await design.locator('.pane-hdr').innerText()), await design.locator('.pane-hdr').innerText());
   assert(/No design smells found|Fix:/.test(await design.locator('.checks').innerText()), 'checks missing');
   await page.screenshot({ path: path.join(shots, 'design-tab.png') });
+  // LLD sheet: principles/patterns/skills, separate from the Java sheet
+  await ws.locator('#tab-lldsheet').click();
+  await page.waitForTimeout(600);
+  const lld = await ws.locator('[data-view="lldsheet"]').innerText();
+  fs.writeFileSync(path.join(shots, 'lld-sheet.txt'), lld);
+  assert(/LLD principles, patterns/i.test(lld) && /Strategy/.test(lld) && /Dependency inversion/.test(lld) && /Clarifying requirements/.test(lld), lld.slice(0, 300));
+  assert(!/Primitive types|Strings, StringBuilder/.test(lld), 'Java topics leaked into the LLD sheet');
+  await page.screenshot({ path: path.join(shots, 'lld-sheet.png') });
   await ws.locator('#tab-code').click();
   await ws.locator('textarea.stdin').fill('');
   const before = await ws.locator('.bottom-body').innerText();

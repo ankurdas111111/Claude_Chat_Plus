@@ -4,7 +4,7 @@ import { startTools } from "../tools/index.js";
 import { selfCheck } from "../tools/selfcheck.js";
 import { runCodeBlock } from "../tools/runblock.js";
 import { looksLikeJava } from "../tools/snippet.js";
-import { quizSubmitted, recordRunResult, recordReview, applyAssessment } from "../tools/learn.js";
+import { quizSubmitted, recordRunResult, recordReview, applyAssessment, recordCodeEvidence } from "../tools/learn.js";
 import { parseAssessment, quizPrompt } from "../prep/concepts.js";
 import { createJavaView, javaViewSheet } from "../tools/java-view.js";
 import { createDesignView } from "../tools/design-view.js";
@@ -33216,8 +33216,9 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
     ],
     e0 = [
       ["code", "Code"],
-      ["java", "Java"],
       ["lld", "Design"],
+      ["java", "Java"],
+      ["lldsheet", "LLD"],
       ["hld", "System design"],
       ["review", "Review"],
       ["progress", "Progress"],
@@ -33326,6 +33327,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
                 title: {
                   code: "Write, compile and run your Java",
                   java: "The Java you need for LLD: what you know, what to revise, what to focus on",
+                  lldsheet: "LLD principles, design patterns and interview skills: what you know, what to revise",
                   lld: "Your design, drawn from your code: class diagram, design checks, interviewer review",
                   hld: "Design notebook for system design problems: requirements, capacity, APIs, architecture diagram",
                   review: "Your mistakes, brought back on a spaced-repetition schedule",
@@ -33418,10 +33420,21 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             render: qb,
             jump: (t, n) => (this.openTab("code"), this.views.code.jumpTo(t, n)),
             send: (t) => this.submit(t, { kind: "design" }),
+            record: (t, n) => recordCodeEvidence(this.key, t, n),
           }),
           hld: new _s(e, "hld"),
           review: new ma(e),
           progress: new ga(e),
+          lldsheet: createJavaView(e, {
+            sheet: "lld",
+            send: async (t) => {
+              try {
+                (await ei(quizPrompt(t)), (await aa()) || this.toast("Quiz added to Claude's message box. Press Send.", "ok"));
+              } catch (n) {
+                this.toast(n.message, "error");
+              }
+            },
+          }),
           java: createJavaView(e, {
             send: async (t) => {
               try {
@@ -33600,7 +33613,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
         let xm = [...s.querySelectorAll("pre code")].find((a) => /language-(mastery|json)/.test(a.className) || /"level"\s*:/.test(a.textContent ?? "")),
           xa = xm ? parseAssessment(xm.textContent) : [],
           xr = xa.length ? await applyAssessment(xa) : null,
-          xt = xr ? `Java topics rated: ${xr.strong} strong, ${xr.ok} ok, ${xr.weak} weak (see the Java tab)` : "";
+          xt = xr ? `Topics rated: ${xr.strong} strong, ${xr.ok} ok, ${xr.weak} weak (see the Java and LLD tabs)` : "";
         if (!o.total) {
           (this.changed("snapshot"), this.toast(xt || "No Java classes found in Claude's reply.", xt ? "ok" : "warn", 7e3));
           return;
@@ -33617,6 +33630,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.panel.hidden && (await this.openPanel({ focus: !1 })),
           this.openTab("code"),
           this.views.code.load(),
+          recordCodeEvidence(this.key, e.files),
           this.toast(
             [
               `Loaded ${o.total} file${o.total === 1 ? "" : "s"} from Claude`,
@@ -33713,6 +33727,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.panel.hidden || (await this.openPanel({ focus: !1 })),
           this.prefs.tab === "progress" && (await this.views.progress.load()),
           this.prefs.tab === "java" && (await this.views.java.load()),
+          this.prefs.tab === "lldsheet" && (await this.views.lldsheet.load()),
           this.updateBadges());
       }
       async openPanel({ focus: e = !0, starter: t = null } = {}) {
@@ -33728,7 +33743,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
               (await this.loadProject(this.latestStarter())),
           this.applyLayout(),
           e && this.prefs.tab === "code" && this.views.code.editor?.focus(),
-          this.prefs.tab === "java" && this.views.java.load());
+          this.prefs.tab === "java" && this.views.java.load(),
+          this.prefs.tab === "lldsheet" && this.views.lldsheet.load());
       }
       async closePanel() {
         (await this.saveNow(!1),
@@ -33776,6 +33792,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.applyLayout(),
           e === "progress" && (await this.views.progress.load()),
           e === "java" && (await this.views.java.load()),
+          e === "lldsheet" && (await this.views.lldsheet.load()),
           e === "lld" && this.views.lld.load(),
           e === "review" && this.views.review.render());
       }

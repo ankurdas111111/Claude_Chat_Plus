@@ -24,17 +24,20 @@ ${CSS}
 /** Evidence keys that change what the Concepts / Java views show. */
 export const LEARNING_KEYS = ['ccpEvidence', 'ccpMarks', 'ccpActivity', 'mistakes', 'ccpBadges'];
 
-/** ctx: the workspace context (submit, openTab, toast). */
-export function createJavaView(ctx, { send }) {
-  const state = { filter: 'all', query: '', open: null };
+/** ctx: the workspace context (submit, openTab, toast). sheet: 'java' | 'lld'. */
+export function createJavaView(ctx, { send, sheet = 'java' }) {
+  const state = { filter: 'all', query: '', open: null, sheet };
   const body = document.createElement('div');
   body.className = 'java-body';
   const root = document.createElement('section');
   root.className = 'view java-view';
-  root.setAttribute('aria-label', 'Java topics');
+  root.setAttribute('aria-label', sheet === 'lld' ? 'LLD topics' : 'Java topics');
   const hdr = document.createElement('div');
   hdr.className = 'pane-hdr';
-  hdr.innerHTML = '<span class="pane-title">Java for LLD</span><span class="spacer"></span><span class="muted small-print">Updates on every answer, run, review and ⇣ Collect</span>';
+  hdr.innerHTML =
+    sheet === 'lld'
+      ? '<span class="pane-title">LLD principles, patterns &amp; skills</span><span class="spacer"></span><span class="muted small-print">Updates from your answers, your code’s design and ⇣ Collect</span>'
+      : '<span class="pane-title">Java for LLD</span><span class="spacer"></span><span class="muted small-print">Updates on every answer, run, review and ⇣ Collect</span>';
   root.append(hdr, body);
   let drawing = false;
   let again = false;

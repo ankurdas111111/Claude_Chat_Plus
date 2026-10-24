@@ -54,26 +54,54 @@ export const CONCEPTS = [
   C('string-pool', 'String pool & interning', 'JVM', /\b(string pool|intern\(|string literal)\b/i, null),
   C('modern', 'Modern Java: var, switch expressions, sealed, pattern matching', 'JVM', /\b(var keyword|switch expression|sealed|pattern matching|text block|instanceof pattern)\b/i, /sealed|permits/),
 
-  C('di', 'Dependency injection & composition', 'Design', /\b(dependency injection|constructor injection|inject(ed|ion)?|composition over inheritance|has-a|loose(ly)? coupl)/i, null),
-  C('relationships', 'UML relationships (association, aggregation, composition)', 'Design', /\b(association|aggregation|composition|is-a|one-to-many|many-to-many|class diagram|uml)\b/i, null),
-  C('state-machine', 'State machines & lifecycle', 'Design', /\b(state machine|state transition|lifecycle|transitions?|status enum)\b/i, /IllegalStateException/),
-  C('solid', 'SOLID principles', 'Design', /\b(solid|single responsibility|open[/-]closed|liskov|interface segregation|dependency inversion)\b/i, null),
-  C('patterns', 'Design patterns', 'Design', /\b(design pattern|singleton|factory|builder|strategy|observer|decorator|adapter|state pattern|command pattern)\b/i, null),
+  // ---- LLD sheet ----
+  C('srp', 'Single responsibility (SRP)', 'Principles', /\b(single responsibility|srp|one reason to change|god class|does too much)\b/i, null),
+  C('ocp', 'Open/closed (OCP)', 'Principles', /\b(open[/-]closed|ocp|open for extension|closed for modification)\b/i, null),
+  C('lsp', 'Liskov substitution (LSP)', 'Principles', /\b(liskov|lsp|substitutab\w*|subtype contract)/i, null),
+  C('isp', 'Interface segregation (ISP)', 'Principles', /\b(interface segregation|isp|fat interface|role interface)\b/i, null),
+  C('dip', 'Dependency inversion (DIP)', 'Principles', /\b(dependency inversion|dip|depend on abstractions?|program to an interface)\b/i, null),
+  C('composition', 'Composition over inheritance', 'Principles', /\b(composition over inheritance|favou?r composition)\b/i, null),
+  C('di', 'Dependency injection', 'Principles', /\b(dependency injection|constructor injection|inject(ed|ion)?|loose(ly)? coupl)/i, null),
+  C('relationships', 'UML relationships (association, aggregation, composition)', 'Principles', /\b(association|aggregation|composition relationship|one-to-many|many-to-many|class diagram|uml|has-a|is-a)\b/i, null),
+  C('state-machine', 'State machines & lifecycle', 'Principles', /\b(state machine|state transition|lifecycle|status enum)\b/i, /IllegalStateException/),
+  C('pat-strategy', 'Strategy', 'Patterns', /\bstrateg(y|ies)\b/i, null),
+  C('pat-factory', 'Factory', 'Patterns', /\b(factory|factories)\b/i, null),
+  C('pat-builder', 'Builder', 'Patterns', /\bbuilder\b/i, null),
+  C('pat-singleton', 'Singleton', 'Patterns', /\bsingleton\b/i, null),
+  C('pat-observer', 'Observer / pub-sub', 'Patterns', /\b(observer( pattern)?|observers|pub-?sub|subscribers?|notify (all )?(observers|subscribers))\b/i, null),
+  C('pat-state', 'State pattern', 'Patterns', /\bstate pattern\b/i, null),
+  C('pat-decorator', 'Decorator', 'Patterns', /\bdecorator\b/i, null),
+  C('pat-adapter', 'Adapter', 'Patterns', /\badapter\b/i, null),
+  C('pat-command', 'Command', 'Patterns', /\b(command pattern|undo\/redo|undo and redo)\b/i, null),
+  C('pat-chain', 'Chain of responsibility', 'Patterns', /\b(chain of responsibility|handler chain|next handler)\b/i, null),
+  C('pat-composite', 'Composite', 'Patterns', /\bcomposite\b/i, null),
+  C('pat-template', 'Template method', 'Patterns', /\btemplate method\b/i, null),
+  C('requirements', 'Clarifying requirements & scope', 'Interview skills', /\b(clarifying questions?|functional requirements?|non-functional requirements?|requirements gathering|scope (of|the) (problem|system|design)|state (your|the) assumptions)\b/i, null),
+  C('entities', 'Entities & responsibilities', 'Interview skills', /\b(core entit(y|ies)|identify(ing)? (the )?(entities|classes|objects)|domain model|nouns in the requirements)\b/i, null),
+  C('api-design', 'Method & API design', 'Interview skills', /\b(method signatures?|api design|public api|interface design)\b/i, null),
+  C('concurrency-design', 'Concurrency in LLD (double booking, locking)', 'Interview skills', /\b(double[- ]booking|race condition|concurrent (booking|access)|seat lock|optimistic lock|pessimistic lock|thread[- ]safe design)\b/i, null),
+  C('extensibility', 'Designing for change', 'Interview skills', /\b(extensib\w*|extend later|add a new (type|kind)|future requirements?|pluggable)/i, null),
+  C('edge-cases', 'Edge cases & error handling', 'Interview skills', /\b(edge cases?|corner cases?|invalid input|error handling|failure modes?)\b/i, null),
 ];
 
 export const CONCEPT_BY_ID = Object.fromEntries(CONCEPTS.map((c) => [c.id, c]));
 
-/** The Java you need for low-level design interviews: what the Java tab tracks (the rest still classifies). */
+/** The Java you need for low-level design interviews: what the Java tab tracks (the rest still classifies).
+ *  Design topics (SOLID, patterns, DI, UML, state machines) live in the LLD sheet below. */
 export const LLD_JAVA = [
   'classes', 'constructors', 'encapsulation', 'inheritance', 'polymorphism', 'abstract', 'interfaces', 'static',
   'enums-records', 'equals-hashcode', 'immutability', 'exceptions', 'npe', 'list', 'set', 'map', 'queue', 'compare',
-  'generics', 'lambdas', 'sync', 'concurrent-collections', 'di', 'relationships', 'state-machine', 'solid', 'patterns',
+  'generics', 'lambdas', 'sync', 'concurrent-collections',
 ];
+
+/** The LLD sheet: principles, design patterns and interview skills. */
+export const LLD_SHEET = CONCEPTS.filter((c) => ['Principles', 'Patterns', 'Interview skills'].includes(c.group)).map((c) => c.id);
+export const SHEETS = { java: LLD_JAVA, lld: LLD_SHEET };
 // Global copies, compiled once (String#match with /g resets lastIndex itself).
 const GLOBAL_RE = CONCEPTS.map((c) => new RegExp(c.re.source, 'gi'));
 export const GROUPS = [...new Set(CONCEPTS.map((c) => c.group))];
 
-export const WEIGHTS = { 'assessment-strong': 4, 'assessment-ok': 1, 'assessment-weak': -3, 'quiz-right': 2, 'quiz-partial': -0.5, 'quiz-wrong': -3, 'review-right': 1.5, 'review-forgot': -1.5, mistake: -2, runtime: -1.5, compile: -1, doubt: -0.5, seen: 0.3 };
+export const WEIGHTS = { 'code-applied': 1.5, 'code-smell': -1, 'assessment-strong': 4, 'assessment-ok': 1, 'assessment-weak': -3, 'quiz-right': 2, 'quiz-partial': -0.5, 'quiz-wrong': -3, 'review-right': 1.5, 'review-forgot': -1.5, mistake: -2, runtime: -1.5, compile: -1, doubt: -0.5, seen: 0.3 };
 const HALF_LIFE_DAYS = 30;
 const DAY = 86400000;
 
@@ -156,7 +184,8 @@ export function summarize(events, marks = {}, now = Date.now()) {
     r.last = Math.max(r.last, e.at);
     if (e.kind === 'quiz-right' || e.kind === 'review-right') r.right += 1;
     if (e.kind === 'quiz-wrong' || e.kind === 'mistake' || e.kind === 'review-forgot') r.wrong += 1;
-    if (e.kind === 'compile' || e.kind === 'runtime') r.errors += 1;
+    if (e.kind === 'compile' || e.kind === 'runtime' || e.kind === 'code-smell') r.errors += 1;
+    if (e.kind === 'code-applied') r.applied = (r.applied ?? 0) + 1;
     if (e.kind === 'doubt') r.doubts += 1;
     if (e.kind.startsWith('assessment-') && e.at >= (r.assessedAt ?? 0)) (r.assessed = e.kind.slice(11)), (r.assessedAt = e.at);
     if ((WEIGHTS[e.kind] ?? 0) > 0.5) r.lastGood = Math.max(r.lastGood, e.at);
@@ -228,17 +257,20 @@ export function parseAssessment(text) {
 
 export function assessmentRequest() {
   return [
-    'After the files, add ONE more code block with the language `mastery`: a JSON object rating me on these Java-for-LLD topics, judged only from what I wrote and answered in this conversation (not from your code):',
-    LLD_JAVA.map((id) => `${id} = ${CONCEPT_BY_ID[id].label}`).join('; '),
+    'After the files, add ONE more code block with the language `mastery`: a JSON object rating me on these Java and low-level-design topics, judged only from what I wrote, designed and answered in this conversation (not from your code):',
+    [...LLD_JAVA, ...LLD_SHEET].map((id) => `${id} = ${CONCEPT_BY_ID[id].label}`).join('; '),
     'Format: {"interfaces": {"level": "strong|ok|weak|not-seen", "why": "one short reason"}, …}. Use not-seen for topics this conversation never touched.',
   ].join('\n');
 }
 
 export function quizPrompt(ids) {
   const names = ids.map((id) => CONCEPT_BY_ID[id]?.label ?? id);
+  const design = ids.every((id) => LLD_SHEET.includes(id));
   return [
-    `Quiz me on ${names.length === 1 ? names[0] : `these Java concepts: ${names.join('; ')}`}.`,
-    'Ask 5 questions, numbered 1 to 5, from easy to hard. Mix multiple choice (options on their own lines as A) B) C) D)) with one "what does this code print?" question. Do not reveal the answers until I reply.',
+    `Quiz me on ${names.length === 1 ? names[0] : `these ${design ? 'low-level design topics' : 'Java concepts'}: ${names.join('; ')}`}.`,
+    design
+      ? 'Ask 5 questions, numbered 1 to 5, from easy to hard. Mix multiple choice (options on their own lines as A) B) C) D)) with one short design scenario ("which pattern / principle fits here and why?"). Do not reveal the answers until I reply.'
+      : 'Ask 5 questions, numbered 1 to 5, from easy to hard. Mix multiple choice (options on their own lines as A) B) C) D)) with one "what does this code print?" question. Do not reveal the answers until I reply.',
     'When I answer, grade each one on its own line starting with its number and ✅ or ❌, then explain the wrong ones briefly.',
   ].join('\n\n');
 }

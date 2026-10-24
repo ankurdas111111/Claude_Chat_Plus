@@ -1,14 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, classifyQuestion, classifyError, parseGrading, summarize, focusList, quizPrompt, CONCEPTS, LLD_JAVA } from '../../src/prep/concepts.js';
+import { classify, classifyQuestion, classifyError, parseGrading, summarize, focusList, quizPrompt, CONCEPTS, LLD_JAVA, LLD_SHEET } from '../../src/prep/concepts.js';
 
 const DAY = 86400000;
 const now = Date.UTC(2026, 9, 24);
 
 test('catalogue ids are unique; the LLD list only names real concepts', () => {
   assert.equal(new Set(CONCEPTS.map((c) => c.id)).size, CONCEPTS.length);
-  for (const id of LLD_JAVA) assert.ok(CONCEPTS.some((c) => c.id === id), id);
+  for (const id of [...LLD_JAVA, ...LLD_SHEET]) assert.ok(CONCEPTS.some((c) => c.id === id), id);
+  assert.ok(LLD_SHEET.length >= 25 && !LLD_SHEET.some((id) => LLD_JAVA.includes(id)), 'sheets do not overlap');
   assert.equal(classify('Inject the PricingStrategy through the constructor (constructor injection)')[0], 'di');
+  assert.equal(classify('Make the design extensible for new vehicle types')[0], 'extensibility');
+  assert.equal(classify('Is a Square substitutable for a Rectangle?')[0], 'lsp');
+  assert.ok(!classify('A functional interface has one abstract method').includes('requirements'), 'functional interface is not a requirements topic');
+  assert.ok(classify('Use a HashMap; check the return type and parameters').includes('map'), 'map is not crowded out');
 });
 
 test('classify finds the concept a question is about', () => {

@@ -264,6 +264,7 @@ class Tools {
           {
             quiz: (ids) => this.quizOn(ids),
             review: () => this.openWorkspace('review'),
+            sheetSwitch: true,
             explain: (id) => this.doubts.ask({ question: `Explain "${conceptLabel(id)}" in Java simply: the idea, a short example, and the mistake people make most often.` }),
           },
           this.conceptState,

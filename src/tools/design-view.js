@@ -18,7 +18,7 @@ const btn = (label, cls, onClick, title) => {
 
 /**
  * deps: { files(), toModel(files), toText(model), parse(text), render(parsed) -> SVG,
- *         jump(file, line), send(prompt) }   (the diagram functions are the workspace's own)
+ *         jump(file, line), send(prompt), record(files) }   (the diagram functions are the workspace's own)
  */
 export function createDesignView(ctx, deps) {
   const root = el('section', 'view live-design-view');
@@ -78,6 +78,7 @@ export function createDesignView(ctx, deps) {
         requestAnimationFrame(applyZoom);
       } else canvas.replaceChildren(el('p', 'muted empty', 'No classes found in your files yet.'));
       lastChecks = designChecks(files);
+      deps.record?.(files, lastChecks); // patterns applied / design smells -> LLD sheet
       checksEl.replaceChildren(
         ...(lastChecks.length
           ? lastChecks.map((c) => {

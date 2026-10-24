@@ -1,5 +1,5 @@
 // Concepts tab: Java concept checklist with status, strength from evidence, and what to focus on next.
-import { GROUPS, CONCEPT_BY_ID, LLD_JAVA, summarize, focusList, quizPrompt } from '../prep/concepts.js';
+import { GROUPS, CONCEPT_BY_ID, SHEETS, summarize, focusList, quizPrompt } from '../prep/concepts.js';
 import { h, store } from './dom.js';
 import { progressSummary, BADGES } from '../prep/progress.js';
 
@@ -11,7 +11,7 @@ const STATUS = [
 ];
 export const STATUS_LABEL = Object.fromEntries(STATUS.map(([id, label]) => [id, label]));
 const STATUS_ICON = Object.fromEntries(STATUS.map(([id, , icon]) => [id, icon]));
-const KIND_LABEL = { 'quiz-right': '✓ quiz', 'quiz-partial': '~ quiz', 'quiz-wrong': '✗ quiz', 'review-right': '✓ review', 'review-forgot': '✗ review', mistake: '✗ mistake', compile: '✗ compile', runtime: '✗ runtime', doubt: '? doubt', seen: '· lesson' };
+const KIND_LABEL = { 'code-applied': '✓ in your code', 'code-smell': '✗ design check', 'quiz-right': '✓ quiz', 'quiz-partial': '~ quiz', 'quiz-wrong': '✗ quiz', 'review-right': '✓ review', 'review-forgot': '✗ review', mistake: '✗ mistake', compile: '✗ compile', runtime: '✗ runtime', doubt: '? doubt', seen: '· lesson' };
 
 /**
  * actions: { quiz(ids), review(), explain(id) }; state: { filter, query, open } (kept by the panel)
@@ -26,8 +26,9 @@ export async function renderConcepts(actions, state, rerender) {
   ]);
   const p = progressSummary(activity);
   const due = mistakes.filter((m) => (m.card?.due ?? 0) <= Date.now()).length;
-  // Track the Java you need for LLD only (other concepts still classify evidence, they just aren't shown).
-  const rows = summarize(events, marks).filter((r) => LLD_JAVA.includes(r.id));
+  // One sheet at a time: the Java you need for LLD, or LLD principles, patterns and interview skills.
+  const sheet = SHEETS[state.sheet ?? 'java'];
+  const rows = summarize(events, marks).filter((r) => sheet.includes(r.id));
   const focus = focusList(rows);
   const counts = Object.fromEntries(STATUS.map(([id]) => [id, rows.filter((r) => r.status === id).length]));
   const setMark = async (id, value) => {
@@ -140,6 +141,13 @@ export async function renderConcepts(actions, state, rerender) {
       filterChip('learned', `${STATUS_ICON.learned} Learned ${counts.learned}`),
       filterChip('new', `${STATUS_ICON.new} To learn ${counts.new}`),
     ),
+    actions.sheetSwitch
+      ? h(
+          'div',
+          { class: 'bar chips', role: 'tablist', 'aria-label': 'Topic sheet' },
+          [['java', 'Java'], ['lld', 'LLD']].map(([id, label]) => h('button', { type: 'button', role: 'tab', class: `chip${(state.sheet ?? 'java') === id ? ' on' : ''}`, 'aria-selected': String((state.sheet ?? 'java') === id), onClick: () => ((state.sheet = id), (state.filter = 'all'), (state.open = null), rerender()) }, label)),
+        )
+      : null,
     h('div', { class: 'bar' }, search),
     list,
   );
