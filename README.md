@@ -56,7 +56,7 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 
 Updating: rebuild (or unzip over the folder), press reload on the extension card, refresh claude.ai. Removing the extension deletes its data: export a backup from Progress first.
 
-## Firefox (128 or newer)
+## Firefox (153 or newer)
 
 1. `node build.mjs --firefox` → `build-firefox/` (same code; background script instead of a service worker, add-on id `claude-chat-plus@ankurdas`). `npx web-ext lint --source-dir build-firefox` passes with 0 errors.
 2. **Try it now (temporary):** `about:debugging` → *This Firefox* → *Load Temporary Add-on…* → pick `build-firefox/manifest.json`. Firefox removes temporary add-ons when it restarts, **and their saved data with them**: export a backup from Progress first, or set `extensions.webextensions.keepStorageOnUninstall` and `extensions.webextensions.keepUuidOnUninstall` to `true` in `about:config`.
@@ -69,6 +69,7 @@ Signed builds (rebuild with `node build.mjs --firefox --dev`, which must reprodu
 | Version | Tag | File | SHA-256 |
 |---|---|---|---|
 | 1.2.0 | `v1.2.0-firefox` | `dist/firefox/claude-chat-plus-firefox-1.2.0.xpi` | `b39f31b4e6c8d3f137eb6df7be2ae262bf1ffc2e7ed5db4c4b7ddfeab2d47fa4` |
+| 1.2.1 | `v1.2.1-firefox` | `dist/firefox/claude-chat-plus-firefox-1.2.1.xpi` | `3d523f004777374faf889d52632e5976256819b36d28eb1de126d9bdec04818d` |
 
 ## Keyboard
 
