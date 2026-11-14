@@ -2,6 +2,8 @@
 // against the live page, and saves a JSON report. When claude.ai changes its page, this shows what broke.
 import { toMarkdown } from './markdown.js';
 import { listTurns, isStreaming, headings, download } from './page.js';
+import { routeOf, isAgentKind, redactPath } from './route.js';
+import { PALETTES, rgbCss } from './look.js';
 
 const visible = (el) => {
   if (!el) return false;
@@ -19,10 +21,37 @@ function chain(el, depth = 5) {
   return out;
 }
 
+function outline(root, max = 60) {
+  const out = [];
+  const walk = (el, depth) => {
+    for (const c of el.children) {
+      if (out.length >= max) return;
+      const attrs = ['data-testid', 'role', 'aria-expanded', 'aria-label'].map((a) => (c.hasAttribute(a) ? `[${a}=${(c.getAttribute(a) || '').slice(0, 30)}]` : '')).join('');
+      const own = [...c.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      out.push(`${'  '.repeat(depth)}${c.tagName.toLowerCase()}${attrs}${c.className && typeof c.className === 'string' ? `.${c.className.trim().split(/\s+/).slice(0, 3).join('.')}` : ''}${own ? ' #text' : ''} (${(c.textContent ?? '').length} chars)`);
+      if (depth < 6) walk(c, depth + 1);
+    }
+  };
+  walk(root, 0);
+  return out;
+}
+
+/** Background colour of the nearest ancestor that paints one. */
+function opaqueBackground(el) {
+  for (let e = el; e; e = e.parentElement) {
+    const bg = getComputedStyle(e).backgroundColor;
+    if (bg && !/rgba\(.*,\s*0\)$|transparent/.test(bg)) return bg;
+  }
+  return '';
+}
+
 export async function selfCheck(api, { save = true } = {}) {
   const checks = [];
   const add = (name, ok, detail = '') => checks.push({ name, ok: ok === null ? null : !!ok, detail: String(detail) });
-  const onChat = /^\/chat\//.test(location.pathname);
+  const { kind, id } = routeOf(location.pathname);
+  // An open conversation (not /new or a project page) of any kind: chat, Cowork, Claude Code.
+  const onChat = !!id && kind !== 'project';
+  const agent = isAgentKind(kind);
 
   const composer = api.findComposer?.();
   add('Message box found', composer && visible(composer), composer ? `${composer.tagName.toLowerCase()}.${String(composer.className).split(/\s+/).slice(0, 3).join('.')}` : 'not found: sending to Claude will fail');
@@ -34,7 +63,8 @@ export async function selfCheck(api, { save = true } = {}) {
   const roles = turns.map((t) => (t.role === 'user' ? 'U' : 'C')).join('');
   const users = turns.filter((t) => t.role === 'user').length;
   add('Messages detected', onChat ? users > 0 && turns.length > users : null, onChat ? `${users} yours, ${turns.length - users} Claude's (order ${roles || '-'})` : 'open a conversation to test');
-  add('Order alternates You/Claude', onChat ? !/UU|CC/.test(roles) : null, roles.length > 40 ? `${roles.slice(0, 40)}…` : roles);
+  // Cowork / Claude Code: Claude posts several messages per request (tool steps), so only You/You is odd there.
+  add('Order alternates You/Claude', onChat ? !(agent ? /UU/ : /UU|CC/).test(roles) : null, `${roles.length > 40 ? `${roles.slice(0, 40)}…` : roles}${agent ? ` (${kind}: several Claude messages in a row are normal)` : ''}`);
 
   const blocks = api.codeBlocks?.() ?? [];
   add('Code blocks read', onChat ? blocks.length > 0 || null : null, blocks.length ? `${blocks.length} (${[...new Set(blocks.map((b) => b.language || 'plain'))].join(', ')})` : 'no code blocks in this chat');
@@ -69,6 +99,15 @@ export async function selfCheck(api, { save = true } = {}) {
     const want = Number(prefs.fontSize ?? 17);
     add('Text size and spacing applied', prefs.enabled === false ? null : Math.abs(parseFloat(cs.fontSize) - want) < 0.6, `paragraph ${cs.fontSize} / line-height ${cs.lineHeight} (setting ${want}px); font ${cs.fontFamily.split(',')[0]}`);
   }
+  // Page colours: the extension sets claude.ai's colour variables itself, so what counts is the colour
+  // actually behind the text: it follows the palette only if claude.ai still reads those variables.
+  const pal = html.getAttribute('data-cx-palette');
+  if (pal) {
+    const c = PALETTES[pal].c;
+    const surface = opaqueBackground(para ?? document.querySelector('main'));
+    const ok = [c.bg0, c.bg1, c.bg2, c.side, c.code].map(rgbCss).includes(surface);
+    add('Page colours applied', ok, `${pal}: reading area background ${surface || 'none'}${ok ? '' : ` (palette page colour ${rgbCss(c.bg0)}): claude.ai may have renamed its colour variables`}`);
+  }
   const pres = document.querySelectorAll('pre').length;
   const cxPres = document.querySelectorAll('pre.cx-pre').length;
   add('Code blocks enhanced (line numbers, wrap, toolbar)', pres ? cxPres === pres : null, `${cxPres}/${pres} code blocks, ${document.querySelectorAll('cx-code-toolbar').length} toolbars`);
@@ -91,7 +130,12 @@ export async function selfCheck(api, { save = true } = {}) {
   const wsRoot = wsHost?.shadowRoot;
   add('Workspace injected', !!wsHost && wsHost.style.display !== 'none', wsRoot?.querySelector('#panel:not([hidden])') ? 'panel open' : 'launcher');
   const tools = document.getElementById('ccp-tools-host');
-  add('Chat tools injected', tools ? !tools.hidden || null : false, tools?.hidden ? 'turned off in the popup' : '');
+  const toolsOff = prefs.tools === false || prefs.enabled === false;
+  add(
+    'Chat tools injected',
+    tools ? !tools.hidden || (toolsOff ? null : false) : false,
+    !tools?.hidden ? `on (${kind})` : toolsOff ? 'turned off in the popup' : `hidden on this page (${kind ?? 'not a conversation'})`,
+  );
 
   let runner = null;
   try {
@@ -109,7 +153,8 @@ export async function selfCheck(api, { save = true } = {}) {
   const report = {
     extension: chrome.runtime.getManifest().version,
     checkedAt: new Date().toISOString(),
-    path: location.pathname.replace(/[0-9a-f-]{20,}/g, '<id>'),
+    path: redactPath(location.pathname),
+    pageKind: kind,
     userAgent: navigator.userAgent,
     checks,
     structure: {
@@ -134,6 +179,9 @@ export async function selfCheck(api, { save = true } = {}) {
       })(),
       viewportWidth: innerWidth,
       widthContainers: [...document.querySelectorAll('[data-cx-col]')].slice(0, 4).map((e) => `${e.getAttribute('data-cx-col')} ${chain(e, 1)[0]} max-width=${getComputedStyle(e).maxWidth}`),
+      // The last answer's element tree (tags, test ids, roles; no text), so a new claude.ai layout such as
+      // Cowork's tool rows can be told apart from prose without guessing.
+      lastAnswerTree: lastClaude ? outline(lastClaude.el) : null,
       codeBlockSiblings: firstPre ? [...(firstPre.parentElement?.parentElement?.children ?? [])].map((c) => `${c.tagName.toLowerCase()} "${c.textContent.trim().slice(0, 30)}"`) : null,
     },
     lastAnswerMarkdown: md.slice(0, 4000),

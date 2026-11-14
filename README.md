@@ -15,7 +15,7 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 **Compiler** (your JDK, nothing uploaded)
 - **▶ Run** on any Java code block in the chat. Loose statements are wrapped in `Main` with common imports; blocks with several public types still compile; errors point at the block's own lines; input for `System.in`; *Ask Claude why*.
 - Workspace: multi-file editor (CodeMirror 6), Compile / Run / Test, `javac` diagnostics in the editor, stdin, stack-trace links.
-- **Collect**: every Java class written in the chat (yours or Claude's) joins the workspace as one runnable project: one file per type, the latest version wins, no duplicates. Files you edited are never overwritten; Claude's newer version is kept under *References* to compare. Runs automatically when Claude finishes a message.
+- **Collect**: every Java class written in the chat (yours or Claude's) joins the workspace as one runnable project: one file per type, the latest version wins, no duplicates. The latest version wins: when Claude sends a newer version of a file (usually the fix for your edit), it replaces yours and your version is kept under *References*; while the chat has nothing newer, your edits stand. A class that now has its own file is removed from any other file that also declared it (no *duplicate class* errors from the starter `Main.java`), and after ⇣ Collect, files the complete code no longer uses move to *References* instead of breaking the build. Runs automatically when Claude finishes a message.
 
 **Concepts and mistakes (updated on every answer)**
 - **Concepts** tab: 40 Java concepts (basics, OOP, exceptions, collections, generics, functional, concurrency, JVM, design) with status *to learn / learning / learned / revise* (automatic, or tick it yourself), strength 0-100 from evidence, and *Focus next*.
@@ -38,6 +38,14 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 
 **Chat tools** (☰ or <kbd>Alt+Shift+O</kbd>): outline with search, bookmarks across chats, export (Markdown, all code, JSON), prompt library with a palette on <kbd>Alt+Shift+P</kbd>.
 
+**Ask about your own code, inline** (workspace): select code in the editor or text in the Output panel → **✦ Ask** (or <kbd>⌘/Ctrl+Shift+K</kbd>) → pick *Explain · Why error? · Improve · Complexity · Hint only* or type a question. The answer streams into a card next to your code; follow-ups continue in the same card. The question goes to a separate **code-helper chat** (one per lesson, in a minimised window, listed in your claude.ai history), never to the lesson chat. *Show helper chat* opens the whole conversation.
+
+**Study from selections**: select text in an answer → *Ask for: Simpler · Java example · LLD angle · Interview Q · Common mistake* (sent to the doubts chat), or **Save** the passage with a note. Export → *Study notes .md* (saved passages + review-notebook mistakes) or *Anki deck .csv* (File → Import in Anki, no settings to change).
+
+**Look** (popup): page colours *Paper · Graphite · Black (AMOLED) · Gruvbox · Nord* (every palette checked for WCAG contrast: body text ≥ 7:1), an accent colour, and a code font (JetBrains Mono, Fira Code with ligatures, Cascadia Code, SF Mono, when installed).
+
+**Works on every claude.ai conversation page**: chats, Cowork sessions (`/cowork/…`), Claude Code on the web (`/code/…`) and projects. Cowork tool-activity rows ("Ran 6 commands…") are left out of exports.
+
 **Check this page** (extension popup): tests every claude.ai selector and parser the extension relies on against the live page and saves `claude-chat-plus-check.json` to Downloads. Use it when something looks wrong after claude.ai changes.
 
 ## Install
@@ -47,6 +55,20 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 3. For the compiler: install a JDK 17+, press **Enable local Java runner** in the popup, run `native-host/install.sh` (macOS/Linux) or `install-windows.bat`, restart Chrome. On macOS with Homebrew the installer uses the stable `opt/<formula>` path, so `brew upgrade` does not break it.
 
 Updating: rebuild (or unzip over the folder), press reload on the extension card, refresh claude.ai. Removing the extension deletes its data: export a backup from Progress first.
+
+## Firefox (128 or newer)
+
+1. `node build.mjs --firefox` → `build-firefox/` (same code; background script instead of a service worker, add-on id `claude-chat-plus@ankurdas`). `npx web-ext lint --source-dir build-firefox` passes with 0 errors.
+2. **Try it now (temporary):** `about:debugging` → *This Firefox* → *Load Temporary Add-on…* → pick `build-firefox/manifest.json`. Firefox removes temporary add-ons when it restarts, **and their saved data with them**: export a backup from Progress first, or set `extensions.webextensions.keepStorageOnUninstall` and `extensions.webextensions.keepUuidOnUninstall` to `true` in `about:config`.
+3. **Keep it (permanent):** release Firefox only installs signed add-ons. Sign it privately (unlisted, not published) with your own addons.mozilla.org API keys: `npx web-ext sign --source-dir build-firefox --channel unlisted --api-key <JWT issuer> --api-secret <JWT secret>`, then *about:addons* → ⚙ → *Install Add-on From File…*.
+4. If the toolbar icon says it needs permission, open the popup and press **Allow on claude.ai** (Firefox makes site access opt-in).
+5. Java runner: `bash native-host/install.sh` registers it for Firefox too; restart Firefox.
+
+Signed builds (rebuild with `node build.mjs --firefox --dev`, which must reproduce the xpi apart from `META-INF/`):
+
+| Version | Tag | File | SHA-256 |
+|---|---|---|---|
+| 1.2.0 | `v1.2.0-firefox` | `dist/firefox/claude-chat-plus-firefox-1.2.0.xpi` | `b39f31b4e6c8d3f137eb6df7be2ae262bf1ffc2e7ed5db4c4b7ddfeab2d47fa4` |
 
 ## Keyboard
 
@@ -59,6 +81,7 @@ Updating: rebuild (or unzip over the folder), press reload on the extension card
 | Alt+Shift+F | Focus mode (hide Claude's sidebar) |
 | Ctrl/⌘+Enter | Submit solution / send answers |
 | Ctrl/⌘+S | Save the workspace |
+| Ctrl/⌘+Shift+K | Ask Claude about the selected code or output (workspace) |
 
 ## Data and privacy
 

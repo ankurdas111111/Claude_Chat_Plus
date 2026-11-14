@@ -12,8 +12,15 @@ import path from 'node:path';
 const root = path.dirname(new URL(import.meta.url).pathname);
 // --test: build-test/ with nativeMessaging granted up front (the e2e suite cannot click Chrome's permission prompt).
 const testBuild = process.argv.includes('--test');
-const out = path.join(root, testBuild ? 'build-test' : 'build');
+// --firefox: build-firefox/ for Firefox 128+ (background script instead of a service worker, a gecko
+// add-on id instead of Chrome's key, chrome.* pointed at Firefox's promise-based browser.*).
+const firefox = process.argv.includes('--firefox');
+export const GECKO_ID = 'claude-chat-plus@ankurdas';
+const out = path.join(root, firefox ? 'build-firefox' : testBuild ? 'build-test' : 'build');
 const minify = !process.argv.includes('--dev') && !testBuild;
+// Firefox has chrome.* too, but browser.* is the namespace with the promise-returning API this code uses.
+const banner = firefox ? { js: 'if (typeof browser !== "undefined" && browser.runtime) globalThis.chrome = browser;' } : undefined;
+const target = firefox ? ['chrome110', 'firefox128'] : 'chrome110';
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
@@ -23,17 +30,24 @@ for (const f of fs.readdirSync(path.join(root, 'static'))) {
 }
 fs.cpSync(path.join(root, 'native-host'), path.join(out, 'native-host'), { recursive: true });
 
-for (const f of ['popup.js']) {
-  const src = fs.readFileSync(path.join(root, 'src/core', f), 'utf8');
-  const { code } = await esbuild.transform(src, { minify, target: 'chrome110' });
-  fs.writeFileSync(path.join(out, f), code);
-}
+// The popup shares src/tools/look.js (palettes, code fonts) with the page, so it is bundled too.
+await esbuild.build({
+  entryPoints: [path.join(root, 'src/core/popup.js')],
+  bundle: true,
+  format: 'iife',
+  target,
+  banner,
+  minify,
+  outfile: path.join(out, 'popup.js'),
+  logLevel: 'warning',
+});
 
 await esbuild.build({
   entryPoints: [path.join(root, 'src/core/service-worker.js')],
   bundle: true,
   format: 'iife',
-  target: 'chrome110',
+  target,
+  banner,
   minify,
   outfile: path.join(out, 'service-worker.js'),
   logLevel: 'warning',
@@ -43,7 +57,8 @@ await esbuild.build({
   entryPoints: [path.join(root, 'src/core/content.js')],
   bundle: true,
   format: 'iife',
-  target: 'chrome110',
+  target,
+  banner,
   minify,
   outfile: path.join(out, 'content.js'),
   logLevel: 'warning',
@@ -65,6 +80,16 @@ for (const f of fs.readdirSync(out).filter((f) => f.endsWith('.js'))) {
   }
 }
 const manifest = JSON.parse(fs.readFileSync(path.join(out, 'manifest.json'), 'utf8'));
+if (firefox) {
+  delete manifest.key;
+  manifest.background = { scripts: ['service-worker.js'] };
+  // Firefox caps names at 45 characters; the extension collects nothing, which Firefox asks to be declared.
+  manifest.name = 'Claude Chat Plus';
+  manifest.browser_specific_settings = { gecko: { id: GECKO_ID, strict_min_version: '128.0', data_collection_permissions: { required: ['none'] } } };
+  // The Java runner installer runs from the repo (native-host/install.sh --firefox), not from inside the add-on.
+  fs.rmSync(path.join(out, 'native-host'), { recursive: true, force: true });
+  fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
+}
 if (testBuild) {
   manifest.permissions = [...new Set([...manifest.permissions, 'nativeMessaging'])];
   manifest.optional_permissions = (manifest.optional_permissions ?? []).filter((p) => p !== 'nativeMessaging');

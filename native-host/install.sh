@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Claude Chat Plus - installs the local Java runner for Chrome/Chromium/Edge on macOS and Linux.
+# Claude Chat Plus - installs the local Java runner for Chrome/Chromium/Edge and Firefox on macOS and Linux.
 # Usage: ./install.sh            (installs for the current user)
 #        ./install.sh --uninstall
 set -euo pipefail
 EXTENSION_ID="banepaheiakfaefehjmbnmjefnodnfmb"
+GECKO_ID="claude-chat-plus@ankurdas"   # Firefox build (build.mjs --firefox)
 HOST_NAME="com.claudechatplus.javarunner"
 SOURCE_DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -12,17 +13,19 @@ if [[ "$(uname)" == "Darwin" ]]; then
   TARGETS=("$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
            "$HOME/Library/Application Support/Chromium/NativeMessagingHosts"
            "$HOME/Library/Application Support/Microsoft Edge/NativeMessagingHosts")
+  FIREFOX_TARGET="$HOME/Library/Application Support/Mozilla/NativeMessagingHosts"
 else
   DEST="$HOME/.local/share/claude-chat-plus/java-runner"
   TARGETS=("$HOME/.config/google-chrome/NativeMessagingHosts"
            "$HOME/.config/chromium/NativeMessagingHosts"
            "$HOME/.config/microsoft-edge/NativeMessagingHosts")
+  FIREFOX_TARGET="$HOME/.mozilla/native-messaging-hosts"
 fi
 # Extra target (used by automated tests): CCP_EXTRA_HOST_DIR=/path/NativeMessagingHosts
 if [[ -n "${CCP_EXTRA_HOST_DIR:-}" ]]; then TARGETS+=("$CCP_EXTRA_HOST_DIR"); fi
 
 if [[ "${1:-}" == "--uninstall" ]]; then
-  for t in "${TARGETS[@]}"; do rm -f "$t/$HOST_NAME.json"; done
+  for t in "${TARGETS[@]}" "$FIREFOX_TARGET"; do rm -f "$t/$HOST_NAME.json"; done
   rm -rf "$DEST"
   echo "The local Java runner was removed."
   exit 0
@@ -87,5 +90,16 @@ for t in "${TARGETS[@]}"; do
 }
 JSON
 done
+# Firefox authorises the add-on by its id (allowed_extensions), not by an origin.
+mkdir -p "$FIREFOX_TARGET"
+cat > "$FIREFOX_TARGET/$HOST_NAME.json" <<JSON
+{
+  "name": "$HOST_NAME",
+  "description": "Claude Chat Plus local Java runner",
+  "path": "$DEST/run-host.sh",
+  "type": "stdio",
+  "allowed_extensions": ["$GECKO_ID"]
+}
+JSON
 echo "Done. Restart your browser, then click Compile in the workspace."
 echo "Installed to: $DEST"

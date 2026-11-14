@@ -50,7 +50,18 @@
   <section aria-labelledby="h-look">
     <h2 id="h-look">Look</h2>
     <div class="row stacked">
-      <label for="theme">Theme</label>
+      <label for="palette">Page colours</label>
+      <select id="palette"></select>
+      <div class="swatches" id="swatches" hidden aria-hidden="true"></div>
+    </div>
+    <div class="row accent-row">
+      <label for="accent">Accent</label>
+      <input type="color" id="accent" aria-describedby="accentHelp">
+      <button type="button" class="link" id="accentReset" hidden>Use the palette's</button>
+      <span class="hint" id="accentHelp">Links, quotes, selection</span>
+    </div>
+    <div class="row stacked" id="themeRow">
+      <label for="theme">Text contrast <span class="hint">(with Claude's own colours)</span></label>
       <select id="theme"></select>
     </div>
     <div class="row stacked">
@@ -82,6 +93,10 @@
     <div class="row slider">
       <label for="codeFontSize">Code size <output id="codeFontSizeOut"></output></label>
       <input type="range" id="codeFontSize" min="12" max="20" step="1">
+    </div>
+    <div class="row stacked">
+      <label for="codeFont">Code font</label>
+      <select id="codeFont"></select>
     </div>
     <label class="check"><input type="checkbox" id="lineNumbers"> Line numbers</label>
     <label class="check"><input type="checkbox" id="wrapCode"> Wrap long lines</label>

@@ -3,6 +3,7 @@
 import { conversationMarkdown, allCode, safeFileName, toMarkdown } from './markdown.js';
 import { DEFAULT_PROMPTS, PROMPTS_KEY, normalizePrompts, fillPrompt, needsInput, searchPrompts, newId } from './prompts.js';
 import { listTurns, headings, reveal, conversationId, conversationTitle, isChatPage, isDarkPage, isStreaming, download, copyText } from './page.js';
+import { conversationPath } from './route.js';
 import { CSS } from './style.js';
 import { h, store } from './dom.js';
 import { Doubts, DOUBT_CSS } from './doubts.js';
@@ -12,6 +13,8 @@ import { restoreResults } from './results.js';
 import { renderInterview } from './interview-view.js';
 import { hideCollectTurns, isHidden } from './hide-collect.js';
 import { LEARNING_KEYS } from './java-view.js';
+import { studyNotesMarkdown, ankiCsv } from '../prep/study.js';
+import { startHelperTab, isHelperTab } from './helper-tab.js';
 
 const BOOKMARKS_KEY = 'ccpBookmarks';
 const PREFS_KEY = 'chatPrefs';
@@ -48,9 +51,11 @@ class Tools {
     this.prompts = normalizePrompts(prompts);
     this.bookmarks = bookmarks;
     this.tab = tab || 'concepts';
+    startHelperTab(this.api);
     this.build();
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local') return;
+      // Inline-ask replies stream through storage several times a second: none of them concern this panel.
+      if (area !== 'local' || Object.keys(changes).every((k) => k.startsWith('ccpHelperReply:'))) return;
       if (changes[PREFS_KEY]) {
         const p = changes[PREFS_KEY].newValue ?? {};
         this.enabled = p.enabled !== false && p.tools !== false;
@@ -106,7 +111,7 @@ class Tools {
     );
     this.palette = h('div', { class: 'palette-wrap', hidden: true, onClick: (e) => e.target === this.palette && this.closePalette() });
     root.append(this.fab, this.panel, this.palette);
-    this.doubts = new Doubts(root, this.api, (t, tone) => this.toast(t, tone, true));
+    this.doubts = new Doubts(root, this.api, (t, tone) => this.toast(t, tone, true), { save: (quote, node) => this.savePassage(quote, node) });
     chrome.runtime.onMessage.addListener((msg) => {
       if (msg?.type === 'doubt:switch-key') this.doubts.switchWindow();
     });
@@ -152,7 +157,8 @@ class Tools {
 
   /** Once Claude has finished writing: read quiz grading, note lesson topics, count doubts typed in the doubts chat. */
   async learnFromPage() {
-    if (isStreaming()) return;
+    // The code-helper chat answers questions about your code; it is not a lesson to learn from.
+    if (isStreaming() || (await isHelperTab())) return;
     const turns = listTurns();
     const claude = turns.filter((t) => t.role === 'assistant');
     const last = claude[claude.length - 1];
@@ -349,7 +355,7 @@ class Tools {
   renderOutlineList(list, turns) {
     const q = this.query.trim().toLowerCase();
     const conv = conversationId();
-    const marked = new Set(this.bookmarks.filter((b) => b.conv === conv).map((b) => b.turn));
+    const marked = new Set(this.bookmarks.filter((b) => b.conv === conv && b.kind !== 'passage').map((b) => b.turn));
     const items = [];
     let shown = 0;
     turns.forEach((t, i) => {
@@ -394,7 +400,8 @@ class Tools {
       this.toast('Send a message first: new chats have no address to come back to.', 'warn');
       return;
     }
-    const i = this.bookmarks.findIndex((b) => b.conv === conv && b.turn === turn);
+    // Saved passages share the turn index; ☆ is about whole-message bookmarks only.
+    const i = this.bookmarks.findIndex((b) => b.conv === conv && b.turn === turn && b.kind !== 'passage');
     if (i >= 0) this.bookmarks.splice(i, 1);
     else
       this.bookmarks.unshift({
@@ -413,10 +420,31 @@ class Tools {
     this.render({ keepScroll: true });
   }
 
+  /** A selected passage (not a whole message): kept with the bookmarks, exported as study notes / Anki cards. */
+  async savePassage(quote, node) {
+    const conv = conversationId();
+    if (!conv) {
+      this.toast('Send a message first: new chats have no address to come back to.', 'warn', true);
+      return;
+    }
+    const turns = listTurns();
+    const turn = turns.findIndex((t) => t.el.contains(node));
+    const snippet = quote.replace(/\s+/g, ' ').trim().slice(0, 600);
+    if (this.bookmarks.some((b) => b.kind === 'passage' && b.conv === conv && b.snippet === snippet)) {
+      this.toast('Already saved.', 'ok', true);
+      return;
+    }
+    this.bookmarks.unshift({ id: newId(), kind: 'passage', conv, title: conversationTitle(), turn, role: turns[turn]?.role ?? 'assistant', snippet, note: '', at: Date.now() });
+    this.bookmarks = this.bookmarks.slice(0, 500);
+    await store.set(BOOKMARKS_KEY, this.bookmarks);
+    this.toast('Passage saved. Add a note in Saved; export it from Export → Study notes.', 'ok', true);
+    if (!this.panel.hidden && this.tab === 'bookmarks') this.render({ keepScroll: true });
+  }
+
   renderBookmarks() {
     const conv = conversationId();
     if (!this.bookmarks.length)
-      return h('div', { class: 'view' }, h('p', { class: 'empty' }, 'No bookmarks yet. In the Outline tab, press ☆ next to a message to keep it for later: a good explanation, a solution you want to revisit, a question to retry.'));
+      return h('div', { class: 'view' }, h('p', { class: 'empty' }, 'Nothing saved yet. Select text in an answer and press Save to keep a passage with your note, or press ☆ next to a message in the Outline tab.'));
     const groups = new Map();
     for (const b of this.bookmarks) {
       if (!groups.has(b.conv)) groups.set(b.conv, []);
@@ -449,7 +477,7 @@ class Tools {
               return h(
                 'div',
                 { class: 'bm' },
-                h('button', { class: 'jump', type: 'button', title: c === conv ? 'Scroll to it' : 'Open that chat and scroll to it', onClick: () => this.goToBookmark(b) }, h('span', { class: 'who' }, b.role === 'user' ? 'You' : 'Claude'), ' ', b.snippet),
+                h('button', { class: `jump${b.kind === 'passage' ? ' passage' : ''}`, type: 'button', title: c === conv ? 'Scroll to it' : 'Open that chat and scroll to it', onClick: () => this.goToBookmark(b) }, h('span', { class: 'who' }, b.kind === 'passage' ? 'Passage' : b.role === 'user' ? 'You' : 'Claude'), ' ', b.kind === 'passage' ? `“${b.snippet}”` : b.snippet),
                 h('div', { class: 'bm-row' }, note, h('span', { class: 'when' }, new Date(b.at).toLocaleDateString([], { day: 'numeric', month: 'short' })), h('button', { class: 'icon', type: 'button', title: 'Delete bookmark', 'aria-label': 'Delete bookmark', onClick: () => this.deleteBookmark(b.id) }, '✕')),
               );
             }),
@@ -472,9 +500,9 @@ class Tools {
       return;
     }
     try {
-      sessionStorage.setItem(JUMP_KEY, JSON.stringify({ conv: b.conv, turn: b.turn, snippet: b.snippet, at: Date.now() }));
+      sessionStorage.setItem(JUMP_KEY, JSON.stringify({ conv: b.conv, kind: b.kind, turn: b.turn, snippet: b.snippet, at: Date.now() }));
     } catch {}
-    location.assign(`/chat/${encodeURIComponent(b.conv)}`);
+    location.assign(conversationPath(b.conv));
   }
 
   resumeJump() {
@@ -698,6 +726,8 @@ class Tools {
         2,
       );
     const act = (label, help, fn) => h('div', { class: 'act' }, h('button', { class: 'btn small', type: 'button', disabled: !turns.length, onClick: fn }, label), h('span', {}, help));
+    const study = (label, help, fn) => h('div', { class: 'act' }, h('button', { class: 'btn small', type: 'button', onClick: fn }, label), h('span', {}, help));
+    const passages = this.bookmarks.filter((b) => b.kind === 'passage');
     return h(
       'div',
       { class: 'view' },
@@ -716,6 +746,15 @@ class Tools {
           download(safeFileName(conversationTitle(), 'json'), json(), 'application/json');
           this.toast('Downloading.');
         }),
+        h('h3', { class: 'acts-h' }, 'Study (all chats)'),
+        study('Study notes .md', `${passages.length} saved passage${passages.length === 1 ? '' : 's'} with your notes, plus your review-notebook mistakes, as one revision sheet.`, async () => {
+          download('study-notes.md', studyNotesMarkdown({ passages, mistakes: await store.get('mistakes', []) }));
+          this.toast('Downloading study notes.');
+        }),
+        study('Anki deck .csv', 'Flashcards from your mistakes and saved passages. In Anki: File → Import, pick the file; no settings to change.', async () => {
+          download('claude-chat-plus-anki.csv', ankiCsv({ passages, mistakes: await store.get('mistakes', []) }), 'text/csv');
+          this.toast('Downloading Anki cards.');
+        }),
       ),
     );
   }
@@ -724,7 +763,13 @@ class Tools {
 function findTurn(b) {
   const turns = listTurns();
   const key = (b.snippet ?? '').slice(0, 80);
-  const byText = key && turns.find((t) => t.text.replace(/\s+/g, ' ').startsWith(key));
+  // A passage sits anywhere inside its message; a message bookmark is the start of one.
+  const byText =
+    key &&
+    turns.find((t) => {
+      const flat = t.text.replace(/\s+/g, ' ');
+      return b.kind === 'passage' ? flat.includes(key) : flat.startsWith(key);
+    });
   return byText?.el ?? turns[b.turn]?.el ?? null;
 }
 

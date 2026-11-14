@@ -1,7 +1,9 @@
 // Background (de-bundled from v1.0.1): runner relay + keyboard command. Bundled with src/background.
 import { startDoubts } from "../background/doubts.js";
+import { startHelper } from "../background/helper.js";
 
 startDoubts();
+startHelper();
   var t = "com.claudechatplus.javarunner";
   async function a() {
     try {

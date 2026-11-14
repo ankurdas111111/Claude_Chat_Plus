@@ -3,30 +3,14 @@
 //
 // ccpDoubtLinks: { [lessonConv]: { title, doubtConv, lessonTabId, doubtTabId, doubtWindowId, count, updatedAt } }
 import { doubtMessage } from '../prep/doubt-message.js';
+import { conversationPath } from '../tools/route.js';
+import { linkStore, liveTab, waitForPage, listen } from './common.js';
 
 const KEY = 'ccpDoubtLinks';
 const SIDE_SHARE = 0.4; // doubts window: right 40% of the lesson window's area
 const MIN_SIDE = 420;
 
-async function links() {
-  try {
-    return (await chrome.storage.local.get(KEY))[KEY] ?? {};
-  } catch {
-    return {};
-  }
-}
-const save = (all) => chrome.storage.local.set({ [KEY]: all }).catch(() => {});
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function liveTab(id) {
-  if (id == null) return null;
-  try {
-    const t = await chrome.tabs.get(id);
-    return /^https:\/\/claude\.ai\//.test(t.url ?? t.pendingUrl ?? '') ? t : null;
-  } catch {
-    return null;
-  }
-}
+const { load: links, save } = linkStore(KEY);
 
 async function focusTab(tab) {
   await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
@@ -49,16 +33,6 @@ async function openSide(lessonWindowId, url) {
   return chrome.windows.create({ url, type: 'popup', left: b.left + main, top: b.top, width: side, height: b.height, focused: true });
 }
 
-async function waitForPage(tabId) {
-  for (let i = 0; i < 60; i += 1) {
-    try {
-      const r = await chrome.tabs.sendMessage(tabId, { type: 'ping' });
-      if (r?.ok) return true;
-    } catch {}
-    await sleep(500);
-  }
-  return false;
-}
 
 async function ask(msg, sender) {
   const lesson = msg.primary?.conv;
@@ -70,7 +44,7 @@ async function ask(msg, sender) {
   const first = !link.doubtConv;
   let tab = await liveTab(link.doubtTabId);
   if (!tab) {
-    const url = link.doubtConv ? `https://claude.ai/chat/${encodeURIComponent(link.doubtConv)}` : 'https://claude.ai/new';
+    const url = link.doubtConv ? `https://claude.ai${conversationPath(link.doubtConv)}` : 'https://claude.ai/new';
     const win = await openSide(sender.tab.windowId, url);
     tab = win.tabs?.[0];
     link.doubtWindowId = win.id;
@@ -137,7 +111,7 @@ async function switchTo(msg, sender) {
     const tab = await liveTab(link.doubtTabId);
     if (tab) return focusTab(tab).then(() => ({ ok: true }));
     if (!link.doubtConv) return { ok: false };
-    const win = await openSide(sender.tab.windowId, `https://claude.ai/chat/${encodeURIComponent(link.doubtConv)}`);
+    const win = await openSide(sender.tab.windowId, `https://claude.ai${conversationPath(link.doubtConv)}`);
     link.doubtTabId = win.tabs?.[0]?.id;
     link.doubtWindowId = win.id;
     await save(all);
@@ -148,7 +122,7 @@ async function switchTo(msg, sender) {
   const [lesson, link] = entry;
   const tab = await liveTab(link.lessonTabId);
   if (tab) return focusTab(tab).then(() => ({ ok: true }));
-  const t = await chrome.tabs.create({ url: `https://claude.ai/chat/${encodeURIComponent(lesson)}` });
+  const t = await chrome.tabs.create({ url: `https://claude.ai${conversationPath(lesson)}` });
   link.lessonTabId = t.id;
   await save(all);
   return { ok: true };
@@ -157,12 +131,7 @@ async function switchTo(msg, sender) {
 const HANDLERS = { 'doubt:ask': ask, 'doubt:whoami': whoami, 'doubt:conv': setConv, 'doubt:switch': switchTo };
 
 export function startDoubts() {
-  chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-    const fn = HANDLERS[msg?.type];
-    if (!fn) return false;
-    fn(msg, sender).then(reply, (e) => reply({ ok: false, error: e?.message ?? String(e) }));
-    return true;
-  });
+  listen(HANDLERS);
   chrome.commands?.onCommand.addListener(async (cmd) => {
     if (cmd !== 'switch-doubts') return;
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });

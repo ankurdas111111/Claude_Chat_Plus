@@ -103,6 +103,9 @@ li.meta { list-style: none; padding: 2px 0 6px; }
 .act { display: grid; grid-template-columns: 150px 1fr; align-items: center; gap: 10px; }
 .act .btn { justify-content: center; }
 .act span { font-size: 12px; color: var(--muted); }
+.acts-h { margin: 10px 0 0; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--muted); }
+.jump.passage { font-style: italic; -webkit-line-clamp: 3; border-left: 3px solid var(--accent); border-radius: 0 6px 6px 0; }
+.jump.passage .who { font-style: normal; }
 
 .toast { font: 12px/1.4 var(--sans); position: absolute; left: 50%; top: 44px; transform: translateX(-50%); max-width: 90%; padding: 6px 12px; border-radius: 8px; background: var(--text); color: var(--bg); font-size: 12px; box-shadow: var(--shadow); }
 .toast.warn { background: var(--warn); color: #fff; }

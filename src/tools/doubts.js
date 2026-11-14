@@ -3,10 +3,14 @@
 // lesson <-> doubts-chat link; this file is the page side.
 import { h } from './dom.js';
 import { recordDoubt } from './learn.js';
+import { conversationKey } from './route.js';
+import { LENSES } from '../prep/study.js';
 
 export const DOUBT_CSS = `
 .sel-pop { position: fixed; z-index: 2147483002; display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border); box-shadow: var(--shadow); font: 13px/1.4 var(--sans); max-width: min(420px, calc(100vw - 16px)); }
 .sel-pop .row { display: flex; gap: 6px; align-items: center; }
+.sel-pop .lenses { flex-wrap: wrap; gap: 4px; padding-top: 6px; border-top: 1px solid var(--border); }
+.sel-pop .lenses .lbl { font-size: 11.5px; color: var(--muted, inherit); opacity: .8; margin-right: 2px; }
 .sel-pop input { flex: 1; min-width: 220px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); }
 .switch { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 2147483000; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: 600 12.5px/1.2 var(--sans); cursor: pointer; box-shadow: var(--shadow); max-width: 70vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .switch:hover { border-color: var(--accent); color: var(--accent); }
@@ -14,14 +18,15 @@ export const DOUBT_CSS = `
 `;
 
 const OWN = '#claude-java-ide-host, #ccp-tools-host, cx-quiz, cx-run, cx-code-toolbar';
-const conversation = () => location.pathname.match(/\/chat\/([^/?#]+)/)?.[1] ?? null;
+const conversation = () => conversationKey(location.pathname);
 const title = () => document.title.replace(/\s*[-–|]\s*Claude\s*$/i, '').trim() || 'my lesson';
 
 export class Doubts {
-  constructor(root, api, toast) {
+  constructor(root, api, toast, { save } = {}) {
     this.root = root;
     this.api = api;
     this.toast = toast;
+    this.save = save;
     this.role = null;
     this.pop = null;
     this.pill = h('button', { type: 'button', class: 'switch', hidden: true, onClick: () => this.switchWindow() });
@@ -82,10 +87,10 @@ export class Doubts {
     if (!node || node.closest(OWN) || node.closest('[contenteditable="true"], textarea, input')) return this.hidePop();
     if (!node.closest('main, [data-testid="user-message"], .font-claude-response, [data-is-streaming]')) return this.hidePop();
     const rect = sel.getRangeAt(0).getBoundingClientRect();
-    this.showPop(text, rect);
+    this.showPop(text, rect, node);
   }
 
-  showPop(text, rect) {
+  showPop(text, rect, node) {
     this.hidePop();
     const quote = text.slice(0, 1500);
     const input = h('input', { type: 'text', placeholder: 'Your doubt (Enter = "explain this")', 'aria-label': 'Your doubt about the selected text' });
@@ -111,11 +116,21 @@ export class Doubts {
         h('button', { class: 'btn small primary', type: 'button', title: 'Ask in this lesson\'s doubts chat (a side window), not here', onClick: () => ((askRow.hidden = false), input.focus()) }, 'Ask in doubts chat'),
         h('button', { class: 'btn small', type: 'button', title: 'Explain it in the doubts chat right away', onClick: () => (this.hidePop(), this.ask({ quote, question: '' })) }, 'Explain'),
         h('button', { class: 'btn small ghost', type: 'button', title: 'Quote it into this chat\'s message box', onClick: () => (this.hidePop(), this.quoteHere(quote)) }, 'Quote here'),
+        this.save ? h('button', { class: 'btn small ghost', type: 'button', title: 'Keep this passage (with a note) in Saved; export it as study notes or Anki cards', onClick: () => (this.hidePop(), this.save(quote, node)) }, 'Save') : null,
       ),
       askRow,
+      h(
+        'div',
+        { class: 'row lenses', role: 'group', 'aria-label': 'Look at it another way (asks in the doubts chat)' },
+        h('span', { class: 'lbl' }, 'Ask for:'),
+        LENSES.map((l) => h('button', { class: 'btn small ghost', type: 'button', title: l.question, onClick: () => (this.hidePop(), this.ask({ quote, question: l.question })) }, l.label)),
+      ),
     );
     this.root.append(this.pop);
-    const top = rect.bottom + 8 + 90 > innerHeight ? Math.max(8, rect.top - 52) : rect.bottom + 8;
+    const height = this.pop.getBoundingClientRect().height || 90;
+    const below = rect.bottom + 8 + height <= innerHeight;
+    // Clamp: a selection that is partly scrolled out of view must not put the popup off-screen.
+    const top = Math.min(Math.max(8, below ? rect.bottom + 8 : rect.top - height - 8), Math.max(8, innerHeight - height - 8));
     this.pop.style.top = `${top}px`;
     this.pop.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - 440))}px`;
   }

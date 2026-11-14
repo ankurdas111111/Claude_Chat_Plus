@@ -1,0 +1,243 @@
+// New features end to end (fixture claude.ai, test build):
+//   inline ask in the workspace (answer streams into the card, lesson chat untouched, follow-up reuses
+//   the helper chat), selection lenses + Save passage + study exports, page palettes.
+// Usage: node build.mjs --test && NODE_PATH=<dir with playwright> node test/e2e/features.mjs
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire((process.env.NODE_PATH ?? '.') + '/');
+const { chromium } = require('playwright');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const ext = path.join(root, 'build-test');
+const profile = fs.mkdtempSync(path.join(root, '.dev/e2e-run-'));
+// the Java runner's host manifest (installed for the e2e profile, see run.mjs)
+fs.cpSync(path.join(root, '.dev/e2e-profile/NativeMessagingHosts'), path.join(profile, 'NativeMessagingHosts'), { recursive: true });
+const shots = path.join(root, '.dev/e2e-shots');
+fs.mkdirSync(shots, { recursive: true });
+const fixture = fs.readFileSync(path.join(root, 'test/e2e/fixture.html'), 'utf8');
+
+let failures = 0;
+const check = async (name, fn) => {
+  try {
+    await fn();
+    console.log(`✔ ${name}`);
+  } catch (e) {
+    failures += 1;
+    console.log(`✖ ${name}\n    ${String(e.message ?? e).split('\n').slice(0, 20).join('\n    ')}`);
+  }
+};
+const assert = (c, m) => {
+  if (!c) throw new Error(m);
+};
+
+const ctx = await chromium.launchPersistentContext(profile, {
+  headless: false,
+  viewport: { width: 1400, height: 900 },
+  acceptDownloads: true,
+  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--host-resolver-rules=MAP claude.ai 127.0.0.1:9'],
+});
+await ctx.route('https://claude.ai/**', (route) => route.fulfill({ contentType: 'text/html', body: fixture }));
+const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
+const page = ctx.pages()[0] ?? (await ctx.newPage());
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
+const ws = page.locator('#claude-java-ide-host');
+const LESSON = 'https://claude.ai/chat/0f3c2b8a-1d4e-4b7a-9a51-6c2d8e9f0a12';
+
+await page.goto(LESSON);
+await page.waitForTimeout(1800);
+
+await check('inline ask: select code, ⌘⇧K, chip → answer streams into the card; lesson chat untouched', async () => {
+  await page.locator('cx-code-toolbar').nth(2).getByRole('button', { name: 'Open in workspace' }).click();
+  await ws.locator('#panel').waitFor({ state: 'visible' });
+  await page.waitForTimeout(1200);
+  const choice = ws.locator('.choice').first();
+  if (await choice.isVisible().catch(() => false)) await choice.click();
+  await ws.locator('.cm-content').first().click();
+  await page.keyboard.press('ControlOrMeta+Home');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('ControlOrMeta+Shift+k');
+  const card = ws.locator('.ia-card');
+  await card.waitFor({ state: 'visible', timeout: 5000 });
+  assert(/lines 1–3/.test(await card.locator('.where').innerText()), await card.locator('.where').innerText());
+  await card.getByRole('button', { name: 'Explain' }).click();
+  await card.locator('.ia-a pre').waitFor({ timeout: 30000 });
+  await card.locator('.ia-btn', { hasText: 'Copy answer' }).waitFor({ timeout: 15000 });
+  const answer = await card.locator('.ia-a').innerText();
+  assert(/Answer 1: the loop adds each x to sum/.test(answer) && /O\(n\)/.test(answer), answer);
+  const lessonSent = await page.evaluate(() => window.__sent ?? []);
+  assert(!lessonSent.length, `lesson chat got: ${JSON.stringify(lessonSent)}`);
+  await page.screenshot({ path: path.join(shots, 'inline-ask.png') });
+});
+
+let helperPage = null;
+await check('inline ask: the question went to a separate, minimised helper chat with the intro and the code', async () => {
+  helperPage = ctx.pages().find((p) => p !== page && /claude\.ai\/chat\/doubts-/.test(p.url()));
+  assert(helperPage, `pages: ${ctx.pages().map((p) => p.url())}`);
+  const sent = await helperPage.evaluate(() => window.__sent);
+  assert(sent.length === 1 && sent[0].startsWith('[Code helper]') && /code-helper chat for my lesson/.test(sent[0]) && /```java/.test(sent[0]), sent[0]);
+  const state = await sw.evaluate(async () => {
+    const [w] = (await chrome.windows.getAll({ populate: true })).filter((w) => w.tabs.some((t) => /doubts-/.test(t.url)));
+    return w?.state;
+  });
+  assert(state === 'minimized', `helper window state ${state}`);
+});
+
+await check('inline ask: a follow-up reuses the helper chat, no intro, answer appended in the same card', async () => {
+  const card = ws.locator('.ia-card');
+  await card.locator('.ia-foot input').fill('And for an empty array?');
+  await card.locator('.ia-foot input').press('Enter');
+  await card.locator('.ia-a').nth(1).locator('pre').waitFor({ timeout: 30000 });
+  await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(1).waitFor({ timeout: 15000 });
+  assert(/Answer 2/.test(await card.locator('.ia-a').nth(1).innerText()), 'second answer missing');
+  const sent = await helperPage.evaluate(() => window.__sent);
+  assert(sent.length === 2 && !/code-helper chat for my lesson/.test(sent[1]) && /Question: And for an empty array\?$/.test(sent[1]), sent[1]);
+  assert(!(await page.evaluate(() => window.__sent ?? [])).length, 'lesson chat got the follow-up');
+  const leftovers = await sw.evaluate(async () => Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith('ccpHelperReply:')));
+  assert(!leftovers.length, `reply keys left behind: ${leftovers}`);
+  await card.locator('.ia-x').click();
+});
+
+await check('inline ask: if the helper window was used for another chat, nothing is sent there; the helper chat reopens', async () => {
+  const helperUrl = helperPage.url();
+  await helperPage.goto('https://claude.ai/chat/0aaaaaaa-1111-4222-8333-944444444444'); // you reused that window
+  await helperPage.waitForTimeout(1500);
+  await page.bringToFront();
+  await ws.locator('.cm-content').first().click();
+  await page.keyboard.press('ControlOrMeta+Home');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('ControlOrMeta+Shift+k');
+  const card = ws.locator('.ia-card');
+  await card.getByRole('button', { name: 'Complexity' }).click();
+  await card.locator('.ia-btn', { hasText: 'Copy answer' }).waitFor({ timeout: 45000 });
+  assert(!(await helperPage.evaluate(() => window.__sent ?? [])).length, 'question was typed into the other chat');
+  const reopened = ctx.pages().find((p) => p !== helperPage && p.url() === helperUrl);
+  assert(reopened, `helper chat not reopened at ${helperUrl}: ${ctx.pages().map((p) => p.url())}`);
+  const sent = await reopened.evaluate(() => window.__sent ?? []);
+  assert(sent.length === 1 && /Question: What is the time and space complexity/.test(sent[0]) && !/code-helper chat for my lesson/.test(sent[0]), JSON.stringify(sent));
+  await card.locator('.ia-x').click();
+});
+
+await check('collect: Claude\'s latest files win over a broken extra file and a file re-declaring their classes; it compiles', async () => {
+  const typeFile = async (name, code) => {
+    await ws.locator('button[title="New file"], button[aria-label="New file"]').first().click();
+    const box = ws.locator('input[aria-label="New file name"], .dialog input').first();
+    await box.fill(name);
+    await box.press('Enter');
+    await page.waitForTimeout(300);
+    await ws.locator('.cm-content').first().click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText(code);
+  };
+  // your work: an old class with a type error, and one file holding Shape + Circle + Square together
+  await typeFile('Broken.java', 'public class Broken { int x = "not a number"; }');
+  await typeFile('Shapes.java', 'interface Shape { double area(); }\nclass Circle implements Shape { public double area() { return 0; } }\nclass Square { }');
+  await page.keyboard.press('ControlOrMeta+s');
+  await page.waitForTimeout(500);
+  const n = (await page.evaluate(() => window.__sent ?? [])).length;
+  await ws.locator('button', { hasText: 'Collect' }).first().click();
+  await page.waitForFunction((k) => (window.__sent ?? []).length > k, n, { timeout: 5000 });
+  // Claude answers with the corrected, complete code: Shape and Circle now in their own files
+  await page.evaluate(() => {
+    const m = document.createElement('div');
+    m.className = 'font-claude-response';
+    m.setAttribute('data-is-streaming', 'false');
+    const pre = document.createElement('pre');
+    const c = document.createElement('code');
+    c.className = 'language-java';
+    c.textContent = '// File: Shape.java\npublic interface Shape {\n    double area();\n}\n\n// File: Circle.java\npublic class Circle implements Shape {\n    private final double r;\n    public Circle(double r) { this.r = r; }\n    public double area() { return Math.PI * r * r; }\n}\n\n// File: Main.java\npublic class Main {\n    public static void main(String[] args) {\n        System.out.printf("%.2f%n", new Circle(1).area());\n    }\n}';
+    pre.append(c);
+    m.append(pre);
+    const u = document.createElement('div');
+    u.setAttribute('data-testid', 'user-message');
+    u.textContent = window.__sent[window.__sent.length - 1];
+    document.querySelector('main').append(u, m);
+  });
+  await page.waitForFunction(() => /^(Compiled|\d+ (error|problem))/i.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.chip')?.textContent?.trim() ?? ''), null, { timeout: 45000 });
+  const chip = await ws.locator('.chip').first().innerText();
+  const files = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((x) => x.trim());
+  const refs = (await ws.locator('.file-list.refs .file-name').allInnerTexts()).map((x) => x.trim());
+  assert(/^Compiled/.test(chip), `compile: ${chip} · files ${files} · problems: ${(await ws.locator('.bottom-body').innerText()).slice(0, 400)}`);
+  assert(!files.some((f) => f.includes('Broken')), `Broken.java still in the build: ${files}`);
+  assert(refs.some((r) => r.includes("Broken (not in Claude's latest)")), `refs: ${refs}`);
+  assert(refs.some((r) => r.includes('Shapes (before Collect)')), `refs: ${refs}`);
+  assert(files.some((f) => f.includes('Shapes.java')), 'Shapes.java (still holds Square) should stay');
+});
+
+await check('selection popup: lenses and Save; passage shows in Saved; study exports download', async () => {
+  await ws.locator('#panel').evaluate(() => {}); // workspace may stay open; select text in the chat
+  await page.keyboard.press('Escape');
+  const p = page.locator('main p').first();
+  await p.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await p.evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await p.dispatchEvent('mouseup');
+  const pop = page.locator('#ccp-tools-host .sel-pop');
+  await pop.waitFor({ timeout: 3000 });
+  for (const l of ['Simpler', 'Java example', 'LLD angle', 'Interview Q', 'Common mistake']) assert(await pop.getByRole('button', { name: l }).isVisible(), `lens ${l} missing`);
+  await pop.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.waitForTimeout(400);
+  const marks = await sw.evaluate(async () => (await chrome.storage.local.get('ccpBookmarks')).ccpBookmarks ?? []);
+  assert(marks.some((b) => b.kind === 'passage' && b.snippet.length > 10), JSON.stringify(marks));
+  await page.keyboard.press('Alt+Shift+O');
+  const tools = page.locator('#ccp-tools-host');
+  await tools.getByRole('tab', { name: 'Saved' }).click();
+  assert(await tools.locator('.jump.passage').count(), 'passage not listed in Saved');
+  await tools.getByRole('tab', { name: 'Export' }).click();
+  const [md] = await Promise.all([page.waitForEvent('download'), tools.getByRole('button', { name: 'Study notes .md' }).click()]);
+  const text = fs.readFileSync(await md.path(), 'utf8');
+  assert(/^# Study notes/.test(text) && /^> /m.test(text), text.slice(0, 300));
+  const [csv] = await Promise.all([page.waitForEvent('download'), tools.getByRole('button', { name: 'Anki deck .csv' }).click()]);
+  const rows = fs.readFileSync(await csv.path(), 'utf8').split('\r\n');
+  assert(rows[0] === '#separator:comma' && rows.some((r) => /claude-chat-plus passage/.test(r)), rows.slice(0, 5).join('\n'));
+});
+
+await check('palettes: Graphite repaints the page and code blocks; self-check confirms on the fixture', async () => {
+  await sw.evaluate(async () => {
+    const { chatPrefs = {} } = await chrome.storage.local.get('chatPrefs');
+    await chrome.storage.local.set({ chatPrefs: { ...chatPrefs, palette: 'graphite', codeFont: 'jetbrains' } });
+  });
+  await page.waitForTimeout(800);
+  assert((await page.evaluate(() => document.documentElement.getAttribute('data-cx-palette'))) === 'graphite', 'palette attribute missing');
+  assert((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(27, 28, 31)', 'body not repainted');
+  assert((await page.evaluate(() => getComputedStyle(document.querySelector('pre.cx-pre')).backgroundColor)) === 'rgb(21, 22, 25)', 'code block not repainted');
+  assert(/JetBrains Mono/.test(await page.evaluate(() => getComputedStyle(document.querySelector('pre.cx-pre')).fontFamily)), 'code font not applied');
+  assert((await page.evaluate(() => document.documentElement.getAttribute('data-cx-theme'))) === null, 'contrast theme should step aside');
+  await page.screenshot({ path: path.join(shots, 'palette-graphite.png') });
+  const { report } = await sw.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'https://claude.ai/chat/0f3c*' });
+    return chrome.tabs.sendMessage(tab.id, { type: 'self-check', save: false });
+  });
+  const c = report.checks.find((x) => x.name === 'Page colours applied');
+  assert(c?.ok === true, JSON.stringify(c));
+});
+
+await check('popup: palette, accent and code font pickers render and save', async () => {
+  const id = sw.url().split('/')[2];
+  const pop = await ctx.newPage();
+  await pop.goto(`chrome-extension://${id}/popup.html`);
+  await pop.waitForTimeout(600);
+  assert((await pop.locator('#palette option').count()) === 6, 'palette options');
+  assert((await pop.locator('#codeFont option').count()) === 5, 'code font options');
+  assert((await pop.locator('#palette').inputValue()) === 'graphite', 'popup does not show the saved palette');
+  assert(await pop.locator('#swatches span').count(), 'no swatches');
+  await pop.selectOption('#palette', 'paper');
+  await pop.waitForTimeout(300);
+  const prefs = await sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs);
+  assert(prefs.palette === 'paper' && prefs.codeFont === 'jetbrains', JSON.stringify(prefs));
+  await pop.screenshot({ path: path.join(shots, 'popup-look.png'), fullPage: true });
+  await pop.close();
+});
+
+await check('no page errors', async () => assert(!errors.length, errors.join('\n')));
+await ctx.close();
+fs.rmSync(profile, { recursive: true, force: true });
+console.log(failures ? `\n${failures} failed` : '\nall passed');
+process.exit(failures ? 1 : 0);

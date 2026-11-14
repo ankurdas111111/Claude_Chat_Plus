@@ -1,4 +1,5 @@
 // claude.ai page adapter for the chat tools. Every selector the tools depend on lives here.
+import { conversationKey, isConversationPath } from './route.js';
 
 const USER_SEL = '[data-testid="user-message"]';
 const ASSISTANT_SEL = [
@@ -10,11 +11,12 @@ const ASSISTANT_SEL = [
 const OWN_HOSTS = '#claude-java-ide-host, #ccp-tools-host, cx-quiz';
 
 export function conversationId() {
-  return location.pathname.match(/\/chat\/([^/?#]+)/)?.[1] ?? null;
+  return conversationKey(location.pathname);
 }
 
+/** Chats, Cowork sessions, Claude Code sessions, projects and /new (see route.js). */
 export function isChatPage() {
-  return /^\/(chat\/|new\b|project\/)/.test(location.pathname);
+  return isConversationPath(location.pathname);
 }
 
 export function conversationTitle() {

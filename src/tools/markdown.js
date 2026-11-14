@@ -23,6 +23,19 @@ function isCodeWrapper(node) {
   return extra > 0 && extra <= 24;
 }
 
+/**
+ * Cowork / Claude Code interleave the answer with tool activity ("Loaded tools, ran a command",
+ * "Ran 6 commands, shared files"): clickable rows and collapsible groups, not prose. A clickable or
+ * collapsible element is skipped only while it is short and holds no prose or code, so answer content
+ * that claude.ai wraps in one (a card, a "show more" block) survives.
+ */
+function isToolRow(node, tag) {
+  if (tag === 'SUMMARY' || tag === 'DETAILS') return true;
+  if (/tool/i.test(node.getAttribute?.('data-testid') ?? '')) return true;
+  if (node.getAttribute?.('role') !== 'button' && !node.hasAttribute?.('aria-expanded')) return false;
+  return (node.textContent ?? '').length < 200 && !node.querySelector?.('p, pre, li, table, h1, h2, h3, h4');
+}
+
 /** A <pre> block's language (from its language-* class) and text without trailing newlines. */
 function codeBlock(pre) {
   const code = pre.querySelector?.('code') ?? pre;
@@ -44,6 +57,7 @@ function render(node, ctx) {
   if (node.dataset?.ccpSkip !== undefined) return '';
   // Screen-reader-only text (claude.ai adds a hidden "Claude responded: …" heading).
   if (node.classList?.contains('sr-only')) return '';
+  if (isToolRow(node, tag)) return '';
   // claude.ai wraps each code block with its own language label and copy button: keep only the code.
   if (tag !== 'PRE' && isCodeWrapper(node)) return render(node.querySelector('pre'), ctx);
   switch (tag) {

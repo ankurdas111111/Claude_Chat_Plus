@@ -94,7 +94,27 @@ System.out.println(xs);</code></pre></div></div>
     box.textContent = '';
     // like claude.ai: a new chat gets its address once the first message is sent
     if (location.pathname === '/new') history.pushState({}, '', '/chat/doubts-' + Math.random().toString(36).slice(2, 8));
+    // Code-helper messages get a streamed reply (other tests do not expect new turns, so only these).
+    const sent = window.__sent[window.__sent.length - 1];
+    if (sent.startsWith('[Code helper]')) streamReply(sent);
   });
+  function streamReply(sent) {
+    const main = document.querySelector('main');
+    const you = Object.assign(document.createElement('div'), { textContent: sent });
+    you.setAttribute('data-testid', 'user-message');
+    const claude = document.createElement('div');
+    claude.className = 'font-claude-response';
+    claude.dataset.isStreaming = 'true';
+    main.append(you, claude);
+    const n = window.__sent.filter((x) => x.startsWith('[Code helper]')).length;
+    const chunks = [`<p>Answer ${n}: the loop adds each <strong>x</strong> to <code>sum</code>.</p>`, '<pre><code class="language-java">int sum = 0;</code></pre>', '<p>It runs in O(n).</p>'];
+    let html = '';
+    chunks.forEach((c, i) => setTimeout(() => {
+      html += c;
+      claude.innerHTML = html;
+      if (i === chunks.length - 1) claude.dataset.isStreaming = 'false';
+    }, 300 * (i + 1)));
+  }
 </script>
 </body>
 </html>

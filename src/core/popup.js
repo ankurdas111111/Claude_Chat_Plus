@@ -1,3 +1,4 @@
+import { PALETTES, CODE_FONTS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } from "../tools/look.js";
 (() => {
   var c = "chatPrefs",
     h = "chatStatus",
@@ -63,6 +64,7 @@
       quickReplies: !0,
       lineQuote: !0,
       tools: !0,
+      ...LOOK_DEFAULTS,
     },
     L = {
       fontSize: [14, 24],
@@ -90,7 +92,7 @@
     }
     for (let [s, r] of Object.entries(I)) r.includes(t[s]) || (t[s] = l[s]);
     for (let s of _) t[s] = !!t[s];
-    return t;
+    return { ...t, ...normalizeLook(t) };
   }
   function C(e, t) {
     if (!e.enabled) return null;
@@ -137,7 +139,7 @@
       "lineQuote",
       "tools",
     ],
-    x = ["theme", "font"],
+    x = ["theme", "font", "palette", "codeFont"],
     O = {
       fontSize: (e) => `${e}px`,
       lineWidth: (e) => `${e}px`,
@@ -170,8 +172,25 @@
       }),
       document.body.classList.toggle("disabled", !n.enabled),
       N(),
+      Z(),
       (a("lineWidth").disabled = n.fullWidth),
       a("lineWidthRow").classList.toggle("off", n.fullWidth));
+  }
+  // Accent: the palette's own unless the user picked one. Swatches preview the palette.
+  function Z() {
+    let e = PALETTES[n.palette]?.c,
+      t = n.accent || e?.accent || CLAUDE_ACCENT;
+    ((a("accent").value = t),
+      (a("accentReset").hidden = !n.accent),
+      (a("theme").disabled = n.palette !== "claude"),
+      a("themeRow").classList.toggle("off", n.palette !== "claude"),
+      a("swatches").replaceChildren(
+        ...(e ? [e.bg0, e.bg1, e.text0, e.text2, t] : []).map((r) => {
+          let b = document.createElement("span");
+          return ((b.style.background = r), (b.title = r), b);
+        }),
+      ),
+      (a("swatches").hidden = !e));
   }
   var P = "";
   function g(e = 0) {
@@ -208,8 +227,14 @@
     }),
       x.forEach((e) => {
         a(e).addEventListener("change", () => {
-          ((n = { ...n, [e]: a(e).value }), N(), g(), d());
+          ((n = { ...n, [e]: a(e).value }), N(), Z(), g(), d());
         });
+      }),
+      a("accent").addEventListener("input", () => {
+        ((n = { ...n, accent: a("accent").value }), Z(), g(120));
+      }),
+      a("accentReset").addEventListener("click", () => {
+        ((n = { ...n, accent: "" }), Z(), g());
       }),
       Object.entries(O).forEach(([e, t]) => {
         a(e).addEventListener("input", () => {
@@ -409,6 +434,8 @@
       A(),
       E("theme", w),
       E("font", f),
+      E("palette", PALETTES),
+      E("codeFont", CODE_FONTS),
       (n = await T()),
       p(),
       H(),

@@ -3,10 +3,13 @@
 //
 // - Each top-level type goes to its own file (Floor.java, ParkingLot.java…), with the block's package and
 //   imports, so a block holding interface + classes + Main becomes clean separate files.
-// - The latest version of a type wins; identical versions are not duplicated.
-// - mergeFromChat (background scraping, off by default) never overwrites files you edited: a newer chat
-//   version is reported as a conflict. applySnapshot (⇣ Collect: Claude's full-code reply) does replace
-//   them; the caller keeps your previous version as a read-only reference.
+// - The latest version of a type wins; identical versions are not duplicated. A version newer than the one
+//   last taken from the chat replaces the file even if you edited it (Claude is usually answering your
+//   edit with a fix); your version comes back in `backups` and the caller keeps it under References.
+//   Your edits stand while the chat has nothing newer.
+// - One home per type: a type that has its own file is removed from any other file that also declares it
+//   (a starter Main.java holding every class), which javac would reject as a duplicate class.
+// - applySnapshot (⇣ Collect: Claude's complete code) also retires files the complete code no longer uses.
 
 const TYPE_START = /^(?:[ \t]*@\w+(?:\([^)]*\))?\s*)*[ \t]*((?:(?:public|protected|private|abstract|final|sealed|non-sealed|static|strictfp)\s+)*)(class|interface|enum|record|@interface)\s+([A-Za-z_$][\w$]*)/gm;
 const IMPORT = /^[ \t]*import\s+(?:static\s+)?[\w.*]+\s*;[ \t]*$/gm;
@@ -87,7 +90,7 @@ export function splitTypes(code) {
     const name = m[3];
     const usedImports = imports; // keep all: unused imports are harmless, missing ones are not
     const source = [pkg || null, pkg ? '' : null, ...usedImports, usedImports.length ? '' : null, body.trim(), ''].filter((x) => x !== null).join('\n');
-    types.push({ name, kind: m[2], main: /\bstatic\s+(?:public\s+)?void\s+main\s*\(|\bpublic\s+static\s+void\s+main\s*\(/.test(mask(body)), source });
+    types.push({ name, kind: m[2], main: /\bstatic\s+(?:public\s+)?void\s+main\s*\(|\bpublic\s+static\s+void\s+main\s*\(/.test(mask(body)), source, start, end });
     pos = end;
     depth = 0;
     TYPE_START.lastIndex = end;
@@ -105,17 +108,56 @@ export function typesInBlock(text) {
   return marks.flatMap((m, i) => splitTypes(text.slice(m.index + m[0].length, i + 1 < marks.length ? marks[i + 1].index : text.length)));
 }
 
-/** File name -> latest source across Java blocks (oldest first); `skipped` = Java blocks with no types. */
+/** File name -> latest source across Java blocks (oldest first); `skipped` = Java blocks with no types;
+ *  `hasMain` = some latest type has a main method. */
 function latestTypes(blocks) {
   const latest = new Map();
+  const mains = new Set();
   let skipped = 0;
   for (const b of blocks) {
     if (b.language && !/^java$/i.test(b.language)) continue;
     const types = typesInBlock(b.text);
     if (!types.length) skipped += 1;
-    for (const t of types) latest.set(`${t.name}.java`, t.source);
+    for (const t of types) {
+      latest.set(`${t.name}.java`, t.source);
+      t.main ? mains.add(t.name) : mains.delete(t.name);
+    }
   }
-  return { latest, skipped };
+  return { latest, skipped, hasMain: mains.size > 0 };
+}
+
+const isJava = (f) => f.name.endsWith('.java');
+
+/**
+ * Remove each type that has its own file (Floor.java) from every other file that also declares it.
+ * Returns { files, trimmed: [{ name, removed: [type], dropped? }], backups: [{ name, content }] };
+ * a file left without any type is dropped (it is in backups).
+ */
+export function dedupeTypes(files) {
+  const homes = new Set(files.filter(isJava).map((f) => f.name.slice(0, -5)));
+  const out = [];
+  const trimmed = [];
+  const backups = [];
+  for (const f of files) {
+    const text = isJava(f) ? f.content.replace(/\r\n?/g, '\n') : '';
+    const types = isJava(f) ? splitTypes(text) : [];
+    const extra = types.filter((t) => t.name !== f.name.slice(0, -5) && homes.has(t.name));
+    if (!extra.length) {
+      out.push(f);
+      continue;
+    }
+    backups.push({ name: f.name, content: f.content });
+    const removed = extra.map((t) => t.name);
+    if (extra.length === types.length) {
+      trimmed.push({ name: f.name, removed, dropped: true });
+      continue;
+    }
+    let content = text;
+    for (const t of [...extra].sort((a, b) => b.start - a.start)) content = content.slice(0, t.start) + content.slice(t.end);
+    out.push({ ...f, content: `${content.replace(/\n{3,}/g, '\n\n').trim()}\n` });
+    trimmed.push({ name: f.name, removed });
+  }
+  return { files: out, trimmed, backups };
 }
 
 /**
@@ -124,7 +166,7 @@ function latestTypes(blocks) {
  *  files:  current project files [{ name, content }]
  *  synced: { [fileName]: content last taken from the chat }   (to tell your edits from ours)
  *  starters: { [fileName]: original starter content }  (an untouched starter may be replaced)
- * Returns { files, synced, added: [], updated: [], conflicts: [{ name, chat }], skipped }
+ * Returns { files, synced, added: [], updated: [], backups: [{ name, content }], trimmed, skipped }
  */
 export function mergeFromChat(blocks, files, synced = {}, starters = {}) {
   const { latest, skipped } = latestTypes(blocks);
@@ -132,7 +174,7 @@ export function mergeFromChat(blocks, files, synced = {}, starters = {}) {
   const nextSynced = { ...synced };
   const added = [];
   const updated = [];
-  const conflicts = [];
+  const backups = [];
   for (const [name, chat] of latest) {
     const cur = out.find((f) => f.name === name);
     if (!cur) {
@@ -147,17 +189,16 @@ export function mergeFromChat(blocks, files, synced = {}, starters = {}) {
     }
     const last = synced[name];
     if (last != null && norm(last) === norm(chat)) continue; // chat unchanged since we took it; your edits stand
+    // Newer than anything taken from the chat before: it wins. Keep your edited version if there is one.
     const base = last ?? starters[name];
-    const youEdited = base == null || norm(cur.content) !== norm(base);
-    if (youEdited) {
-      conflicts.push({ name, chat });
-      continue;
-    }
+    if (base == null || norm(cur.content) !== norm(base)) backups.push({ name, content: cur.content });
     cur.content = chat;
     nextSynced[name] = chat;
     updated.push(name);
   }
-  return { files: out, synced: nextSynced, added, updated, conflicts, skipped };
+  const d = dedupeTypes(out);
+  for (const t of d.trimmed) if (t.dropped) delete nextSynced[t.name];
+  return { files: d.files, synced: nextSynced, added, updated, backups: [...backups, ...d.backups], trimmed: d.trimmed, skipped };
 }
 
 import { assessmentRequest } from './concepts.js';
@@ -177,10 +218,12 @@ export const SNAPSHOT_PROMPT = [
 
 /**
  * Apply Claude's full-code reply: every type in it replaces the file of the same name (or is added).
- * Files the reply does not mention are kept. Returns { files, added, replaced, unchanged, kept }.
+ * When the reply is a complete program (it has a main), a Java file it does not mention and whose types
+ * it never uses is retired: left in, an old class would still be compiled and could break the build.
+ * Returns { files, added, replaced, unchanged, kept, retired: [{ name, content }], trimmed, backups, total }.
  */
 export function applySnapshot(blocks, files) {
-  const { latest } = latestTypes(blocks);
+  const { latest, hasMain } = latestTypes(blocks);
   const out = files.map((f) => ({ ...f }));
   const added = [];
   const replaced = [];
@@ -196,6 +239,15 @@ export function applySnapshot(blocks, files) {
       replaced.push(name);
     }
   }
-  const kept = out.filter((f) => !latest.has(f.name) && f.name.endsWith('.java')).map((f) => f.name);
-  return { files: out, added, replaced, unchanged, kept, total: latest.size };
+  const used = mask([...latest.values()].join('\n'));
+  const usedType = (n) => new RegExp(`\\b${n.replace(/\$/g, '\\$')}\\b`).test(used);
+  const retired = [];
+  const kept = [];
+  for (const f of out.filter((x) => isJava(x) && !latest.has(x.name))) {
+    const names = splitTypes(f.content).map((t) => t.name);
+    if (hasMain && !names.some(usedType)) retired.push(f);
+    else kept.push(f.name);
+  }
+  const d = dedupeTypes(out.filter((f) => !retired.includes(f)));
+  return { files: d.files, added, replaced, unchanged, kept, retired, trimmed: d.trimmed, backups: d.backups, total: latest.size };
 }
