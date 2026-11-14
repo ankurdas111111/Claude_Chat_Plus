@@ -7,16 +7,19 @@ import { conversationPath } from './route.js';
 import { CSS } from './style.js';
 import { h, store } from './dom.js';
 import { Doubts, DOUBT_CSS } from './doubts.js';
-import { renderConcepts, conceptLabel, quizPrompt } from './concepts-view.js';
-import { checkGrading, recordSeen, recordDoubt } from './learn.js';
+import { renderConcepts, quizPrompt } from './concepts-view.js';
+import { checkGrading, checkScorecard, readLearnState, recordSeen, recordDoubt } from './learn.js';
+import { explainPrompt } from '../prep/concepts.js';
 import { restoreResults } from './results.js';
 import { renderInterview } from './interview-view.js';
 import { hideCollectTurns, isHidden } from './hide-collect.js';
-import { LEARNING_KEYS } from './java-view.js';
+import { RERENDER_KEYS } from './java-view.js';
+import { BACKUP_KEYS } from '../prep/backup.js';
 import { studyNotesMarkdown, ankiCsv } from '../prep/study.js';
 import { startHelperTab, isHelperTab } from './helper-tab.js';
 
 const BOOKMARKS_KEY = 'ccpBookmarks';
+const MAX_BOOKMARKS = BACKUP_KEYS[BOOKMARKS_KEY].cap; // the backup merge keeps the same number
 const PREFS_KEY = 'chatPrefs';
 const JUMP_KEY = 'ccpJump';
 
@@ -64,7 +67,7 @@ class Tools {
       if (changes[PROMPTS_KEY]) this.prompts = normalizePrompts(changes[PROMPTS_KEY].newValue);
       if (changes[BOOKMARKS_KEY]) this.bookmarks = changes[BOOKMARKS_KEY].newValue ?? [];
       if (changes.ccpDoubtLinks) this.doubts.refreshRole();
-      const learning = [...LEARNING_KEYS, 'ccpKit', 'ccpRound'].some((k) => changes[k]);
+      const learning = [...RERENDER_KEYS, 'ccpKit', 'ccpRound', 'ccpRounds'].some((k) => changes[k]);
       if (!this.panel.hidden && (!['concepts', 'interview'].includes(this.tab) || learning)) this.render({ keepScroll: true });
     });
     let timer = null;
@@ -164,13 +167,20 @@ class Tools {
     const last = claude[claude.length - 1];
     if (!last) return;
     const els = claude.map((t) => t.el);
-    const g = await checkGrading(els);
+    // One storage read for both checks; they touch different keys, so they run side by side.
+    const { pendingQuizzes, round } = await readLearnState();
+    const [g, card] = await Promise.all([
+      checkGrading(els, { pendingQuizzes, turns }),
+      // A mock round ends with a ```scorecard block: keep the scores (never blocks the chat if it is missing or garbled).
+      checkScorecard(els, { round, turns }).catch(() => null),
+    ]);
     if (g) {
       const missed = g.total - g.right;
       this.toast(`${g.right}/${g.total} right · +${g.xp} XP${missed ? ` · ${missed} saved for review` : ''}${g.celebrations?.length ? ` · ${g.celebrations.join(' · ')}` : ''}`, missed ? 'warn' : 'ok', true);
     }
     restoreResults(els, this.resultActions());
-    recordSeen(last.el);
+    if (card) this.toast(`Round scored: ${card.line}${card.first_gap ? ` · first gap: ${card.first_gap}` : ''}`, 'ok', true);
+    recordSeen(last.el, turns);
     if (this.doubts.role === 'doubts') {
       const mine = turns.filter((t) => t.role === 'user');
       const q = mine[mine.length - 1];
@@ -271,7 +281,7 @@ class Tools {
             quiz: (ids) => this.quizOn(ids),
             review: () => this.openWorkspace('review'),
             sheetSwitch: true,
-            explain: (id) => this.doubts.ask({ question: `Explain "${conceptLabel(id)}" in Java simply: the idea, a short example, and the mistake people make most often.` }),
+            explain: (id) => this.doubts.ask({ question: explainPrompt(id) }),
           },
           this.conceptState,
           () => this.render({ keepScroll: true }),
@@ -414,7 +424,7 @@ class Tools {
         note: '',
         at: Date.now(),
       });
-    this.bookmarks = this.bookmarks.slice(0, 500);
+    this.bookmarks = this.bookmarks.slice(0, MAX_BOOKMARKS);
     await store.set(BOOKMARKS_KEY, this.bookmarks);
     this.toast(i >= 0 ? 'Bookmark removed.' : 'Bookmarked. Find it in the Bookmarks tab from any chat.', 'ok');
     this.render({ keepScroll: true });
@@ -435,7 +445,7 @@ class Tools {
       return;
     }
     this.bookmarks.unshift({ id: newId(), kind: 'passage', conv, title: conversationTitle(), turn, role: turns[turn]?.role ?? 'assistant', snippet, note: '', at: Date.now() });
-    this.bookmarks = this.bookmarks.slice(0, 500);
+    this.bookmarks = this.bookmarks.slice(0, MAX_BOOKMARKS);
     await store.set(BOOKMARKS_KEY, this.bookmarks);
     this.toast('Passage saved. Add a note in Saved; export it from Export → Study notes.', 'ok', true);
     if (!this.panel.hidden && this.tab === 'bookmarks') this.render({ keepScroll: true });

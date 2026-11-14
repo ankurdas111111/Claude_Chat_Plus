@@ -1,6 +1,8 @@
 // Background (de-bundled from v1.0.1): runner relay + keyboard command. Bundled with src/background.
 import { startDoubts } from "../background/doubts.js";
 import { startHelper } from "../background/helper.js";
+import { classifyRunnerError } from "../prep/runner-errors.js";
+import { copyFor } from "../prep/browser-copy.js";
 
 startDoubts();
 startHelper();
@@ -14,15 +16,6 @@ startHelper();
       return !1;
     }
   }
-  function s(e = "") {
-    return /not found|Specified native messaging host/i.test(e)
-      ? "not-installed"
-      : /Access to the specified native messaging host is forbidden/i.test(e)
-        ? "forbidden"
-        : /exited|Error when communicating/i.test(e)
-          ? "crashed"
-          : "error";
-  }
   async function i(e) {
     if (!(await a()))
       return {
@@ -35,7 +28,7 @@ startHelper();
       return {
         ok: !1,
         state: "restart-needed",
-        error: "Restart Chrome to finish enabling the local Java runner.",
+        error: copyFor().restartNeeded,
       };
     try {
       let r = await chrome.runtime.sendNativeMessage(t, e);
@@ -48,7 +41,7 @@ startHelper();
           };
     } catch (r) {
       let n = r?.message ?? String(r);
-      return { ok: !1, state: s(n), error: n };
+      return { ok: !1, state: classifyRunnerError(n), error: n };
     }
   }
   chrome.runtime.onMessage.addListener((e, r, n) =>

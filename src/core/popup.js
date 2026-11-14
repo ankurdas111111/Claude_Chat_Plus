@@ -1,4 +1,5 @@
 import { PALETTES, CODE_FONTS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } from "../tools/look.js";
+import { copyFor } from "../prep/browser-copy.js";
 (() => {
   var c = "chatPrefs",
     h = "chatStatus",
@@ -256,7 +257,17 @@ import { PALETTES, CODE_FONTS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } fro
           e[h] && d());
       }));
   }
-  var R = "https://claude.ai/*";
+  var R = "https://claude.ai/*",
+    B = copyFor();
+  // The setup steps in popup.html are Chrome's; the Firefox build swaps in its own (no native-host/ in the add-on).
+  function setupSteps() {
+    a("stepInstall").replaceChildren(
+      ...B.installStep.map(([text, tag]) =>
+        tag ? Object.assign(document.createElement(tag), { textContent: text }) : document.createTextNode(text),
+      ),
+    );
+    a("stepRestart").textContent = B.restartStep;
+  }
   function o(e, t = "") {
     ((a("pageStatus").textContent = e),
       (a("pageStatus").className = `runner-status ${t}`.trim()));
@@ -268,10 +279,7 @@ import { PALETTES, CODE_FONTS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } fro
       e = await chrome.permissions.contains({ origins: [R] });
     } catch {}
     if (!e) {
-      (o(
-        'Chrome is blocking this extension on claude.ai (site access is off or "on click").',
-        "warn",
-      ),
+      (o(B.siteBlocked, "warn"),
         (a("allowSite").hidden = !1));
       return;
     }
@@ -349,16 +357,27 @@ import { PALETTES, CODE_FONTS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } fro
       try {
         e = await chrome.permissions.request({ origins: [R] });
       } catch (t) {
-        o(
-          `Could not change site access: ${t.message}. Right-click the extension icon \u2192 "This can read and change site data" \u2192 "On claude.ai".`,
-          "warn",
-        );
+        o(B.siteError(t.message), "warn");
         return;
       }
-      e
-        ? (o("Allowed. Refresh your claude.ai tab.", "ok"),
-          (a("allowSite").hidden = !0))
-        : o("Site access was not granted.", "warn");
+      if (!e) {
+        o("Site access was not granted.", "warn");
+        return;
+      }
+      a("allowSite").hidden = !0;
+      // Content scripts only start in claude.ai tabs loaded after the grant: reload the one in view.
+      let t = null;
+      try {
+        [t] = await chrome.tabs.query({ active: !0, currentWindow: !0 });
+      } catch {}
+      if (t?.id !== void 0 && /^https:\/\/claude\.ai\//.test(t.url ?? "")) {
+        try {
+          await chrome.tabs.reload(t.id);
+          o("Allowed. Refreshing\u2026 open this popup again in a few seconds.", "ok");
+          return;
+        } catch {}
+      }
+      o("Allowed. Refresh your claude.ai tab.", "ok");
     });
   }
   async function M() {
@@ -399,11 +418,11 @@ import { PALETTES, CODE_FONTS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } fro
           )
         : t?.state === "not-installed"
           ? i(
-              "Enabled, but the runner is not installed yet (or Chrome needs a restart).",
+              B.runnerNotInstalled,
               "warn",
             )
           : t?.state === "restart-needed"
-            ? i("Enabled. Restart Chrome to finish.", "warn")
+            ? i(B.runnerRestart, "warn")
             : i(`Not available: ${t?.error ?? "unknown error"}`, "warn");
   }
   function z() {
@@ -419,7 +438,7 @@ import { PALETTES, CODE_FONTS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } fro
       }
       (e
         ? i(
-            "Enabled. Now run the installer (see below) and restart Chrome.",
+            B.runnerEnabled,
             "ok",
           )
         : i("Permission was not granted.", "warn"),
@@ -428,7 +447,8 @@ import { PALETTES, CODE_FONTS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } fro
       a("checkRunner").addEventListener("click", A));
   }
   async function W() {
-    ($(),
+    (setupSteps(),
+      $(),
       F(),
       z(),
       A(),

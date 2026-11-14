@@ -1,8 +1,10 @@
 // Interview tab: LLD + system design problem banks (start a round with Claude), timed phase guide,
 // design patterns with Java skeletons, back-of-the-envelope calculator, latency numbers.
-import { LLD_PROBLEMS, HLD_PROBLEMS, HLD_PHASES, PATTERNS, LATENCY, THROUGHPUT, lldPrompt, hldPrompt, capacity, capacityText, rate, bytes } from '../prep/kit.js';
+import { LLD_PROBLEMS, HLD_PROBLEMS, HLD_PHASES, PATTERNS, LATENCY, THROUGHPUT, lldPrompt, hldPrompt, roundMarker, withStatus, capacity, capacityText, rate, bytes } from '../prep/kit.js';
 import { splitTypes } from '../prep/collect.js';
+import { DIMENSIONS, trendText, scoreLine, oldestFirst } from '../prep/scorecard.js';
 import { h, store } from './dom.js';
+import { conversationId } from './page.js';
 
 const SECTIONS = [
   ['lld', 'LLD'],
@@ -20,8 +22,7 @@ const STATUS = [
 
 /** actions: { start(prompt), addFiles(files), explain(text), insert(text) } */
 export async function renderInterview(actions, state, rerender) {
-  const kit = await store.get('ccpKit', { lld: {}, hld: {} });
-  const round = await store.get('ccpRound', null);
+  const [kit, round, rounds] = await Promise.all([store.get('ccpKit', { lld: {}, hld: {} }), store.get('ccpRound', null), store.get('ccpRounds', {})]);
   const sec = state.section ?? 'lld';
   const save = async (k) => {
     await store.set('ccpKit', k);
@@ -55,26 +56,41 @@ export async function renderInterview(actions, state, rerender) {
           'div',
           { class: `problem st-${st.status || 'none'}` },
           h('div', { class: 'concept-row' }, h('span', { class: 'st-icon' }, st.status === 'done' ? '●' : st.status ? '◐' : '○'), h('span', { class: 'pname' }, p.title, ' ', h('span', { class: `lvl-chip ${p.level}` }, p.level)), sel, h('button', { class: 'btn small primary', type: 'button', title: 'Start this round in the chat (Claude plays the interviewer)', onClick: async () => {
-            await actions.start(promptFor(p));
-            if (kind === 'hld') await store.set('ccpRound', { id: p.id, title: p.title, startedAt: Date.now() });
+            const prompt = promptFor(p);
+            await actions.start(prompt);
+            // The round belongs to the chat it was sent in (null on /new until the chat exists: learn.js binds it by `marker`).
+            await store.set('ccpRound', { kind, id: p.id, title: p.title, conv: conversationId(), startedAt: Date.now(), marker: roundMarker(p, kind) });
             save(withStatus(kit, kind, p.id, st.status === 'done' ? 'done' : 'attempted'));
           } }, 'Start')),
           h('p', { class: 'meta pfocus' }, p.focus),
+          scoreSummary(rounds[kind]?.[p.id], kind),
         );
       }),
     );
 
   let body;
   if (sec === 'lld') body = problemList(LLD_PROBLEMS, 'lld', lldPrompt);
-  else if (sec === 'hld') body = h('div', { class: 'stack' }, round ? roundGuide(round, rerender) : null, problemList(HLD_PROBLEMS, 'hld', hldPrompt));
+  else if (sec === 'hld') body = h('div', { class: 'stack' }, round && round.kind !== 'lld' && !round.ended ? roundGuide(round, rerender) : null, problemList(HLD_PROBLEMS, 'hld', hldPrompt));
   else if (sec === 'patterns') body = patternList(actions, state, rerender);
   else if (sec === 'estimate') body = estimator(actions, state);
   else body = numbers();
   return h('div', { class: 'view' }, tabs, sec === 'lld' || sec === 'hld' ? head : null, body);
 }
 
-function withStatus(kit, kind, id, status) {
-  return { ...kit, [kind]: { ...kit[kind], [id]: { ...(kit[kind]?.[id] ?? {}), status, at: Date.now() } } };
+/** The last round's scores, its first gap, and how each dimension moved when there are two or more rounds. */
+function scoreSummary(list, kind) {
+  if (!list?.length) return null;
+  const last = list[list.length - 1];
+  const ordered = oldestFirst(list); // once per problem, not once per dimension
+  const trends = DIMENSIONS[kind].map((d) => trendText(ordered, d, { sorted: true })).filter(Boolean);
+  const when = new Date(last.at).toLocaleDateString([], { day: 'numeric', month: 'short' });
+  return h(
+    'div',
+    { class: 'pscore', title: last.missed?.length ? `Missed: ${last.missed.join('; ')}` : null },
+    h('p', { class: 'meta' }, `Last round (${when}): ${scoreLine(last.scores, kind)}`),
+    last.first_gap ? h('p', { class: 'meta' }, `First gap: ${last.first_gap}`) : null,
+    trends.length ? h('p', { class: 'meta' }, `Trend over ${list.length} rounds: ${trends.join(' · ')}`) : null,
+  );
 }
 
 function roundGuide(round, rerender) {
@@ -90,7 +106,7 @@ function roundGuide(round, rerender) {
   return h(
     'div',
     { class: 'round' },
-    h('div', { class: 'concept-row' }, h('strong', {}, `${round.title}`), h('span', { class: `meta${over ? ' late' : ''}` }, ` ${Math.floor(mins)} / ${acc} min`), h('span', { class: 'spacer' }), h('button', { class: 'btn small', type: 'button', onClick: async () => (await store.set('ccpRound', null), rerender()) }, 'End round')),
+    h('div', { class: 'concept-row' }, h('strong', {}, `${round.title}`), h('span', { class: `meta${over ? ' late' : ''}` }, ` ${Math.floor(mins)} / ${acc} min`), h('span', { class: 'spacer' }), h('button', { class: 'btn small', type: 'button', onClick: async () => (await store.set('ccpRound', { ...round, ended: true }), rerender()) }, 'End round')),
     h('ol', { class: 'phases' }, rows),
   );
 }

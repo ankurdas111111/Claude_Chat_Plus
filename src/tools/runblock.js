@@ -1,6 +1,7 @@
 // "▶ Run" on Java code blocks in the chat: compile and run with the local JDK, result under the block.
 import { planRun, fileNameFor, mapDiagnostics } from './snippet.js';
 import { recordRunResult } from './learn.js';
+import { copyFor } from '../prep/browser-copy.js';
 
 const TAG = 'cx-run';
 const CSS = `
@@ -91,7 +92,7 @@ export async function runCodeBlock(pre, code, deps) {
   if (!res?.ok && res?.state && res.state !== 'available') {
     status.className = 'status err';
     status.textContent = 'Java runner not available';
-    body.append(el('div', 'note', deps.explainState?.(res.state) ?? res.error ?? ''), el('div', 'note', 'Set it up from the extension popup: Enable local Java runner, run native-host/install.sh, restart Chrome.'));
+    body.append(el('div', 'note', deps.explainState?.(res.state) ?? res.error ?? ''), el('div', 'note', copyFor().runSetup));
     return;
   }
   recordRunResult(res);

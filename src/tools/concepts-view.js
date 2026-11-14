@@ -1,4 +1,4 @@
-// Concepts tab: Java concept checklist with status, strength from evidence, and what to focus on next.
+// Concepts tab: Java, LLD and system design concept checklists with status, strength from evidence, and what to focus on next.
 import { GROUPS, CONCEPT_BY_ID, SHEETS, summarize, focusList, quizPrompt } from '../prep/concepts.js';
 import { h, store } from './dom.js';
 import { progressSummary, BADGES } from '../prep/progress.js';
@@ -26,7 +26,7 @@ export async function renderConcepts(actions, state, rerender) {
   ]);
   const p = progressSummary(activity);
   const due = mistakes.filter((m) => (m.card?.due ?? 0) <= Date.now()).length;
-  // One sheet at a time: the Java you need for LLD, or LLD principles, patterns and interview skills.
+  // One sheet at a time: the Java you need for LLD, LLD principles/patterns/interview skills, or system design.
   const sheet = SHEETS[state.sheet ?? 'java'];
   const rows = summarize(events, marks).filter((r) => sheet.includes(r.id));
   const focus = focusList(rows);
@@ -145,7 +145,7 @@ export async function renderConcepts(actions, state, rerender) {
       ? h(
           'div',
           { class: 'bar chips', role: 'tablist', 'aria-label': 'Topic sheet' },
-          [['java', 'Java'], ['lld', 'LLD']].map(([id, label]) => h('button', { type: 'button', role: 'tab', class: `chip${(state.sheet ?? 'java') === id ? ' on' : ''}`, 'aria-selected': String((state.sheet ?? 'java') === id), onClick: () => ((state.sheet = id), (state.filter = 'all'), (state.open = null), rerender()) }, label)),
+          [['java', 'Java'], ['lld', 'LLD'], ['hld', 'System design']].map(([id, label]) => h('button', { type: 'button', role: 'tab', class: `chip${(state.sheet ?? 'java') === id ? ' on' : ''}`, 'aria-selected': String((state.sheet ?? 'java') === id), onClick: () => ((state.sheet = id), (state.filter = 'all'), (state.open = null), rerender()) }, label)),
         )
       : null,
     h('div', { class: 'bar' }, search),

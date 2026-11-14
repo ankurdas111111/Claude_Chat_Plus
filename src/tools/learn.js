@@ -11,14 +11,24 @@
 //          ccpResults   { [replyKey]: result }                                (cards under grading replies)
 //          ccpPendingQuiz { [conv]: { at, assistantTurns, questions } }
 //          ccpSeenMsgs  [hash]
+//          ccpRound     the round being played { kind, id, title, conv, startedAt, marker, ended? }
+//          ccpRounds    { [kind]: { [problemId]: [{ at, conv, msg, scores, first_gap, missed }] } } (mock-round scorecards)
 //          mistakes     the workspace's review notebook (same schema as entries added by hand)
-import { classify, classifyQuestion, classifyError, parseGrading, summarize, CONCEPT_BY_ID } from '../prep/concepts.js';
+import { classify, classifyQuestion, classifyError, parseGrading, summarize, CONCEPT_BY_ID, HLD_CONTEXT_RE, LLD_CONTEXT_RE, isHldConcept } from '../prep/concepts.js';
+import { parseScorecard, scoreLine } from '../prep/scorecard.js';
 import { xpFor, levelFor, earnedBadges, BADGES } from '../prep/progress.js';
 import { store, hash } from './dom.js';
 import { designChecks, detectPatterns, CHECK_CONCEPT } from '../prep/design-checks.js';
-import { conversationId as conversation } from './page.js';
+import { conversationId as conversation, listTurns } from './page.js';
+import { BACKUP_KEYS } from '../prep/backup.js';
+import { withStatus } from '../prep/kit.js';
 
-const MAX_EVIDENCE = 3000;
+// Caps live in the backup table so an imported backup keeps exactly as much as these writers do.
+const MAX_EVIDENCE = BACKUP_KEYS.ccpEvidence.cap;
+const MAX_ACTIVITY = BACKUP_KEYS.ccpActivity.cap;
+const MAX_QUIZZES = BACKUP_KEYS.ccpQuizzes.cap;
+const MAX_RESULTS = BACKUP_KEYS.ccpResults.cap;
+const MAX_ROUNDS = BACKUP_KEYS.ccpRounds.cap; // per problem
 const DEDUPE_MS = 10 * 60 * 1000;
 
 let queue = Promise.resolve();
@@ -36,9 +46,9 @@ function update(key, fallback, fn) {
 
 const short = (s, n = 200) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 
-export function recordEvidence(kind, concepts, detail = '', qid = null) {
+/** `at` defaults to now; a corrected quiz grade passes the question's original time so it keeps its age. */
+export function recordEvidence(kind, concepts, { detail = '', qid = null, at = Date.now() } = {}) {
   if (!concepts.length) return Promise.resolve();
-  const at = Date.now();
   const conv = conversation();
   const d = short(detail);
   return update('ccpEvidence', [], (list) => {
@@ -52,15 +62,15 @@ export function recordEvidence(kind, concepts, detail = '', qid = null) {
 // ---------- XP, levels, badges ----------
 
 /** Log XP-earning work. Returns { xp, levelUp?, badges: [labels] } for a celebration toast. */
-async function recordActivity(kind, label = '', qid = null) {
+async function recordActivity(kind, { label = '', qid = null, at = Date.now() } = {}) {
   const total = (l) => l.reduce((s, a) => s + a.xp, 0);
   let xp = 0;
   let lvBefore = 1;
   // Read and write in one queued step, so simultaneous events see each other (daily caps, level-ups).
   const after = await update('ccpActivity', [], (list) => {
-    xp = xpFor(kind, list);
+    xp = xpFor(kind, list, at); // daily caps are keyed by day: evaluate them on the activity's own day
     lvBefore = levelFor(total(list)).level;
-    return [...list, { at: Date.now(), kind, xp, label: short(label, 120), ...(qid ? { qid } : {}) }].slice(-5000);
+    return [...list, { at, kind, xp, label: short(label, 120), ...(qid ? { qid } : {}) }].slice(-MAX_ACTIVITY);
   });
   const lv = levelFor(total(after));
   return { xp, levelUp: lv.level > lvBefore ? lv : null, badges: await newBadges(after) };
@@ -68,7 +78,8 @@ async function recordActivity(kind, label = '', qid = null) {
 
 async function newBadges(activity) {
   const [quizzes, evidence, marks, known] = await Promise.all([store.get('ccpQuizzes', []), store.get('ccpEvidence', []), store.get('ccpMarks', {}), store.get('ccpBadges', [])]);
-  const learned = summarize(evidence, marks).filter((r) => r.status === 'learned').length;
+  // The "concepts learned" badges are about the Java/LLD map; system design concepts have their own sheet.
+  const learned = summarize(evidence, marks).filter((r) => r.status === 'learned' && !isHldConcept(r.id)).length;
   const comebacks = countComebacks(evidence);
   const earned = earnedBadges({ activity, quizzes, learned, comebacks });
   const fresh = earned.filter((b) => !known.includes(b));
@@ -98,15 +109,15 @@ export function recordRunResult(res) {
   const diags = (res?.compile?.diagnostics ?? []).filter((d) => d.kind === 'error');
   for (const d of diags.slice(0, 5)) {
     const msg = d.message.split('\n')[0];
-    recordEvidence('compile', classifyError(msg), msg);
+    recordEvidence('compile', classifyError(msg), { detail: msg });
   }
   const runs = [res?.run, ...(res?.tests ?? [])].filter(Boolean);
   for (const r of runs) {
     if (r.exitCode === 0 || !r.stderr) continue;
     const line = r.stderr.split('\n').find((l) => /Exception|Error/.test(l)) ?? '';
-    recordEvidence('runtime', classifyError(line), line);
+    recordEvidence('runtime', classifyError(line), { detail: line });
   }
-  if (res?.compile?.success && runs.length && runs.every((r) => r.exitCode === 0 && !r.timedOut)) recordActivity('run-ok', 'Code ran cleanly');
+  if (res?.compile?.success && runs.length && runs.every((r) => r.exitCode === 0 && !r.timedOut)) recordActivity('run-ok', { label: 'Code ran cleanly' });
   for (const d of diags.slice(0, 3)) noteRepeatedError(d.message.split('\n')[0]);
 }
 
@@ -128,15 +139,32 @@ async function noteRepeatedError(msg) {
   }
 }
 
+/**
+ * Which catalogue this chat is about, from the prompts that started it: true = system design round or quiz,
+ * false = low-level design round or Java/LLD quiz, undefined = unknown (classify decides from the text).
+ * Inside a system design chat "queue" or "lock" is never Java, and a rate limiter LLD round is never HLD.
+ * `turns`: the page's turns when the caller already has them (default: read the page).
+ */
+export function chatIsHld(turns) {
+  try {
+    const mine = (turns ?? listTurns()).filter((t) => t.role === 'user').map((t) => t.text);
+    if (mine.some((t) => HLD_CONTEXT_RE.test(t))) return true;
+    if (mine.some((t) => LLD_CONTEXT_RE.test(t))) return false;
+  } catch {
+    // no page (tests): fall through
+  }
+  return undefined;
+}
+
 /** Questions asked in the doubts chat (or about quoted lesson text). */
 export function recordDoubt(text) {
-  recordActivity('doubt', short(text, 80));
-  return recordEvidence('doubt', classify(text, 2), text);
+  recordActivity('doubt', { label: short(text, 80) });
+  return recordEvidence('doubt', classify(text, 2), { detail: text });
 }
 
 /** A finished lesson message from Claude: concepts you have now met. Counted once per message. */
 const seenEls = new WeakSet();
-export async function recordSeen(el) {
+export async function recordSeen(el, turns) {
   if (seenEls.has(el)) return; // already counted (this runs after every page update)
   const text = (el.innerText ?? '').slice(0, 6000);
   if (text.length < 200) return;
@@ -146,15 +174,16 @@ export async function recordSeen(el) {
   seenEls.add(el);
   await store.set('ccpSeenMsgs', [...seen, id].slice(-800));
   const heads = [...el.querySelectorAll('h1, h2, h3')].map((x) => x.textContent).join('\n');
-  recordEvidence('seen', classify(`${heads}\n${heads}\n${text}`, 3), heads.split('\n')[0] || text.slice(0, 80));
+  // In a system design chat (or when the lesson reads as one) "queue" or "lock" must not count towards Java.
+  recordEvidence('seen', classify(`${heads}\n${heads}\n${text}`, 3, { hld: chatIsHld(turns) }), { detail: heads.split('\n')[0] || text.slice(0, 80) });
 }
 
 /** The review notebook's buttons (I remembered / Easy / I forgot). */
 export async function recordReview(mistake, rating) {
   const ok = rating !== 'forgot';
   const concepts = classify(`${mistake.topic ?? ''}\n${mistake.title ?? ''}\n${mistake.question ?? ''}`, 2);
-  recordEvidence(ok ? 'review-right' : 'review-forgot', concepts, mistake.title);
-  return recordActivity(ok ? 'review-remembered' : 'review-forgot', mistake.title);
+  recordEvidence(ok ? 'review-right' : 'review-forgot', concepts, { detail: mistake.title });
+  return recordActivity(ok ? 'review-remembered' : 'review-forgot', { label: mistake.title });
 }
 
 // ---------- quizzes ----------
@@ -173,13 +202,27 @@ export async function quizSubmitted(questions, answers, assistantTurns) {
 export const replyKey = (el) => hash((el.innerText ?? '').slice(0, 400));
 
 /**
+ * The stored state checkGrading and checkScorecard start from, in one storage read (they run after every page
+ * update): { pendingQuizzes, round }.
+ */
+export async function readLearnState() {
+  try {
+    const r = await chrome.storage.local.get(['ccpPendingQuiz', 'ccpRound']);
+    return { pendingQuizzes: r.ccpPendingQuiz ?? {}, round: r.ccpRound ?? null };
+  } catch {
+    return { pendingQuizzes: {}, round: null };
+  }
+}
+
+/**
  * When Claude finishes a message: if an answered quiz is waiting in this chat, read the grading and
  * apply it. Returns the stored result (for the card under the reply), or null.
+ * `pendingQuizzes` / `turns`: already read by the caller this update (default: read them here).
  */
-export async function checkGrading(assistantEls) {
+export async function checkGrading(assistantEls, { pendingQuizzes, turns } = {}) {
   const conv = conversation();
   if (!conv) return null;
-  const all = await store.get('ccpPendingQuiz', {});
+  const all = pendingQuizzes ?? (await store.get('ccpPendingQuiz', {}));
   const pending = all[conv];
   if (!pending) return null;
   if (Date.now() - pending.at > 30 * 60 * 1000) {
@@ -196,9 +239,10 @@ export async function checkGrading(assistantEls) {
   if (!grades.length) return null;
   const key = replyKey(reply);
   const lines = text.split('\n');
+  const hld = chatIsHld(turns);
   const items = pending.questions.map((q, i) => {
     const g = grades.find((x) => x.q === i + 1);
-    return { n: i + 1, text: q.text, options: q.options, answer: q.answer, verdict: g?.verdict ?? null, concepts: classifyQuestion(q), explanation: explanationFor(lines, i + 1), qid: `${key}:${i + 1}` };
+    return { n: i + 1, text: q.text, options: q.options, answer: q.answer, verdict: g?.verdict ?? null, concepts: classifyQuestion(q, { hld }), explanation: explanationFor(lines, i + 1), qid: `${key}:${i + 1}` };
   });
   const before = await conceptSnapshot();
   let xp = 0;
@@ -211,7 +255,7 @@ export async function checkGrading(assistantEls) {
     celebrations.push(...r.badges.map((b) => `Badge: ${b}`));
   }
   const { right, total } = tally(items);
-  await update('ccpQuizzes', [], (l) => [...l, { at: Date.now(), key, right, total }].slice(-500));
+  await update('ccpQuizzes', [], (l) => [...l, { at: Date.now(), key, right, total }].slice(-MAX_QUIZZES));
   const result = { key, at: Date.now(), items, xp, right, total, deltas: await deltasSince(before, items), celebrations };
   await update('ccpResults', {}, (r) => ({ ...trimResults(r), [key]: result }));
   return result;
@@ -225,21 +269,49 @@ const tally = (items) => {
 const KIND = { right: 'quiz-right', partial: 'quiz-partial', wrong: 'quiz-wrong' };
 const ACT = { right: 'answer-right', partial: 'answer-partial', wrong: 'answer-wrong' };
 
-async function applyVerdict(it, verdict) {
-  recordEvidence(KIND[verdict], it.concepts, it.text, it.qid);
+/**
+ * Record one graded answer. `at` (default now) dates the evidence and XP; `keepMistake` updates the
+ * question's existing notebook entry in place (keeps its review schedule) instead of adding one.
+ */
+async function applyVerdict(it, verdict, { at = Date.now(), keepMistake = false } = {}) {
+  await recordEvidence(KIND[verdict], it.concepts, { detail: it.text, qid: it.qid, at });
   if (verdict !== 'right') {
-    addMistake({
-      type: 'concept',
-      title: it.text.slice(0, 120),
-      what: `I answered: ${it.answer}${verdict === 'partial' ? ' (partly right)' : ''}`,
-      principle: it.explanation,
-      question: [it.text, ...it.options.map((o) => `${o.key}) ${o.text}`)].join('\n'),
-      concepts: it.concepts,
-      evidence: false, // already counted as quiz-wrong/partial
-      qid: it.qid,
-    });
+    const what = `I answered: ${it.answer}${verdict === 'partial' ? ' (partly right)' : ''}`;
+    const kept = keepMistake && (await updateMistake(it.qid, { what }));
+    if (!kept) {
+      await addMistake({
+        type: 'concept',
+        title: it.text.slice(0, 120),
+        what,
+        principle: it.explanation,
+        question: [it.text, ...it.options.map((o) => `${o.key}) ${o.text}`)].join('\n'),
+        concepts: it.concepts,
+        evidence: false, // already counted as quiz-wrong/partial
+        qid: it.qid,
+      });
+    }
   }
-  return recordActivity(ACT[verdict], it.text, it.qid);
+  return recordActivity(ACT[verdict], { label: it.text, qid: it.qid, at });
+}
+
+/** Change fields of the notebook entry made for a question. Returns true when that entry exists. */
+async function updateMistake(qid, fields) {
+  let found = false;
+  await update('mistakes', [], (list) => {
+    if (!list.some((m) => m.qid === qid)) return list;
+    found = true;
+    return list.map((m) => (m.qid === qid ? { ...m, ...fields, updatedAt: Date.now() } : m));
+  });
+  return found;
+}
+
+/**
+ * When a question was originally answered: the oldest of its evidence and XP rows, else the stored result's
+ * time. Used so that correcting a grade keeps the original date (decay, streak and daily XP stay put).
+ */
+function originalTime(evidence, activity, qid, fallback) {
+  const times = [...evidence, ...activity].filter((r) => r.qid === qid && Number.isFinite(r.at)).map((r) => r.at);
+  return times.length ? Math.min(...times) : fallback;
 }
 
 /** Your correction of a misread grade: undo everything that question did, then apply the new verdict. */
@@ -249,11 +321,16 @@ export async function flipVerdict(key, n, verdict) {
   const it = res?.items.find((i) => i.n === n);
   if (!it || it.verdict === verdict) return res;
   const before = await conceptSnapshot();
+  // The correction keeps the original date: read it before the old rows are removed.
+  const [oldEvidence, oldActivity] = await Promise.all([store.get('ccpEvidence', []), store.get('ccpActivity', [])]);
+  const at = originalTime(oldEvidence, oldActivity, it.qid, res.at);
+  // Wrong/partial -> wrong/partial: the notebook entry stays (same review schedule), only its text changes.
+  const keepMistake = it.verdict !== 'right' && verdict !== 'right';
   await update('ccpEvidence', [], (l) => l.filter((e) => e.qid !== it.qid));
-  await update('mistakes', [], (l) => l.filter((m) => m.qid !== it.qid));
+  if (!keepMistake) await update('mistakes', [], (l) => l.filter((m) => m.qid !== it.qid));
   await update('ccpActivity', [], (l) => l.filter((a) => a.qid !== it.qid));
   it.verdict = verdict;
-  await applyVerdict(it, verdict);
+  await applyVerdict(it, verdict, { at, keepMistake });
   const act = await store.get('ccpActivity', []);
   Object.assign(res, tally(res.items));
   res.xp = act.filter((a) => res.items.some((i) => i.qid === a.qid)).reduce((s, a) => s + a.xp, 0);
@@ -286,8 +363,9 @@ function mergeDeltas(old, moved) {
   return out;
 }
 
+/** The newest results but one, so the result about to be added makes MAX_RESULTS. */
 function trimResults(r) {
-  const entries = Object.entries(r).sort((a, b) => b[1].at - a[1].at).slice(0, 199);
+  const entries = Object.entries(r).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_RESULTS - 1);
   return Object.fromEntries(entries);
 }
 
@@ -301,6 +379,57 @@ function explanationFor(lines, n) {
     if (lines[i].trim()) out.push(lines[i]);
   }
   return out.join('\n').replace(/\*\*/g, '').trim().slice(0, 600);
+}
+
+// ---------- mock-round scorecards ----------
+
+const scoredEls = new WeakMap(); // assistant element -> textContent length when its text was last parsed
+
+/**
+ * When Claude finishes a message in a chat that has a mock round (the Interview tab's Start button), read its
+ * ```scorecard block and keep it under ccpRounds[kind][problemId]. A round started from /new has no conversation
+ * yet: it is bound to the first chat whose user message carries the round's opening line. Returns the stored
+ * scorecard { kind, id, title, scores, first_gap, missed, line } for a toast, or null (nothing new, garbled or absent).
+ * `round` / `turns`: already read by the caller this update (default: read them here).
+ */
+export async function checkScorecard(assistantEls, { round: known, turns } = {}) {
+  const conv = conversation();
+  const last = assistantEls[assistantEls.length - 1];
+  if (!conv || !last) return null;
+  // Cheap exits first (this runs after every page update): a message already read at this length, or one that
+  // cannot hold a scorecard. textContent is free; innerText (below) lays the message out.
+  const raw = last.textContent;
+  if (typeof raw === 'string' && (scoredEls.get(last) === raw.length || !raw.includes('dimensions'))) return null;
+  let round = known !== undefined ? known : await store.get('ccpRound', null);
+  if (!round?.kind || !round.id) return null;
+  if (round.conv && round.conv !== conv) return null;
+  const text = last.innerText ?? '';
+  if (!text.includes('dimensions')) return null; // cheap exit: nearly every message
+  if (!round.conv) {
+    if (!round.marker || !(turns ?? listTurns()).some((t) => t.role === 'user' && t.text.includes(round.marker))) return null;
+    round = { ...round, conv };
+    await store.set('ccpRound', round);
+  }
+  const card = parseScorecard(text, round.kind);
+  const seen = () => typeof raw === 'string' && scoredEls.set(last, raw.length);
+  if (!card) {
+    seen(); // the same text will not parse next time either
+    return null;
+  }
+  const msg = hash(text.slice(-2000));
+  let fresh = false;
+  await update('ccpRounds', {}, (all) => {
+    const list = all[round.kind]?.[round.id] ?? [];
+    if (list.some((r) => r.msg === msg)) return all;
+    fresh = true;
+    const entry = { at: Date.now(), conv, msg, scores: card.scores, first_gap: card.first_gap, missed: card.missed };
+    return { ...all, [round.kind]: { ...all[round.kind], [round.id]: [...list, entry].slice(-MAX_ROUNDS) } };
+  });
+  seen();
+  if (!fresh) return null;
+  // done / redo / attempted stay as they are
+  await update('ccpKit', { lld: {}, hld: {} }, (kit) => (kit[round.kind]?.[round.id]?.status ? kit : withStatus(kit, round.kind, round.id, 'attempted')));
+  return { ...card, id: round.id, title: round.title, line: scoreLine(card.scores, round.kind) };
 }
 
 // ---------- the review notebook ----------
@@ -331,7 +460,7 @@ async function addMistake({ type, title, what, principle, question, concepts = [
       },
     ];
   });
-  if (evidence && concepts.length) recordEvidence('mistake', concepts, title);
+  if (evidence && concepts.length) recordEvidence('mistake', concepts, { detail: title });
 }
 
 // ---------- Claude's topic ratings (from ⇣ Collect) ----------

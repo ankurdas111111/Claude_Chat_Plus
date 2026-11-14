@@ -33,11 +33,15 @@ export function isAgentPath(pathname) {
 
 export const isAgentKind = (kind) => AGENT.includes(kind);
 
-/** Storage key for the conversation. Plain chats keep the bare id so data saved by 1.1 still matches. */
-export function conversationKey(pathname) {
-  const { kind, id } = routeOf(pathname);
+/** Storage key of a route from routeOf(): plain chats keep the bare id so data saved by 1.1 still matches. */
+export function routeKey({ kind, id } = {}) {
   if (!KEYED.includes(kind) || !id) return null;
   return kind === 'chat' ? id : `${kind}-${id}`;
+}
+
+/** Storage key for the conversation at `pathname` (null for pages that are not one). */
+export function conversationKey(pathname) {
+  return routeKey(routeOf(pathname));
 }
 
 /** Inverse of conversationKey: the path to open a saved conversation (bookmarks, doubts links). */

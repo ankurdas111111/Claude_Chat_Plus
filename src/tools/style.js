@@ -3,7 +3,7 @@ export const CSS = `
 :host {
   all: initial;
   --bg: #fbfaf7; --bg-2: #f2efe8; --bg-3: #e9e5dc; --border: #ddd8cc; --text: #29261f; --muted: #6f6a5f;
-  --accent: #c96442; --accent-2: #b35634; --focus: #2563eb; --ok: #2f7a43; --warn: #8a6a12; --error: #b42318;
+  --accent: #c96442; --accent-2: #b35634; --accent-strong: #9f4a2a; --focus: #2563eb; --ok: #2f7a43; --warn: #8a6a12; --error: #b42318;
   --mark: #fde68a; --shadow: 0 12px 32px rgba(40, 30, 10, .18);
   --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: light;
@@ -61,8 +61,8 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; }
 .btn:hover:not(:disabled) { border-color: var(--accent); }
 .btn:disabled { opacity: .45; cursor: default; }
 .btn.small { padding: 4px 9px; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-.btn.primary:hover:not(:disabled) { background: var(--accent-2); }
+.btn.primary { background: var(--accent-2); border-color: var(--accent-2); color: #fff; font-weight: 600; }
+.btn.primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); }
 .btn.ghost { background: transparent; }
 .btn.danger { color: var(--error); }
 .icon { flex: none; width: 26px; height: 26px; display: inline-grid; place-items: center; border: 1px solid transparent; border-radius: 6px; background: none; cursor: pointer; color: var(--muted); font-size: 13px; }
@@ -166,6 +166,8 @@ pre.code { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--b
 .evidence li { padding: 1px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ev { font-weight: 600; } .ev-quiz-right { color: var(--ok); } .ev-quiz-wrong, .ev-mistake, .ev-compile, .ev-runtime { color: var(--error); } .ev-doubt { color: var(--warn); }
 .toast.error { background: var(--error); color: #fff; }
+/* Dark theme fills are light (warn #e7c46b, error #f19a9a): white text there is ~2:1, dark text ~8-10:1. */
+:host([data-theme="dark"]) .toast.warn, :host([data-theme="dark"]) .toast.error, :host([data-theme="dark"]) .badge-rev { color: #1d1d1f; }
 
 .palette-wrap { position: fixed; inset: 0; z-index: 2147483001; background: rgba(20, 16, 8, .28); display: flex; justify-content: center; align-items: flex-start; padding: 14vh 16px 16px; }
 .palette { width: min(620px, 100%); background: var(--bg); color: var(--text); font: 13px/1.45 var(--sans); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; }

@@ -1,6 +1,7 @@
 // Workspace "Java" tab: your Java-for-LLD topics (same view and data as the chat tools' Concepts tab),
 // right where you code. Refreshes whenever evidence changes (answers, runs, Collect ratings, reviews).
-import { renderConcepts, conceptLabel } from './concepts-view.js';
+import { renderConcepts } from './concepts-view.js';
+import { explainPrompt } from '../prep/concepts.js';
 import { CSS } from './style.js';
 
 let sheet = null;
@@ -21,8 +22,8 @@ ${CSS}
   return sheet;
 }
 
-/** Evidence keys that change what the Concepts / Java views show. */
-export const LEARNING_KEYS = ['ccpEvidence', 'ccpMarks', 'ccpActivity', 'mistakes', 'ccpBadges'];
+/** Storage keys whose change re-renders the Concepts / Java views (not the backup's learning keys, src/prep/backup.js). */
+export const RERENDER_KEYS = ['ccpEvidence', 'ccpMarks', 'ccpActivity', 'mistakes', 'ccpBadges'];
 
 /** ctx: the workspace context (submit, openTab, toast). sheet: 'java' | 'lld'. */
 export function createJavaView(ctx, { send, sheet = 'java' }) {
@@ -53,7 +54,7 @@ export function createJavaView(ctx, { send, sheet = 'java' }) {
           {
             quiz: (ids) => send(ids),
             review: () => ctx.openTab('review'),
-            explain: (id) => globalThis.__ccpTools?.doubts.ask({ question: `Explain "${conceptLabel(id)}" in Java simply: the idea, a short example, and the mistake people make most often.` }),
+            explain: (id) => globalThis.__ccpTools?.doubts.ask({ question: explainPrompt(id) }),
           },
           state,
           () => view.load(),
@@ -69,7 +70,7 @@ export function createJavaView(ctx, { send, sheet = 'java' }) {
   };
   chrome.storage.onChanged.addListener((c, area) => {
     if (area !== 'local' || root.hidden) return;
-    if (LEARNING_KEYS.some((k) => c[k])) view.load();
+    if (RERENDER_KEYS.some((k) => c[k])) view.load();
   });
   return view;
 }

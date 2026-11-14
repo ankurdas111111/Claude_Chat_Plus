@@ -48,3 +48,10 @@ test('a malformed %-escape does not throw; share links are redacted too', () => 
   assert.deepEqual(routeOf('/chat/%E0'), { kind: 'chat', id: '%E0' });
   assert.equal(redactPath('/share/0f3c2b8a-1d4e-4b7a-9a51-6c2d8e9f0a12'), '/share/<id>');
 });
+
+import { routeKey } from '../../src/tools/route.js';
+test('routeKey keys a parsed route exactly like conversationKey keys its path', () => {
+  for (const p of ['/chat/abc', '/cowork/x1', '/code/y%2F2', '/project/p', '/new', '/recents', '']) assert.equal(routeKey(routeOf(p)), conversationKey(p), p);
+  assert.equal(routeKey(), null);
+  assert.equal(routeKey({ kind: 'chat', id: null }), null);
+});

@@ -32,7 +32,7 @@ li:first-child { border-top: 0; }
 .st { font-size: .85em; padding: 0 6px; border-radius: 999px; border: 1px solid rgba(127,127,127,.4); }
 .actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .actions button { font: inherit; font-size: 12.5px; color: inherit; background: transparent; border: 1px solid rgba(127,127,127,.5); border-radius: 8px; padding: 5px 11px; cursor: pointer; }
-.actions button.primary { background: #c15f3c; border-color: #c15f3c; color: #fff; font-weight: 600; }
+.actions button.primary { background: #b35634; border-color: #b35634; color: #fff; font-weight: 600; }
 .hint { font-size: .8em; opacity: .65; margin-left: auto; }
 button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
 @media (prefers-color-scheme: dark) { .xp { color: #e39a7d; } .up { color: #7fcf8d; } .down, .vs button[aria-pressed="true"].wrong { color: #f19a9a; } .vs button[aria-pressed="true"].right { color: #7fcf8d; } }

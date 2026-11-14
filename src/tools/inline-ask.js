@@ -40,11 +40,11 @@ const CSS = `
 .ia-foot { display: flex; gap: 6px; padding: 8px 10px 10px; border-top: 1px solid var(--ia-border); }
 .ia-foot input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--ia-border); background: var(--ia-bg2); color: inherit; font: inherit; }
 .ia-foot input:focus { outline: 2px solid var(--ia-accent); outline-offset: -1px; }
-.ia-send { border: 0; border-radius: 8px; padding: 6px 12px; background: var(--ia-accent); color: #fff; font: 600 12.5px/1 inherit; font-family: inherit; cursor: pointer; }
+.ia-send { border: 0; border-radius: 8px; padding: 6px 12px; background: var(--ia-send); color: #fff; font: 600 12.5px/1 inherit; font-family: inherit; cursor: pointer; }
 .ia-send:disabled { opacity: .5; cursor: default; }
 .ia-tools { display: flex; gap: 6px; flex-wrap: wrap; }
-:host { --ia-bg: #ffffff; --ia-bg2: #f2f2f4; --ia-code: #f6f6f8; --ia-text: #1d1d1f; --ia-muted: #5f6066; --ia-border: #d6d6db; --ia-accent: #c2552f; --ia-err: #b42318; }
-:host([data-ia-theme="dark"]) { --ia-bg: #232428; --ia-bg2: #2d2f34; --ia-code: #1a1b1e; --ia-text: #ececee; --ia-muted: #a1a3a9; --ia-border: #3a3c42; --ia-accent: #e08a6a; --ia-err: #ff8a80; }
+:host { --ia-bg: #ffffff; --ia-bg2: #f2f2f4; --ia-code: #f6f6f8; --ia-text: #1d1d1f; --ia-muted: #5f6066; --ia-border: #d6d6db; --ia-accent: #c2552f; --ia-send: var(--ia-accent); --ia-err: #b42318; }
+:host([data-ia-theme="dark"]) { --ia-bg: #232428; --ia-bg2: #2d2f34; --ia-code: #1a1b1e; --ia-text: #ececee; --ia-muted: #a1a3a9; --ia-border: #3a3c42; --ia-accent: #e08a6a; --ia-send: #b04a28; --ia-err: #ff8a80; }
 `;
 
 /** Put a floating element below the anchor rect, or above it when there is no room; always on screen. */
@@ -57,9 +57,10 @@ function place(node, rect, gap = 8) {
 
 /**
  * host: the editor's container; output: the Output panel body; editor: the workspace editor API
- * ({ view, selection() }); file(): the open file { name, content }; language: 'java' by default.
+ * ({ view, selection() }); file(): the open file { name, content }; language: 'java' by default;
+ * dark: always use the dark card (the workspace is dark whatever the page is).
  */
-export function attachInlineAsk({ host, output, editor, file, language = 'java' }) {
+export function attachInlineAsk({ host, output, editor, file, language = 'java', dark = false }) {
   const root = host.getRootNode();
   if (!(root instanceof ShadowRoot) || root.__ccpInlineAsk) return;
   root.__ccpInlineAsk = true;
@@ -67,7 +68,8 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java' 
   sheet.replaceSync(CSS);
   root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
   const shell = root.host;
-  const syncTheme = () => (shell.dataset.iaTheme = isDarkPage() ? 'dark' : 'light');
+  // `dark` forces the dark card: inside the dark workspace a white card would glare over the editor.
+  const syncTheme = () => (shell.dataset.iaTheme = dark || isDarkPage() ? 'dark' : 'light');
   syncTheme();
   sweepReplies();
 

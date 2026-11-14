@@ -12,15 +12,20 @@ import path from 'node:path';
 const root = path.dirname(new URL(import.meta.url).pathname);
 // --test: build-test/ with nativeMessaging granted up front (the e2e suite cannot click Chrome's permission prompt).
 const testBuild = process.argv.includes('--test');
-// --firefox: build-firefox/ for Firefox 128+ (background script instead of a service worker, a gecko
+// --firefox: build-firefox/ for Firefox 153+ (background script instead of a service worker, a gecko
 // add-on id instead of Chrome's key, chrome.* pointed at Firefox's promise-based browser.*).
 const firefox = process.argv.includes('--firefox');
 export const GECKO_ID = 'claude-chat-plus@ankurdas';
+// Oldest Firefox supported: assigning adoptedStyleSheets from a content script throws before Firefox 153
+// (bug 1751346), which would leave every shadow-DOM panel unstyled. Used for the esbuild target and the manifest.
+const FIREFOX_MIN = 153;
 const out = path.join(root, firefox ? 'build-firefox' : testBuild ? 'build-test' : 'build');
 const minify = !process.argv.includes('--dev') && !testBuild;
 // Firefox has chrome.* too, but browser.* is the namespace with the promise-returning API this code uses.
 const banner = firefox ? { js: 'if (typeof browser !== "undefined" && browser.runtime) globalThis.chrome = browser;' } : undefined;
-const target = firefox ? ['chrome110', 'firefox128'] : 'chrome110';
+const target = firefox ? ['chrome110', `firefox${FIREFOX_MIN}`] : 'chrome110';
+// Which browser the bundle is for, fixed at build time (src/prep/browser-copy.js reads it).
+const define = { __FIREFOX__: JSON.stringify(firefox) };
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
@@ -37,6 +42,7 @@ await esbuild.build({
   format: 'iife',
   target,
   banner,
+  define,
   minify,
   outfile: path.join(out, 'popup.js'),
   logLevel: 'warning',
@@ -48,6 +54,7 @@ await esbuild.build({
   format: 'iife',
   target,
   banner,
+  define,
   minify,
   outfile: path.join(out, 'service-worker.js'),
   logLevel: 'warning',
@@ -59,6 +66,7 @@ await esbuild.build({
   format: 'iife',
   target,
   banner,
+  define,
   minify,
   outfile: path.join(out, 'content.js'),
   logLevel: 'warning',
@@ -85,7 +93,7 @@ if (firefox) {
   manifest.background = { scripts: ['service-worker.js'] };
   // Firefox caps names at 45 characters; the extension collects nothing, which Firefox asks to be declared.
   manifest.name = 'Claude Chat Plus';
-  manifest.browser_specific_settings = { gecko: { id: GECKO_ID, strict_min_version: '128.0', data_collection_permissions: { required: ['none'] } } };
+  manifest.browser_specific_settings = { gecko: { id: GECKO_ID, strict_min_version: `${FIREFOX_MIN}.0`, data_collection_permissions: { required: ['none'] } } };
   // The Java runner installer runs from the repo (native-host/install.sh --firefox), not from inside the add-on.
   fs.rmSync(path.join(out, 'native-host'), { recursive: true, force: true });
   fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));

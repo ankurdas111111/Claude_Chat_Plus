@@ -30,3 +30,12 @@ test('formatting helpers', () => {
   assert.equal(rate(0.5), '0.5/s');
   assert.equal(rate(2_500_000), '2.5M/s');
 });
+
+test('round prompts carry the marker the learning layer uses to spot a system design chat', async () => {
+  const { HLD_CONTEXT_RE } = await import('../../src/prep/concepts.js');
+  assert.ok(HLD_CONTEXT_RE.test(hldPrompt(HLD_PROBLEMS[0])));
+  assert.ok(!HLD_CONTEXT_RE.test(lldPrompt(LLD_PROBLEMS[0])));
+  const { LLD_CONTEXT_RE } = await import('../../src/prep/concepts.js');
+  assert.ok(LLD_CONTEXT_RE.test(lldPrompt(LLD_PROBLEMS[0])) && !LLD_CONTEXT_RE.test(hldPrompt(HLD_PROBLEMS[0])));
+  assert.match(hldPrompt(HLD_PROBLEMS[0]).split('\n')[0], /^Act as my interviewer/, 'first line is what a round is bound by');
+});

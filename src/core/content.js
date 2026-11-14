@@ -10,9 +10,12 @@ import { createJavaView, javaViewSheet } from "../tools/java-view.js";
 import { createDesignView } from "../tools/design-view.js";
 import { listTurns, isStreaming } from "../tools/page.js";
 import { conversationKey, isConversationPath } from "../tools/route.js";
-import { lookCss, paletteDark, normalizeLook } from "../tools/look.js";
+import { lookCss, paletteDark, normalizeLook, codeFontStack } from "../tools/look.js";
 import { attachInlineAsk } from "../tools/inline-ask.js";
+import { copyFor } from "../prep/browser-copy.js";
 import { mergeFromChat, applySnapshot, SNAPSHOT_PROMPT } from "../prep/collect.js";
+import { planBackups, addReference } from "../prep/collect-backup.js";
+import { LEARNING_KEY_PATTERN, isLearningKey, mergeLearningData, learningCount, validLearningValue, BACKUP_VERSION } from "../prep/backup.js";
   function m(i, e = {}, ...t) {
     let n = document.createElement(i);
     for (let [s, r] of Object.entries(e ?? {}))
@@ -27717,13 +27720,13 @@ public void \${update}() {
     nk = {
       "no-permission": "The local Java runner is not enabled yet.",
       "not-installed":
-        "The local Java runner is not installed (or Chrome has not been restarted since installing it).",
+        "The local Java runner is not installed (or your browser has not been restarted since installing it).",
       forbidden:
         "The installed runner does not allow this extension. Re-run the installer from this version.",
       crashed:
         "The runner started but exited unexpectedly. Make sure a JDK 17+ is installed, then re-run the installer.",
       "restart-needed":
-        "Restart Chrome to finish enabling the local Java runner.",
+        "Restart your browser to finish enabling the local Java runner.",
       "extension-reloaded": "The extension was updated. Refresh this page.",
     };
   function ob(i) {
@@ -28737,6 +28740,7 @@ ${qe(s)}
             editor: this.editor,
             file: () => (this.ctx.flushEditor?.(), this.currentFile()),
             language: this.project?.language ?? "java",
+            dark: !0,
           });
         } catch (t) {
           console.error("[Claude Chat Plus] Inline ask failed to start:", t);
@@ -29266,7 +29270,7 @@ ${qe(s)}
             m(
               "li",
               {},
-              "Click the extension icon in Chrome's toolbar and press ",
+              "Click the extension icon in your browser's toolbar and press ",
               m("strong", {}, "Enable local Java runner"),
               ".",
             ),
@@ -29278,13 +29282,9 @@ ${qe(s)}
             m(
               "li",
               {},
-              "In the extension folder, run ",
-              m("code", {}, "native-host/install-windows.bat"),
-              " (Windows) or ",
-              m("code", {}, "native-host/install.sh"),
-              " (macOS/Linux).",
+              ...copyFor().installStep.map(([text, tag]) => (tag ? m(tag, {}, text) : text)),
             ),
-            m("li", {}, "Restart Chrome, then press Compile again."),
+            m("li", {}, "Restart your browser, then press Compile again."),
           ),
           m(
             "p",
@@ -31910,6 +31910,7 @@ ${n}`;
       /^chatPrefs$/,
       /^chatStatus$/,
       /^mistakes$/,
+      LEARNING_KEY_PATTERN,
     ],
     xd = {
       panelOpen: !1,
@@ -32001,7 +32002,7 @@ ${n}`;
     );
     return {
       format: zb,
-      version: 1,
+      version: BACKUP_VERSION,
       exportedAt: new Date().toISOString(),
       data: t,
     };
@@ -32011,26 +32012,35 @@ ${n}`;
       throw new Error("This file is not a Claude Chat Plus backup.");
     let e = {};
     for (let [n, s] of Object.entries(i.data))
-      da.some((r) => r.test(n)) && (e[n] = s);
+      da.some((r) => r.test(n)) && (!isLearningKey(n) || validLearningValue(n, s)) && (e[n] = s);
     if (e.mistakes && !Array.isArray(e.mistakes))
       throw new Error("The backup's mistake notebook is damaged.");
     let t = {
       projects: Object.keys(e).filter((n) => n.startsWith("draft:")).length,
       mistakes: e.mistakes?.length ?? 0,
+      learning: learningCount(e),
     };
-    return { data: e, counts: t };
+    return { data: e, counts: t, version: Number(i.version) || 1 };
   }
   async function Vb(i, e = "merge") {
-    let { data: t, counts: n } = Sd(i);
+    let { data: t, counts: n, version: v } = Sd(i);
     if (e === "replace") {
       let { value: r } = await zi(null),
-        o = Object.keys(r).filter((a) => da.some((l) => l.test(a)));
+        // A version-1 backup has no learning history: replacing must not wipe the history on this browser.
+        o = Object.keys(r).filter((a) => da.some((l) => l.test(a)) && (v >= 2 || !isLearningKey(a)));
       o.length && (await Lb(o));
-    } else if (t.mistakes) {
-      let r = await yd(),
-        o = new Map(r.map((a) => [a.id, a]));
-      (t.mistakes.forEach((a) => o.set(a.id, a)),
-        (t.mistakes = [...o.values()]));
+    } else {
+      if (t.mistakes) {
+        let r = await yd(),
+          o = new Map(r.map((a) => [a.id, a]));
+        (t.mistakes.forEach((a) => o.set(a.id, a)),
+          (t.mistakes = [...o.values()]));
+      }
+      let l = Object.keys(t).filter(isLearningKey);
+      if (l.length) {
+        let { value: c } = await zi(l);
+        Object.assign(t, mergeLearningData(c, Object.fromEntries(l.map((a) => [a, t[a]]))));
+      }
     }
     if (!(await fa(t)))
       throw new Error(
@@ -32792,7 +32802,7 @@ ${n}`;
               { counts: s } = Sd(n),
               r = await this.ctx.dialogs.choose(
                 "Import backup",
-                `This backup has ${s.projects} exercise(s) and ${s.mistakes} mistake(s).`,
+                `This backup has ${s.projects} exercise(s) and ${s.mistakes} mistake(s)${s.learning ? ", and your learning history (progress, XP, bookmarks, prompts)" : ""}.`,
                 [
                   {
                     label: "Merge with my data",
@@ -32803,7 +32813,7 @@ ${n}`;
                     label: "Replace all my data",
                     value: "replace",
                     danger: !0,
-                    hint: "Deletes current exercises, notes and mistakes first.",
+                    hint: s.learning ? "Deletes current exercises, notes, mistakes and learning history first." : "Deletes current exercises, notes and mistakes first.",
                   },
                 ],
               );
@@ -32826,7 +32836,7 @@ ${n}`;
     async reset(e) {
       let t =
         e === "all"
-          ? "all exercises, notes, mistakes, answers and settings"
+          ? "all exercises, notes, mistakes, answers, learning history and settings"
           : "all exercises, notes, mistakes and quiz answers (settings are kept)";
       (await this.ctx.dialogs.prompt(
         e === "all" ? "Delete everything?" : "Reset progress?",
@@ -32872,6 +32882,7 @@ ${n}`;
   --muted: #9a9ca5;
   --accent: #c96442;
   --accent-2: #b35634;
+  --accent-strong: #9f4a2a;
   --accent-soft: #e39a7d;
   --focus: #7aa7ff;
   --ok: #7fcf8d;
@@ -32898,7 +32909,7 @@ code, pre, kbd { font-family: var(--mono); }
   box-shadow: 0 4px 16px rgba(0, 0, 0, .3);
 }
 .launch:hover { background: var(--bg-3); }
-.badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font: 700 11px/18px var(--sans); text-align: center; }
+.badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent-2); color: #fff; font: 700 11px/18px var(--sans); text-align: center; }
 .suggest {
   position: fixed; right: 16px; top: 72px; pointer-events: auto;
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 360px;
@@ -32958,8 +32969,8 @@ code, pre, kbd { font-family: var(--mono); }
 .btn:disabled { opacity: .45; cursor: default; }
 .btn.small { padding: 4px 9px; font-size: 12.5px; }
 .btn.tiny { padding: 2px 7px; font-size: 11.5px; border-radius: 6px; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-.btn.primary:hover:not(:disabled) { background: var(--accent-2); }
+.btn.primary { background: var(--accent-2); border-color: var(--accent-2); color: #fff; font-weight: 600; }
+.btn.primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); }
 .btn.ghost { background: transparent; }
 .btn.danger { background: var(--danger); border-color: #a54848; color: #fff; }
 .btn.ghost.danger { background: transparent; color: var(--error); border-color: #6b3a3a; }
@@ -33289,7 +33300,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
               class: "btn small",
               id: "suggestDismiss",
               onClick: () => {
-                (this.suggestKey && this.dismissed.add(this.suggestKey),
+                (this.suggestKey &&
+                  (this.dismissed.add(`${ji()}:${this.suggestKey}`), fa({ ccpSuggestDismissed: [...this.dismissed].slice(-300) })),
                   (this.suggest.hidden = !0));
               },
             }),
@@ -33358,7 +33370,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           (this.toastEl = m("div", {
             class: "toast",
             id: "toast",
-            role: "alert",
+            role: "status",
+            "aria-live": "polite",
             hidden: !0,
           })),
           (this.overlay = m("div", {
@@ -33506,9 +33519,16 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           updateBadges: () => e.updateBadges(),
         };
       }
+      // The workspace code font follows the chosen chat code font; System leaves the stylesheet default.
+      applyCodeFont(e) {
+        let t = normalizeLook(e).codeFont;
+        t === "system" ? this.host.style.removeProperty("--mono") : this.host.style.setProperty("--mono", codeFontStack(e));
+      }
       async init() {
         (this.host.style.setProperty("display", isChatRoute() ? "block" : "none"),
+          this.applyCodeFont(await r0()),
           (this.prefs = await Oa()),
+          (this.dismissed = new Set(((await Wb("ccpSuggestDismissed")) ?? []).filter((t) => typeof t == "string"))),
           this.applyGeometry(),
           await this.views.review.load(),
           this.updateBadges(),
@@ -33530,6 +33550,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             document.visibilityState === "hidden" && this.saveNow(!1);
           }),
           chrome.storage.onChanged.addListener((t, n) => {
+            n === "local" && t[An] && this.applyCodeFont(Qa(t[An].newValue));
             n === "local" &&
               t.mistakes &&
               !this.dialogs.isOpen() &&
@@ -33631,12 +33652,15 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           (this.changed("snapshot"), this.toast(xt || "No Java classes found in Claude's reply.", xt ? "ok" : "warn", 7e3));
           return;
         }
-        for (let a of o.replaced) {
-          let l = e.files.find((h) => h.name === a);
-          l && keepReference(e, a, "before Collect", l.content);
-        }
-        for (let a of o.backups) o.replaced.includes(a.name) || keepReference(e, a.name, "before Collect", a.content);
-        for (let a of o.retired) keepReference(e, a.name, "not in Claude's latest", a.content);
+        let kept = [],
+          synced = e.synced ?? {},
+          saveRef = (a, why) => {
+            let k = keepReference(e, a.name, why, a.content);
+            k && kept.push(k);
+          };
+        for (let a of planBackups({ files: e.files, synced, incoming: o.replaced })) saveRef(a, "before Collect");
+        for (let a of planBackups({ files: o.backups, synced, incoming: o.backups.map((h) => h.name).filter((h) => !o.replaced.includes(h)) })) saveRef(a, "before Collect");
+        for (let a of planBackups({ files: o.retired, synced, incoming: o.retired.map((h) => h.name) })) saveRef(a, "not in Claude's latest");
         ((e.files = o.files),
           (e.synced = Object.fromEntries(o.files.map((a) => [a.name, a.content]))),
           this.changed("files"),
@@ -33646,14 +33670,13 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           recordCodeEvidence(this.key, e.files),
           this.toast(
             [
-              `Loaded ${o.total} file${o.total === 1 ? "" : "s"} from Claude`,
-              o.added.length ? `new: ${o.added.join(", ")}` : "",
-              o.replaced.length ? `updated: ${o.replaced.join(", ")} (your previous version is under References)` : "",
-              o.trimmed.length ? `removed duplicate classes from ${o.trimmed.map((a) => a.name).join(", ")}` : "",
-              o.retired.length ? `moved to References (no longer used): ${o.retired.map((a) => a.name).join(", ")}` : "",
-              o.kept.length ? `kept: ${o.kept.join(", ")}` : "",
+              `Collected ${o.total} file${o.total === 1 ? "" : "s"}`,
+              o.added.length ? `${o.added.length} new` : "",
+              o.replaced.length ? `${o.replaced.length} updated` : "",
+              o.trimmed.length ? `duplicate classes removed from ${o.trimmed.length}` : "",
+              o.retired.length ? `${o.retired.length} no longer used` : "",
               xt,
-            ].filter(Boolean).join(" \xB7 "),
+            ].filter(Boolean).join(" \xB7 ") + (kept.length ? ` (your edits kept under References)` : ""),
             "ok",
             9e3,
           ),
@@ -33671,7 +33694,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             n,
           ),
           r = s.added.length + s.updated.length + s.trimmed.length;
-        for (let a of s.backups) keepReference(t, a.name, "your version", a.content);
+        let nKept = 0;
+        for (let a of s.backups) keepReference(t, a.name, "your version", a.content) && (nKept += 1);
         if (((t.synced = s.synced), r)) {
           let a = t.active;
           ((t.files = s.files),
@@ -33683,7 +33707,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           s.added.length ? `Added ${s.added.join(", ")}` : "",
           s.updated.length ? `Updated ${s.updated.join(", ")} to Claude's latest` : "",
           s.trimmed.length ? `Removed duplicate classes from ${s.trimmed.map((a) => a.name).join(", ")}` : "",
-          s.backups.length ? `Your previous version${s.backups.length === 1 ? " is" : "s are"} under References` : "",
+          nKept ? `Your previous version${nKept === 1 ? " is" : "s are"} under References` : "",
         ].filter(Boolean);
         o.length
           ? this.toast(`${o.join(". ")}.`, "ok", 7e3)
@@ -34455,7 +34479,7 @@ ${c.content}`,
           return;
         }
         let t = Xn(e.text);
-        ((this.suggestKey = t), (this.suggest.hidden = this.dismissed.has(t)));
+        ((this.suggestKey = t), (this.suggest.hidden = this.dismissed.has(`${ji()}:${t}`)));
       }
     };
   function i0(i) {
@@ -34481,10 +34505,11 @@ ${c.content}`,
     );
   }
   // A copy of a file that left the build (replaced, trimmed or retired by Collect), as a read-only reference.
+  // Never overwrites: identical content is skipped, other content gets a numbered sibling (max 3 per file).
+  // Returns the reference's name, or null when nothing was added.
   function keepReference(project, name, label, content) {
-    let n = `${name.replace(/\.java$/, "")} (${label}).java`,
-      r = (project.references = project.references ?? []).find((h) => h.name === n);
-    r ? (r.content = content) : project.references.push({ name: n, content, kind: "reference" });
+    let r = addReference(project.references, name, label, content);
+    return ((project.references = r.references), r.kept);
   }
   var An = "chatPrefs",
     n0 = "chatStatus",

@@ -26,6 +26,8 @@ const check = async (name, fn) => {
   } catch (e) {
     failures += 1;
     console.log(`✖ ${name}\n    ${String(e.message ?? e).split('\n').slice(0, 20).join('\n    ')}`);
+    // A failing check leaves a picture of the lesson page for diagnosis.
+    await globalThis.__page?.screenshot({ path: path.join(shots, `fail-${failures}.png`) }).catch(() => {});
   }
 };
 const assert = (c, m) => {
@@ -41,6 +43,7 @@ const ctx = await chromium.launchPersistentContext(profile, {
 await ctx.route('https://claude.ai/**', (route) => route.fulfill({ contentType: 'text/html', body: fixture }));
 const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
 const page = ctx.pages()[0] ?? (await ctx.newPage());
+globalThis.__page = page;
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 const ws = page.locator('#claude-java-ide-host');

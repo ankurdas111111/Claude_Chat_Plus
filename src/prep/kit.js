@@ -1,5 +1,6 @@
 // Interview kit: LLD and system design problem banks, design patterns, capacity maths, latency numbers.
 // Pure data + functions (test/unit/kit.test.mjs).
+import { DIMENSIONS, SCALE_TEXT } from './scorecard.js';
 
 const P = (id, title, level, focus) => ({ id, title, level, focus });
 
@@ -63,12 +64,23 @@ export const HLD_PHASES = [
   ['Wrap-up', 5, 'Bottlenecks, failure modes, what you would do next at 10×.'],
 ].map(([name, min, hint]) => ({ name, min, hint }));
 
+/** The end-of-round instruction that makes Claude write a machine-readable scorecard (read by scorecard.js). */
+function scorecardInstruction(kind) {
+  const dims = DIMENSIONS[kind].map((d) => `"${d}": 0|1|2`).join(', ');
+  return [
+    'When the round is over, after your spoken feedback, finish the same message with exactly ONE fenced code block whose language is `scorecard`, containing only this JSON:',
+    `{"dimensions": {${dims}}, "first_gap": "the earliest point where my answer was wrong or thin", "missed": ["up to 5 things I missed"]}`,
+    `Score every dimension with an integer: ${SCALE_TEXT}. Use the dimension names exactly as written and do not add any. Write the block once, only at the very end of the round.`,
+  ].join('\n');
+}
+
 export function lldPrompt(p) {
   return [
     `Act as my interviewer for a 60-minute low-level design (machine coding) round: **${p.title}**.`,
     'Give me only the problem statement first, then wait. Let me ask clarifying questions and answer them briefly like a real interviewer.',
     'After I list requirements and entities, review my class design (SRP, OCP, the patterns I chose) before I code. Then ask me to write the core classes in Java and push back on anything that is not extensible or not thread-safe.',
-    `At the end, score me 1-4 on requirements, class design, code quality, extensibility and communication, and give my top 3 improvements. (Areas interviewers probe here: ${p.focus}.)`,
+    `At the end, tell me how I did on requirements, class design, code quality, testing, extensibility and communication, and give my top 3 improvements. (Areas interviewers probe here: ${p.focus}.)`,
+    scorecardInstruction('lld'),
   ].join('\n\n');
 }
 
@@ -77,8 +89,22 @@ export function hldPrompt(p) {
     `Act as my interviewer for a 45-minute system design round: **${p.title}**.`,
     'Give me only the prompt, then wait. Let me drive in this order: requirements, estimates, API, data model, high-level design, deep dive, wrap-up. Answer clarifying questions briefly.',
     'Ask the follow-ups a staff engineer would ask, push back on hand-waving, and keep me on time.',
-    `At the end, score me 1-4 on requirements, estimates, design, deep dive, trade-offs and communication, and list what I missed. (Areas interviewers probe here: ${p.focus}.)`,
+    `At the end, tell me how I did on requirements, estimates, API and data model, high-level design, deep dive, trade-offs and communication, and list what I missed. (Areas interviewers probe here: ${p.focus}.)`,
+    scorecardInstruction('hld'),
   ].join('\n\n');
+}
+
+/**
+ * A round prompt's opening line as the page shows it (rendered markdown: no ** around the title, no final full
+ * stop). A round started from /new is bound to the chat whose user message carries it (src/tools/learn.js).
+ */
+export function roundMarker(problem, kind) {
+  return (kind === 'hld' ? hldPrompt(problem) : lldPrompt(problem)).split('\n')[0].replace(/\*\*/g, '').replace(/\.$/, '');
+}
+
+/** ccpKit with one problem's status set (and dated now); the rest of the kit is unchanged. */
+export function withStatus(kit, kind, id, status) {
+  return { ...kit, [kind]: { ...kit[kind], [id]: { ...(kit[kind]?.[id] ?? {}), status, at: Date.now() } } };
 }
 
 // ---------- back-of-the-envelope ----------

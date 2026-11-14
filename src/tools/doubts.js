@@ -14,7 +14,7 @@ export const DOUBT_CSS = `
 .sel-pop input { flex: 1; min-width: 220px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); }
 .switch { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 2147483000; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: 600 12.5px/1.2 var(--sans); cursor: pointer; box-shadow: var(--shadow); max-width: 70vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .switch:hover { border-color: var(--accent); color: var(--accent); }
-.switch .n { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.switch .n { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent-2); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
 `;
 
 const OWN = '#claude-java-ide-host, #ccp-tools-host, cx-quiz, cx-run, cx-code-toolbar';

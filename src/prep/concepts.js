@@ -1,4 +1,4 @@
-// Java concept map: catalogue, evidence -> strength/status, grading parser. Pure (test/unit/concepts.test.mjs).
+// Java, LLD and system design (HLD) concept map: catalogue, evidence -> strength/status, grading parser. Pure (test/unit/concepts.test.mjs).
 //
 // Evidence kinds and weights (positive = understanding shown, negative = struggle):
 //   quiz-right +2 · quiz-partial -0.5 · quiz-wrong -3 · review-right +1.5 · review-forgot -1.5 · mistake -2
@@ -6,6 +6,8 @@
 // Older evidence counts less (half-life 30 days).
 
 const C = (id, label, group, re, errors = null) => ({ id, label, group, re, errors });
+const HLD_BLOCKS = 'System design: building blocks';
+const HLD_DISTRIBUTED = 'System design: distributed systems';
 
 export const CONCEPTS = [
   C('types', 'Primitive types & casting', 'Basics', /\b(primitive|int\b|long\b|double\b|char\b|boolean\b|type cast|casting|widening|narrowing|autoboxing|unboxing|wrapper class)/i, /possible lossy conversion|incompatible types: (int|long|double|float|char)|NumberFormatException/),
@@ -82,6 +84,25 @@ export const CONCEPTS = [
   C('concurrency-design', 'Concurrency in LLD (double booking, locking)', 'Interview skills', /\b(double[- ]booking|race condition|concurrent (booking|access)|seat lock|optimistic lock|pessimistic lock|thread[- ]safe design)\b/i, null),
   C('extensibility', 'Designing for change', 'Interview skills', /\b(extensib\w*|extend later|add a new (type|kind)|future requirements?|pluggable)/i, null),
   C('edge-cases', 'Edge cases & error handling', 'Interview skills', /\b(edge cases?|corner cases?|invalid input|error handling|failure modes?)\b/i, null),
+
+  // ---- System design (HLD) sheet. Seeded from the core concepts of system design interviews (networking, API design,
+  // data modelling, indexing, caching, sharding, consistent hashing, CAP, numbers to know) plus queues, replication,
+  // rate limiting and load balancing. Ids start with hld- (api-design etc. already mean something in LLD).
+  // The regexes only use words that are clearly about distributed systems ("queue" alone is a Java collection;
+  // "message queue", Kafka, SQS are not), so Java prose does not land here and HLD prose does not land in Java.
+  C('hld-networking', 'Networking: TCP, HTTP, WebSockets, DNS', HLD_BLOCKS, /\b(tcp|udp|http\/?[23]?|https|tls|websockets?|long[- ]polling|server-sent events|dns|grpc|keep-alive|connection pooling|three-way handshake|round[- ]trip)\b/i, null),
+  C('hld-api', 'API design: REST, idempotency, pagination', HLD_BLOCKS, /\b(restful|rest (api|endpoint|service)s?|graphql|idempotency keys?|idempotent|cursor[- ]based pagination|pagination|api gateway|api versioning|openapi|webhooks?|request\/response)\b/i, null),
+  C('hld-data-model', 'Data modelling: SQL vs NoSQL', HLD_BLOCKS, /\b(sql vs nosql|nosql|relational (database|model)|document (store|database)|wide[- ]column|dynamodb|cassandra|mongodb|postgres(ql)?|mysql|schema design|data model(l?ing)?|denormali[sz]ation|acid (properties|transactions?)|key-value stores?|graph database)\b/i, null),
+  C('hld-indexing', 'Indexing & search: B-trees, LSM, inverted index', HLD_BLOCKS, /\b(b-?trees?|lsm[- ]trees?|inverted index|full-text search|elasticsearch|secondary index(es)?|composite index(es)?|covering index|geohash|quadtree|trie|database index(es|ing)?)\b|\bindex(es|ing)\b/i, null),
+  C('hld-caching', 'Caching & CDNs', HLD_BLOCKS, /\b(cach(e|es|ed|ing)|redis|memcached|cache[- ]aside|write[- ]through|write[- ]back|write[- ]behind|read[- ]through|ttl|cache eviction|lru eviction|cdn|cache stampede|thundering herd|hot keys?)\b/i, null),
+  C('hld-load-balancing', 'Load balancing & scaling out', HLD_BLOCKS, /\b(load balanc(er|ers|ing)|round[- ]robin|least connections|horizontal scaling|scale (out|horizontally)|stateless services?|reverse prox(y|ies)|health checks?|auto-?scaling)\b/i, null),
+  C('hld-sharding', 'Sharding & partitioning', HLD_DISTRIBUTED, /\b(shard(s|ed|ing)?|partition(s|ed|ing)? key|hot (partition|shard)s?|range partition(ing)?|hash partition(ing)?|resharding|database partitioning|partitioning (the|a) (data|database|table))\b/i, null),
+  C('hld-consistent-hashing', 'Consistent hashing', HLD_DISTRIBUTED, /\b(consistent hash(ing)?|hash ring|virtual nodes|vnodes|rendezvous hashing)\b/i, null),
+  C('hld-replication', 'Replication & failover', HLD_DISTRIBUTED, /\b(replicat(e|ion|ed)|leader[- ]follower|primary[- ]replica|multi-leader|read replicas?|failover|quorum|raft|paxos|leaderless)\b/i, null),
+  C('hld-consistency', 'CAP theorem & consistency', HLD_DISTRIBUTED, /\b(cap theorem|pacelc|eventual(ly)? consisten(t|cy)|strong(ly)? consisten(t|cy)|linearizab\w*|distributed (lock|transaction)s?|two-phase commit|2pc|saga pattern|sagas?|read-your-writes|split[- ]brain)\b/i, null),
+  C('hld-queues', 'Queues, streams & async processing', HLD_DISTRIBUTED, /\b(message (queue|broker)s?|kafka|rabbitmq|sqs|kinesis|pub-?sub|dead[- ]letter|consumer groups?|at-(least|most)-once|exactly-once|backpressure|event[- ]driven|async(hronous)? processing|fan-?out)\b/i, null),
+  C('hld-rate-limiting', 'Rate limiting & throttling', HLD_DISTRIBUTED, /\b(rate limit(er|ers|ing)?|throttl(e|ing)|token bucket|leaky bucket|sliding window (log|counter)?|fixed window|circuit breakers?|exponential backoff)\b/i, null),
+  C('hld-numbers', 'Numbers to know & estimation', HLD_BLOCKS, /\b(back-of-the-envelope|estimation|qps|queries per second|throughput|latency numbers|capacity planning|storage estimat\w*|bandwidth|requests per second|rps|peak (load|traffic))\b/i, null),
 ];
 
 export const CONCEPT_BY_ID = Object.fromEntries(CONCEPTS.map((c) => [c.id, c]));
@@ -96,7 +117,16 @@ export const LLD_JAVA = [
 
 /** The LLD sheet: principles, design patterns and interview skills. */
 export const LLD_SHEET = CONCEPTS.filter((c) => ['Principles', 'Patterns', 'Interview skills'].includes(c.group)).map((c) => c.id);
-export const SHEETS = { java: LLD_JAVA, lld: LLD_SHEET };
+/** The system design sheet: networking, data, caching and the distributed-systems core. */
+export const HLD_SHEET = CONCEPTS.filter((c) => [HLD_BLOCKS, HLD_DISTRIBUTED].includes(c.group)).map((c) => c.id);
+const HLD_IDS = new Set(HLD_SHEET);
+export const isHldConcept = (id) => HLD_IDS.has(id);
+export const SHEETS = { java: LLD_JAVA, lld: LLD_SHEET, hld: HLD_SHEET };
+
+/** Text that marks a chat as a system design round or quiz (the prompts from kit.js and quizPrompt). */
+export const HLD_CONTEXT_RE = /45-minute system design round|these system design topics|\(system design interview\)/i;
+/** Text that marks a chat as a low-level design round or a Java / LLD quiz: read as Java/LLD even when it says "rate limiter". */
+export const LLD_CONTEXT_RE = /60-minute low-level design \(machine coding\) round|these low-level design topics|these Java concepts/i;
 // Global copies, compiled once (String#match with /g resets lastIndex itself).
 const GLOBAL_RE = CONCEPTS.map((c) => new RegExp(c.re.source, 'gi'));
 export const GROUPS = [...new Set(CONCEPTS.map((c) => c.group))];
@@ -105,9 +135,15 @@ export const WEIGHTS = { 'code-applied': 1.5, 'code-smell': -1, 'assessment-stro
 const HALF_LIFE_DAYS = 30;
 const DAY = 86400000;
 
-/** Concepts a piece of text is about (question, doubt, lesson). Most specific first, at most `max`. */
-export function classify(text, max = 3) {
-  return scored(text).slice(0, max).map(([id]) => id);
+/**
+ * Concepts a piece of text is about (question, doubt, lesson). Most specific first, at most `max`.
+ * `hld` says which catalogue to read: true = system design concepts only (the chat is a system design round
+ * or quiz), false = Java/LLD only, undefined = decide from the text (system design vocabulary must clearly
+ * outweigh the Java/LLD vocabulary). The two never mix: HLD prose about queues or locks must not become
+ * evidence for Java Queue or synchronized, and the other way round.
+ */
+export function classify(text, max = 3, { hld } = {}) {
+  return pick(scored(text), hld).slice(0, max).map(([id]) => id);
 }
 
 /** [[conceptId, score]] best first. */
@@ -123,10 +159,23 @@ function scored(text) {
   return hits.sort((a, b) => b[1] - a[1]);
 }
 
+/** Does this text read as system design rather than Java/LLD? (hits from scored()) */
+function isHldText(hits) {
+  const sum = (want) => hits.filter(([id]) => HLD_IDS.has(id) === want).reduce((s, [, n]) => s + n, 0);
+  const hld = sum(true);
+  return hld >= 12 && hld > sum(false);
+}
+
+/** Keep only the hits of one catalogue; `hld` undefined = whichever the text itself reads as. */
+function pick(hits, hld) {
+  const want = hld ?? isHldText(hits);
+  return hits.filter(([id]) => HLD_IDS.has(id) === !!want);
+}
+
 /** A quiz question: its stem decides; the options only break a tie or fill in when the stem names nothing. */
-export function classifyQuestion(q) {
-  let hits = scored(q.text);
-  if (!hits.length) hits = scored((q.options ?? []).map((o) => o.text).join('\n'));
+export function classifyQuestion(q, { hld } = {}) {
+  let hits = pick(scored(q.text), hld);
+  if (!hits.length) hits = pick(scored((q.options ?? []).map((o) => o.text).join('\n')), hld);
   // The top concept, plus the runner-up only when it is nearly as strong (avoid blaming bystanders).
   return hits.filter(([, s], i) => i === 0 || (i === 1 && s >= 0.6 * hits[0][1])).map(([id]) => id);
 }
@@ -265,12 +314,23 @@ export function assessmentRequest() {
 
 export function quizPrompt(ids) {
   const names = ids.map((id) => CONCEPT_BY_ID[id]?.label ?? id);
+  const hld = ids.length > 0 && ids.every((id) => HLD_IDS.has(id));
   const design = ids.every((id) => LLD_SHEET.includes(id));
-  return [
-    `Quiz me on ${names.length === 1 ? names[0] : `these ${design ? 'low-level design topics' : 'Java concepts'}: ${names.join('; ')}`}.`,
-    design
+  const intro = hld
+    ? `Quiz me on ${names.length === 1 ? `${names[0]} (system design interview)` : `these system design topics: ${names.join('; ')}`}.`
+    : `Quiz me on ${names.length === 1 ? names[0] : `these ${design ? 'low-level design topics' : 'Java concepts'}: ${names.join('; ')}`}.`;
+  const shape = hld
+    ? 'Ask 5 questions, numbered 1 to 5, from easy to hard. Mix multiple choice (options on their own lines as A) B) C) D)) with scenario and trade-off questions ("with this traffic and this constraint, which approach would you pick and what do you give up?"). Do not reveal the answers until I reply.'
+    : design
       ? 'Ask 5 questions, numbered 1 to 5, from easy to hard. Mix multiple choice (options on their own lines as A) B) C) D)) with one short design scenario ("which pattern / principle fits here and why?"). Do not reveal the answers until I reply.'
-      : 'Ask 5 questions, numbered 1 to 5, from easy to hard. Mix multiple choice (options on their own lines as A) B) C) D)) with one "what does this code print?" question. Do not reveal the answers until I reply.',
-    'When I answer, grade each one on its own line starting with its number and ✅ or ❌, then explain the wrong ones briefly.',
-  ].join('\n\n');
+      : 'Ask 5 questions, numbered 1 to 5, from easy to hard. Mix multiple choice (options on their own lines as A) B) C) D)) with one "what does this code print?" question. Do not reveal the answers until I reply.';
+  return [intro, shape, 'When I answer, grade each one on its own line starting with its number and ✅ or ❌, then explain the wrong ones briefly.'].join('\n\n');
+}
+
+/** The "Explain in doubts chat" request for a concept. */
+export function explainPrompt(id) {
+  const label = CONCEPT_BY_ID[id]?.label ?? id;
+  return HLD_IDS.has(id)
+    ? `Explain "${label}" for a system design interview simply: the idea, when to reach for it, the trade-offs, and the mistake candidates make most often.`
+    : `Explain "${label}" in Java simply: the idea, a short example, and the mistake people make most often.`;
 }

@@ -60,3 +60,26 @@ test('lookCss: an accent with Claude\'s own colours recolours links, quotes and 
   assert.match(css, /::selection/);
   assert.ok(!/--bg-100|data-cx-palette/.test(css));
 });
+
+test('white button labels on the extension\'s own accent fills are readable (≥ 4.5:1)', () => {
+  // The exact fills: workspace primary button + badge (--accent-2), its hover (--accent-strong),
+  // inline-ask send button in the light and dark card (--ia-send).
+  const fills = { 'workspace primary / badge': '#b35634', 'workspace primary hover': '#9f4a2a', 'inline-ask send, light': '#c2552f', 'inline-ask send, dark': '#b04a28' };
+  for (const [what, fill] of Object.entries(fills)) assert.ok(contrastRatio('#ffffff', fill) >= 4.5, `${what} ${fill} ${contrastRatio('#ffffff', fill).toFixed(2)}`);
+});
+
+test('the shipped CSS uses exactly those fills', async () => {
+  const { readFileSync } = await import('node:fs');
+  const ia = readFileSync(new URL('../../src/tools/inline-ask.js', import.meta.url), 'utf8');
+  assert.match(ia, /--ia-accent: #c2552f; --ia-send: var\(--ia-accent\);/, 'light send fill is the light accent, #c2552f');
+  assert.match(ia, /--ia-send: #b04a28/);
+  assert.match(ia, /\.ia-send \{[^}]*background: var\(--ia-send\); color: #fff/);
+  const core = readFileSync(new URL('../../src/core/content.js', import.meta.url), 'utf8');
+  assert.match(core, /--accent-2: #b35634;/);
+  assert.match(core, /--accent-strong: #9f4a2a;/);
+  assert.match(core, /\.btn\.primary \{ background: var\(--accent-2\);[^}]*color: #fff/);
+  assert.match(core, /\.badge \{[^}]*background: var\(--accent-2\); color: #fff/);
+  const tools = readFileSync(new URL('../../src/tools/style.js', import.meta.url), 'utf8');
+  assert.match(tools, /--accent-2: #b35634; --accent-strong: #9f4a2a;/);
+  assert.match(tools, /\.btn\.primary:hover:not\(:disabled\) \{ background: var\(--accent-strong\); border-color: var\(--accent-strong\); \}/);
+});
