@@ -1,6 +1,7 @@
 // New features end to end (fixture claude.ai, test build):
 //   inline ask in the workspace (answer streams into the card, lesson chat untouched, follow-up reuses
-//   the helper chat), selection lenses + Save passage + study exports, page palettes.
+//   the helper chat), selection lenses + Save passage + study exports, page palettes, packaged fonts,
+//   one-click Quick looks in the popup.
 // Usage: node build.mjs --test && NODE_PATH=<dir with playwright> node test/e2e/features.mjs
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -222,12 +223,35 @@ await check('palettes: Graphite repaints the page and code blocks; self-check co
   assert(c?.ok === true, JSON.stringify(c));
 });
 
+await check('fonts: the selected reading font and code font load from the extension and apply to <main> text and code', async () => {
+  await sw.evaluate(async () => {
+    const { chatPrefs = {} } = await chrome.storage.local.get('chatPrefs');
+    await chrome.storage.local.set({ chatPrefs: { ...chatPrefs, font: 'literata', codeFont: 'jetbrains' } });
+  });
+  await page.waitForFunction(() => document.fonts.check('16px "CCP Literata"') && document.fonts.check('16px "CCP JetBrains Mono"'), null, { timeout: 5000 });
+  const fam = await page.evaluate(() => getComputedStyle(document.querySelector('main p')).fontFamily);
+  assert(fam.startsWith('"CCP Literata"'), `main p font-family: ${fam}`);
+  assert(await page.evaluate(() => document.fonts.check('16px "CCP Literata"') && document.fonts.check('italic 16px "CCP Literata"')), 'Literata regular/italic not registered');
+  // only the selected fonts are registered: Lexend / Atkinson / Inter are not loaded for this page
+  const loaded = await page.evaluate(() => [...document.fonts].filter((f) => f.family.includes('CCP') && f.status === 'loaded').map((f) => f.family.replace(/"/g, '')));
+  assert(!loaded.some((f) => /Lexend|Atkinson|Inter/.test(f)), `unselected fonts loaded: ${[...new Set(loaded)]}`);
+  assert(/CCP JetBrains Mono/.test(await page.evaluate(() => getComputedStyle(document.querySelector('pre.cx-pre')).fontFamily)), 'code font stack');
+  await page.screenshot({ path: path.join(shots, 'font-literata.png') });
+  // text size above the old 24 px limit is kept (14-32)
+  await sw.evaluate(async () => {
+    const { chatPrefs = {} } = await chrome.storage.local.get('chatPrefs');
+    await chrome.storage.local.set({ chatPrefs: { ...chatPrefs, fontSize: 30, codeFontSize: 22 } });
+  });
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('main p')).fontSize === '30px', null, { timeout: 5000 });
+  assert((await page.evaluate(() => getComputedStyle(document.querySelector('pre.cx-pre code')).fontSize)) === '22px', 'code size 22 px not applied');
+});
+
 await check('popup: palette, accent and code font pickers render and save', async () => {
   const id = sw.url().split('/')[2];
   const pop = await ctx.newPage();
   await pop.goto(`chrome-extension://${id}/popup.html`);
   await pop.waitForTimeout(600);
-  assert((await pop.locator('#palette option').count()) === 6, 'palette options');
+  assert((await pop.locator('#palette option').count()) === 9, 'palette options');
   assert((await pop.locator('#codeFont option').count()) === 5, 'code font options');
   assert((await pop.locator('#palette').inputValue()) === 'graphite', 'popup does not show the saved palette');
   assert(await pop.locator('#swatches span').count(), 'no swatches');
@@ -236,6 +260,34 @@ await check('popup: palette, accent and code font pickers render and save', asyn
   const prefs = await sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs);
   assert(prefs.palette === 'paper' && prefs.codeFont === 'jetbrains', JSON.stringify(prefs));
   await pop.screenshot({ path: path.join(shots, 'popup-look.png'), fullPage: true });
+  await pop.close();
+});
+
+await check('popup: a Quick look button applies its palette + font + sizes, updates the controls and announces it', async () => {
+  const id = sw.url().split('/')[2];
+  const pop = await ctx.newPage();
+  await pop.goto(`chrome-extension://${id}/popup.html`);
+  await pop.waitForTimeout(600);
+  assert((await pop.locator('#looks button').allInnerTexts()).join('|') === 'Study (day)|Study (night)|Work|Code review', 'quick look buttons');
+  assert((await pop.locator('#fontSize').getAttribute('max')) === '32' && (await pop.locator('#codeFontSize').getAttribute('max')) === '24', 'range maxima');
+  await pop.getByRole('button', { name: 'Study (day)' }).click();
+  assert((await pop.locator('#lookStatus').innerText()) === 'Applied: Study (day)', await pop.locator('#lookStatus').innerText());
+  assert((await pop.locator('#lookStatus').getAttribute('role')) === 'status', 'status role');
+  assert((await pop.locator('#palette').inputValue()) === 'sepia' && (await pop.locator('#font').inputValue()) === 'literata', 'controls not updated');
+  assert((await pop.locator('#fontSize').inputValue()) === '19' && (await pop.locator('#fullWidth').isChecked()) === false, 'size / width controls');
+  assert((await pop.locator('#fontPreview').evaluate((el) => getComputedStyle(el).fontFamily)).startsWith('"CCP Literata"'), 'preview font');
+  await pop.waitForTimeout(400);
+  const prefs = await sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs);
+  assert(prefs.palette === 'sepia' && prefs.font === 'literata' && prefs.fontSize === 19 && prefs.lineWidth === 760 && prefs.fullWidth === false && prefs.accent === '' && prefs.lineNumbers === true, JSON.stringify(prefs));
+  await page.waitForFunction(() => document.documentElement.getAttribute('data-cx-palette') === 'sepia', null, { timeout: 5000 });
+  assert((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(244, 236, 216)', 'sepia not painted');
+  assert((await page.evaluate(() => getComputedStyle(document.querySelector('main p')).fontFamily)).startsWith('"CCP Literata"'), 'page font');
+  await pop.screenshot({ path: path.join(shots, 'popup-quick-looks.png'), fullPage: true });
+  await pop.getByRole('button', { name: 'Code review' }).click();
+  await pop.waitForTimeout(400);
+  const p2 = await sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs);
+  assert(p2.palette === 'graphite' && p2.codeFont === 'jetbrains' && p2.fullWidth === true && p2.font === 'modern', JSON.stringify(p2));
+  await page.waitForFunction(() => document.fonts.check('16px "CCP Inter"'), null, { timeout: 5000 });
   await pop.close();
 });
 

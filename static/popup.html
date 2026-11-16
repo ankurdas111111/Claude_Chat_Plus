@@ -49,6 +49,8 @@
 
   <section aria-labelledby="h-look">
     <h2 id="h-look">Look</h2>
+    <div class="looks" id="looks" role="group" aria-label="Quick looks"></div>
+    <p class="hint looks-status" id="lookStatus" role="status"></p>
     <div class="row stacked">
       <label for="palette">Page colours</label>
       <select id="palette"></select>
@@ -75,7 +77,7 @@
     <h2 id="h-read">Reading</h2>
     <div class="row slider">
       <label for="fontSize">Text size <output id="fontSizeOut"></output></label>
-      <input type="range" id="fontSize" min="14" max="24" step="1">
+      <input type="range" id="fontSize" min="14" max="32" step="1">
     </div>
     <label class="check"><input type="checkbox" id="fullWidth"> Full width (use the whole screen)</label>
     <div class="row slider" id="lineWidthRow">
@@ -92,7 +94,7 @@
     <h2 id="h-code">Code blocks</h2>
     <div class="row slider">
       <label for="codeFontSize">Code size <output id="codeFontSizeOut"></output></label>
-      <input type="range" id="codeFontSize" min="12" max="20" step="1">
+      <input type="range" id="codeFontSize" min="12" max="24" step="1">
     </div>
     <div class="row stacked">
       <label for="codeFont">Code font</label>

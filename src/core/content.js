@@ -10,7 +10,8 @@ import { createJavaView, javaViewSheet } from "../tools/java-view.js";
 import { createDesignView } from "../tools/design-view.js";
 import { listTurns, isStreaming } from "../tools/page.js";
 import { conversationKey, isConversationPath } from "../tools/route.js";
-import { lookCss, paletteDark, normalizeLook, codeFontStack } from "../tools/look.js";
+import { lookCss, paletteDark, normalizeLook, codeFontStack, READING_FONTS } from "../tools/look.js";
+import { ensureFonts } from "../tools/fonts.js";
 import { attachInlineAsk } from "../tools/inline-ask.js";
 import { copyFor } from "../prep/browser-copy.js";
 import { mergeFromChat, applySnapshot, SNAPSHOT_PROMPT } from "../prep/collect.js";
@@ -33522,6 +33523,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
       // The workspace code font follows the chosen chat code font; System leaves the stylesheet default.
       applyCodeFont(e) {
         let t = normalizeLook(e).codeFont;
+        ensureFonts({ codeFont: t });
         t === "system" ? this.host.style.removeProperty("--mono") : this.host.style.setProperty("--mono", codeFontStack(e));
       }
       async init() {
@@ -34519,46 +34521,7 @@ ${c.content}`,
       "dark-contrast": { label: "Dark, high contrast" },
       claude: { label: "Claude's own colours" },
     },
-    kd = {
-      claude: { label: "Claude's own", stack: "" },
-      sans: {
-        label: "System sans (Segoe UI / SF Pro)",
-        stack:
-          'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
-      },
-      modern: {
-        label: "Modern sans (Inter / Aptos)",
-        stack:
-          'Inter, Aptos, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
-      },
-      verdana: {
-        label: "Verdana (very legible)",
-        stack: 'Verdana, "DejaVu Sans", Tahoma, Geneva, sans-serif',
-      },
-      hyperlegible: {
-        label: "Atkinson Hyperlegible (if installed)",
-        stack:
-          '"Atkinson Hyperlegible Next", "Atkinson Hyperlegible", Verdana, Tahoma, sans-serif',
-      },
-      sitka: {
-        label: "Sitka Text (Windows reading serif)",
-        stack: '"Sitka Text", "Sitka Small", Charter, Georgia, Cambria, serif',
-      },
-      charter: {
-        label: "Charter (book serif)",
-        stack:
-          'Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif',
-      },
-      georgia: {
-        label: "Georgia (classic screen serif)",
-        stack: 'Georgia, "Sitka Text", Cambria, "Times New Roman", serif',
-      },
-      serif: {
-        label: "Palatino / Iowan (elegant serif)",
-        stack:
-          '"Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif',
-      },
-    },
+    kd = READING_FONTS,
     ba = {
       enabled: !0,
       theme: "auto-contrast",
@@ -34577,10 +34540,10 @@ ${c.content}`,
       tools: !0,
     },
     _k = {
-      fontSize: [14, 24],
+      fontSize: [14, 32],
       lineWidth: [560, 1600],
       lineSpacing: [1.3, 2.2],
-      codeFontSize: [12, 20],
+      codeFontSize: [12, 24],
     },
     Wk = { theme: Object.keys(zk), font: Object.keys(kd) },
     Lk = [
@@ -35857,6 +35820,7 @@ ${u}
       },
       c = (f) => {
         (e.replaceSync(f0(t)),
+          ensureFonts(t),
           a(),
           f &&
             (f.lineNumbers !== t.lineNumbers || f.wrapCode !== t.wrapCode) &&

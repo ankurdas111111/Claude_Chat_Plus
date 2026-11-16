@@ -37,15 +37,101 @@ export const PALETTES = {
     dark: true,
     c: { bg0: '#2e3440', bg1: '#353c4a', bg2: '#3b4252', side: '#272c36', text0: '#eceff4', text1: '#d8dee9', text2: '#aab4c6', border: '#4c566a', accent: '#88c0d0', code: '#262b35' },
   },
+  sepia: {
+    label: 'Sepia (e-reader, long daytime study)',
+    dark: false,
+    c: { bg0: '#f4ecd8', bg1: '#faf4e4', bg2: '#eadfc4', side: '#e6dbbf', text0: '#2e2418', text1: '#4a3d2c', text2: '#6b5a42', border: '#d4c5a3', accent: '#9a4a14', code: '#ede2c8' },
+  },
+  daylight: {
+    label: 'Daylight (neutral, crisp, for work)',
+    dark: false,
+    c: { bg0: '#f4f6f8', bg1: '#ffffff', bg2: '#e7ebf0', side: '#eceff3', text0: '#12161b', text1: '#2b323a', text2: '#4f5a68', border: '#d0d7df', accent: '#1d5fc4', code: '#eaeef3' },
+  },
+  night: {
+    label: 'Night (warm dark, less blue light)',
+    dark: true,
+    c: { bg0: '#1c1814', bg1: '#25201b', bg2: '#2f2822', side: '#14110e', text0: '#eee4d4', text1: '#d3c8b7', text2: '#a99d8b', border: '#40372d', accent: '#e2a24f', code: '#13100d' },
+  },
 };
+
+/**
+ * Reading fonts (the popup picker and the page stylesheet share this table; ids are what chatPrefs.font saves).
+ * "CCP ..." families are packaged in the extension (static/fonts/, registered by src/tools/fonts.js) and
+ * are unique names so they never clash with a font the page or the system already has.
+ */
+export const READING_FONTS = {
+  claude: { label: "Claude's own", stack: '' },
+  sans: {
+    label: 'System sans (Segoe UI / SF Pro)',
+    stack: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+  },
+  modern: {
+    label: 'Inter (clean, for work)',
+    stack: '"CCP Inter", Inter, Aptos, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
+  },
+  verdana: { label: 'Verdana (very legible)', stack: 'Verdana, "DejaVu Sans", Tahoma, Geneva, sans-serif' },
+  hyperlegible: {
+    label: 'Atkinson Hyperlegible (maximum legibility)',
+    stack: '"CCP Atkinson", "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", Verdana, Tahoma, sans-serif',
+  },
+  lexend: {
+    label: 'Lexend (easy reading, less visual stress)',
+    stack: '"CCP Lexend", Lexend, Verdana, Tahoma, sans-serif',
+  },
+  literata: {
+    label: 'Literata (book serif, long reading)',
+    stack: '"CCP Literata", Literata, Charter, "Bitstream Charter", "Sitka Text", Georgia, Cambria, serif',
+  },
+  sitka: { label: 'Sitka Text (Windows reading serif)', stack: '"Sitka Text", "Sitka Small", Charter, Georgia, Cambria, serif' },
+  charter: { label: 'Charter (book serif)', stack: 'Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif' },
+  georgia: { label: 'Georgia (classic screen serif)', stack: 'Georgia, "Sitka Text", Cambria, "Times New Roman", serif' },
+  serif: {
+    label: 'Palatino / Iowan (elegant serif)',
+    stack: '"Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif',
+  },
+};
+
+/** Size limits for the reading prefs, used by the popup and the unit tests (the page keeps its own copy in content.js). */
+export const READING_CLAMPS = { fontSize: [14, 32], codeFontSize: [12, 24], lineWidth: [560, 1600], lineSpacing: [1.3, 2.2] };
 
 export const CODE_FONTS = {
   system: { label: 'System monospace', stack: MONO },
-  jetbrains: { label: 'JetBrains Mono (if installed)', stack: `"JetBrains Mono", ${MONO}` },
+  jetbrains: { label: 'JetBrains Mono', stack: `"CCP JetBrains Mono", "JetBrains Mono", ${MONO}` },
   fira: { label: 'Fira Code, ligatures (if installed)', stack: `"Fira Code", "Fira Mono", ${MONO}`, ligatures: true },
   cascadia: { label: 'Cascadia Code (if installed)', stack: `"Cascadia Code", "Cascadia Mono", ${MONO}`, ligatures: true },
   sfmono: { label: 'SF Mono / Menlo (macOS)', stack: `"SF Mono", SFMono-Regular, Menlo, ${MONO}` },
 };
+
+/**
+ * One-click looks: merged into the saved prefs (everything else is left as it was).
+ * Ids must exist in PALETTES / READING_FONTS / CODE_FONTS and sizes inside READING_CLAMPS (unit-tested).
+ */
+export const LOOK_PRESETS = [
+  {
+    id: 'study-day',
+    label: 'Study (day)',
+    hint: 'Sepia paper, Literata book serif, roomy line spacing',
+    prefs: { palette: 'sepia', font: 'literata', fontSize: 19, lineSpacing: 1.8, lineWidth: 760, fullWidth: false, codeFont: 'system', codeFontSize: 15 },
+  },
+  {
+    id: 'study-night',
+    label: 'Study (night)',
+    hint: 'Warm dark, Atkinson Hyperlegible, less blue light',
+    prefs: { palette: 'night', font: 'hyperlegible', fontSize: 19, lineSpacing: 1.8, lineWidth: 760, fullWidth: false, codeFont: 'system', codeFontSize: 15 },
+  },
+  {
+    id: 'work',
+    label: 'Work',
+    hint: 'Neutral daylight, Inter, full width',
+    prefs: { palette: 'daylight', font: 'modern', fontSize: 16, lineSpacing: 1.6, lineWidth: 900, fullWidth: true, codeFont: 'system', codeFontSize: 14 },
+  },
+  {
+    id: 'code-review',
+    label: 'Code review',
+    hint: 'Graphite, Inter, full width, JetBrains Mono code',
+    prefs: { palette: 'graphite', font: 'modern', fontSize: 16, lineSpacing: 1.6, lineWidth: 900, fullWidth: true, codeFont: 'jetbrains', codeFontSize: 15 },
+  },
+];
 
 export const LOOK_DEFAULTS = { palette: 'claude', accent: '', codeFont: 'system' };
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PALETTES, CODE_FONTS, normalizeLook, lookCss, paletteDark, codeFontStack, hexToHsl, contrastRatio } from '../../src/tools/look.js';
+import { PALETTES, CODE_FONTS, READING_FONTS, READING_CLAMPS, LOOK_PRESETS, normalizeLook, lookCss, paletteDark, codeFontStack, hexToHsl, contrastRatio } from '../../src/tools/look.js';
 
 test('normalizeLook keeps valid choices and repairs bad ones', () => {
   assert.deepEqual(normalizeLook({}), { palette: 'claude', accent: '', codeFont: 'system' });
@@ -50,7 +50,7 @@ test('lookCss: a custom accent overrides the palette accent; code font applies t
   assert.ok(!css.includes(PALETTES.paper.c.accent), 'palette accent should be replaced');
   assert.match(css, /"Fira Code"/);
   assert.match(css, /font-variant-ligatures: contextual/);
-  assert.match(codeFontStack({ codeFont: 'jetbrains' }), /^"JetBrains Mono", /);
+  assert.match(codeFontStack({ codeFont: 'jetbrains' }), /^"CCP JetBrains Mono", "JetBrains Mono", /);
   assert.ok(Object.keys(CODE_FONTS).includes('system'));
 });
 
@@ -82,4 +82,69 @@ test('the shipped CSS uses exactly those fills', async () => {
   const tools = readFileSync(new URL('../../src/tools/style.js', import.meta.url), 'utf8');
   assert.match(tools, /--accent-2: #b35634; --accent-strong: #9f4a2a;/);
   assert.match(tools, /\.btn\.primary:hover:not\(:disabled\) \{ background: var\(--accent-strong\); border-color: var\(--accent-strong\); \}/);
+});
+
+test('palettes for work and study exist with the right mode', () => {
+  assert.equal(Object.keys(PALETTES).length, 9); // Claude's own + 5 + sepia, daylight, night
+  assert.equal(PALETTES.sepia.dark, false);
+  assert.equal(PALETTES.daylight.dark, false);
+  assert.equal(PALETTES.night.dark, true);
+  // Night is warm: red channel of the text and background is above the blue one (less blue light).
+  const n = PALETTES.night.c;
+  for (const k of ['bg0', 'bg1', 'text0', 'text1', 'text2']) assert.ok(parseInt(n[k].slice(1, 3), 16) > parseInt(n[k].slice(5, 7), 16), `night ${k} is not warm`);
+});
+
+test('reading size limits: text 14-32 px, code 12-24 px', () => {
+  assert.deepEqual(READING_CLAMPS.fontSize, [14, 32]);
+  assert.deepEqual(READING_CLAMPS.codeFontSize, [12, 24]);
+});
+
+test('the page and the popup share the reading font list; bundled entries lead with their CCP family', () => {
+  for (const id of ['claude', 'sans', 'modern', 'verdana', 'hyperlegible', 'sitka', 'charter', 'georgia', 'serif']) assert.ok(READING_FONTS[id], `saved id ${id} must still exist`);
+  assert.match(READING_FONTS.literata.label, /^Literata \(book serif/);
+  assert.match(READING_FONTS.hyperlegible.label, /^Atkinson Hyperlegible \(maximum legibility\)/);
+  assert.match(READING_FONTS.lexend.label, /^Lexend \(easy reading/);
+  assert.match(READING_FONTS.modern.label, /^Inter \(clean, for work\)/);
+  for (const [id, f] of Object.entries(READING_FONTS)) assert.ok(!/if installed/.test(f.label), `${id} still says "if installed"`);
+  assert.match(READING_FONTS.literata.stack, /^"CCP Literata", /);
+  assert.match(READING_FONTS.hyperlegible.stack, /^"CCP Atkinson", /);
+  assert.match(READING_FONTS.lexend.stack, /^"CCP Lexend", /);
+  assert.match(READING_FONTS.modern.stack, /^"CCP Inter", /);
+  assert.equal(CODE_FONTS.jetbrains.label, 'JetBrains Mono');
+  assert.match(CODE_FONTS.jetbrains.stack, /^"CCP JetBrains Mono", /);
+});
+
+test('the shipped content script takes its font list and clamps from the shared module', async () => {
+  const { readFileSync } = await import('node:fs');
+  const core = readFileSync(new URL('../../src/core/content.js', import.meta.url), 'utf8');
+  assert.match(core, /kd = READING_FONTS,/);
+  assert.match(core, /fontSize: \[14, 32\],/);
+  assert.match(core, /codeFontSize: \[12, 24\],/);
+  assert.match(core, /e\.replaceSync\(f0\(t\)\),\s+ensureFonts\(t\)/);
+  const html = readFileSync(new URL('../../static/popup.html', import.meta.url), 'utf8');
+  assert.match(html, /id="fontSize" min="14" max="32"/);
+  assert.match(html, /id="codeFontSize" min="12" max="24"/);
+});
+
+test('look presets: the four looks exist and only use real palettes, fonts, code fonts and in-range sizes', () => {
+  assert.deepEqual(LOOK_PRESETS.map((p) => p.id), ['study-day', 'study-night', 'work', 'code-review']);
+  const ids = new Set();
+  for (const p of LOOK_PRESETS) {
+    assert.ok(!ids.has(p.id) && p.label && p.hint, p.id);
+    ids.add(p.id);
+    assert.deepEqual(Object.keys(p.prefs).sort(), ['codeFont', 'codeFontSize', 'font', 'fontSize', 'fullWidth', 'lineSpacing', 'lineWidth', 'palette']);
+    assert.ok(Object.hasOwn(PALETTES, p.prefs.palette), `${p.id} palette`);
+    assert.ok(Object.hasOwn(READING_FONTS, p.prefs.font), `${p.id} font`);
+    assert.ok(Object.hasOwn(CODE_FONTS, p.prefs.codeFont), `${p.id} codeFont`);
+    assert.equal(typeof p.prefs.fullWidth, 'boolean');
+    for (const k of ['fontSize', 'codeFontSize', 'lineWidth', 'lineSpacing']) {
+      const [lo, hi] = READING_CLAMPS[k];
+      assert.ok(p.prefs[k] >= lo && p.prefs[k] <= hi, `${p.id} ${k} ${p.prefs[k]} outside ${lo}-${hi}`);
+    }
+  }
+  const by = Object.fromEntries(LOOK_PRESETS.map((p) => [p.id, p.prefs]));
+  assert.deepEqual([by['study-day'].palette, by['study-day'].font, by['study-day'].fullWidth], ['sepia', 'literata', false]);
+  assert.deepEqual([by['study-night'].palette, by['study-night'].font], ['night', 'hyperlegible']);
+  assert.deepEqual([by.work.palette, by.work.font, by.work.fullWidth, by.work.fontSize], ['daylight', 'modern', true, 16]);
+  assert.deepEqual([by['code-review'].palette, by['code-review'].codeFont, by['code-review'].fullWidth], ['graphite', 'jetbrains', true]);
 });

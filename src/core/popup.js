@@ -1,4 +1,4 @@
-import { PALETTES, CODE_FONTS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } from "../tools/look.js";
+import { PALETTES, CODE_FONTS, READING_FONTS, READING_CLAMPS, LOOK_PRESETS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } from "../tools/look.js";
 import { copyFor } from "../prep/browser-copy.js";
 (() => {
   var c = "chatPrefs",
@@ -9,46 +9,7 @@ import { copyFor } from "../prep/browser-copy.js";
       "dark-contrast": { label: "Dark, high contrast" },
       claude: { label: "Claude's own colours" },
     },
-    f = {
-      claude: { label: "Claude's own", stack: "" },
-      sans: {
-        label: "System sans (Segoe UI / SF Pro)",
-        stack:
-          'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
-      },
-      modern: {
-        label: "Modern sans (Inter / Aptos)",
-        stack:
-          'Inter, Aptos, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
-      },
-      verdana: {
-        label: "Verdana (very legible)",
-        stack: 'Verdana, "DejaVu Sans", Tahoma, Geneva, sans-serif',
-      },
-      hyperlegible: {
-        label: "Atkinson Hyperlegible (if installed)",
-        stack:
-          '"Atkinson Hyperlegible Next", "Atkinson Hyperlegible", Verdana, Tahoma, sans-serif',
-      },
-      sitka: {
-        label: "Sitka Text (Windows reading serif)",
-        stack: '"Sitka Text", "Sitka Small", Charter, Georgia, Cambria, serif',
-      },
-      charter: {
-        label: "Charter (book serif)",
-        stack:
-          'Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif',
-      },
-      georgia: {
-        label: "Georgia (classic screen serif)",
-        stack: 'Georgia, "Sitka Text", Cambria, "Times New Roman", serif',
-      },
-      serif: {
-        label: "Palatino / Iowan (elegant serif)",
-        stack:
-          '"Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif',
-      },
-    },
+    f = READING_FONTS,
     l = {
       enabled: !0,
       theme: "auto-contrast",
@@ -67,12 +28,7 @@ import { copyFor } from "../prep/browser-copy.js";
       tools: !0,
       ...LOOK_DEFAULTS,
     },
-    L = {
-      fontSize: [14, 24],
-      lineWidth: [560, 1600],
-      lineSpacing: [1.3, 2.2],
-      codeFontSize: [12, 20],
-    },
+    L = READING_CLAMPS,
     I = { theme: Object.keys(w), font: Object.keys(f) },
     _ = [
       "enabled",
@@ -219,6 +175,26 @@ import { copyFor } from "../prep/browser-copy.js";
       ? "Claude is in dark mode, so the light theme is paused. Switch Claude's appearance to Light in its settings, or pick Dark or High contrast (follows Claude)."
       : "Claude is in light mode, so the dark theme is paused. Switch Claude's appearance to Dark in its settings, or pick Light or High contrast (follows Claude)."),
       (e.hidden = !1));
+  }
+  // Quick looks: each button merges one preset into the saved prefs and refreshes every control.
+  function looks() {
+    let row = a("looks");
+    row.replaceChildren(
+      ...LOOK_PRESETS.map((q) => {
+        let b = document.createElement("button");
+        return (
+          (b.type = "button"),
+          (b.textContent = q.label),
+          (b.title = q.hint),
+          (b.dataset.look = q.id),
+          b.addEventListener("click", () => {
+            ((n = { ...n, ...q.prefs }), p(), g(), d());
+            a("lookStatus").textContent = `Applied: ${q.label}`;
+          }),
+          b
+        );
+      }),
+    );
   }
   function H() {
     (v.forEach((e) => {
@@ -456,6 +432,7 @@ import { copyFor } from "../prep/browser-copy.js";
       E("font", f),
       E("palette", PALETTES),
       E("codeFont", CODE_FONTS),
+      looks(),
       (n = await T()),
       p(),
       H(),

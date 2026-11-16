@@ -4,6 +4,7 @@ import { toMarkdown } from './markdown.js';
 import { listTurns, isStreaming, headings, download } from './page.js';
 import { routeOf, isAgentKind, redactPath } from './route.js';
 import { PALETTES, rgbCss } from './look.js';
+import { neededFamilies } from '../prep/font-files.js';
 
 const visible = (el) => {
   if (!el) return false;
@@ -107,6 +108,13 @@ export async function selfCheck(api, { save = true } = {}) {
     const surface = opaqueBackground(para ?? document.querySelector('main'));
     const ok = [c.bg0, c.bg1, c.bg2, c.side, c.code].map(rgbCss).includes(surface);
     add('Page colours applied', ok, `${pal}: reading area background ${surface || 'none'}${ok ? '' : ` (palette page colour ${rgbCss(c.bg0)}): claude.ai may have renamed its colour variables`}`);
+  }
+  // Bundled fonts are registered from the content script (src/tools/fonts.js); this shows whether the browser
+  // accepted them on this page, which only a real tab can tell (Firefox content scripts differ from Chrome).
+  const families = neededFamilies(prefs);
+  if (families.length) {
+    const missing = families.filter((f) => !document.fonts.check(`16px "${f}"`));
+    add('Bundled fonts loaded', !missing.length, missing.length ? `not loaded: ${missing.join(', ')} (the fallback font is shown; see the console warning)` : families.join(', '));
   }
   const pres = document.querySelectorAll('pre').length;
   const cxPres = document.querySelectorAll('pre.cx-pre').length;

@@ -42,7 +42,7 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 
 **Study from selections**: select text in an answer → *Ask for: Simpler · Java example · LLD angle · Interview Q · Common mistake* (sent to the doubts chat), or **Save** the passage with a note. Export → *Study notes .md* (saved passages + review-notebook mistakes) or *Anki deck .csv* (File → Import in Anki, no settings to change).
 
-**Look** (popup): page colours *Paper · Graphite · Black (AMOLED) · Gruvbox · Nord* (every palette checked for WCAG contrast: body text ≥ 7:1), an accent colour, and a code font (JetBrains Mono, Fira Code with ligatures, Cascadia Code, SF Mono, when installed).
+**Look** (popup): *Quick looks* in one click (Study day, Study night, Work, Code review), page colours *Paper · Sepia · Daylight · Graphite · Night · Black (AMOLED) · Gruvbox · Nord* (every palette checked for WCAG contrast: body text ≥ 7:1), an accent colour, reading text 14 to 32 px and code text 12 to 24 px. Packaged fonts, no network (OFL licences in `static/fonts/`): Literata, Atkinson Hyperlegible Next, Lexend, Inter and JetBrains Mono; only the two you select are loaded. Fira Code, Cascadia Code and SF Mono are used when installed.
 
 **Works on every claude.ai conversation page**: chats, Cowork sessions (`/cowork/…`), Claude Code on the web (`/code/…`) and projects. Cowork tool-activity rows ("Ran 6 commands…") are left out of exports.
 

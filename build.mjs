@@ -30,9 +30,8 @@ const define = { __FIREFOX__: JSON.stringify(firefox) };
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 
-for (const f of fs.readdirSync(path.join(root, 'static'))) {
-  fs.copyFileSync(path.join(root, 'static', f), path.join(out, f));
-}
+// static/ holds the manifest, popup files and fonts/ (packaged woff2 + their OFL licences).
+fs.cpSync(path.join(root, 'static'), out, { recursive: true });
 fs.cpSync(path.join(root, 'native-host'), path.join(out, 'native-host'), { recursive: true });
 
 // The popup shares src/tools/look.js (palettes, code fonts) with the page, so it is bundled too.
