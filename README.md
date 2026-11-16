@@ -70,6 +70,7 @@ Signed builds (rebuild with `node build.mjs --firefox --dev`, which must reprodu
 |---|---|---|---|
 | 1.2.0 | `v1.2.0-firefox` | `dist/firefox/claude-chat-plus-firefox-1.2.0.xpi` | `b39f31b4e6c8d3f137eb6df7be2ae262bf1ffc2e7ed5db4c4b7ddfeab2d47fa4` |
 | 1.2.1 | `v1.2.1-firefox` | `dist/firefox/claude-chat-plus-firefox-1.2.1.xpi` | `3d523f004777374faf889d52632e5976256819b36d28eb1de126d9bdec04818d` |
+| 1.2.2 | `v1.2.2-firefox` | `dist/firefox/claude-chat-plus-firefox-1.2.2.xpi` | `217df8db48a27acc49be7beb98460bbff1baeb4937b6fbd1ca913552895a005d` |
 
 ## Keyboard
 
