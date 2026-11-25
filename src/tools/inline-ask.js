@@ -122,7 +122,7 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(CSS);
   root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
-  const shell = root.host;
+  const shell = /** @type {HTMLElement} */ (root.host);
   // `dark` forces the dark card: inside the dark workspace a white card would glare over the editor.
   const syncTheme = () => (shell.dataset.iaTheme = dark || isDarkPage() ? 'dark' : 'light');
   syncTheme();
@@ -170,7 +170,7 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
   root.addEventListener('scroll', hideFab, true);
   root.addEventListener(
     'keydown',
-    (e) => {
+    (/** @type {KeyboardEvent} */ e) => {
       if (e.key.toLowerCase() === 'k' && e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey) {
         const what = fromEditor() ?? fromOutput();
         e.preventDefault();
@@ -328,6 +328,7 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
 /** Reply entries nobody is reading any more (card closed, tab gone, answer finished after a timeout). */
 async function sweepReplies() {
   try {
+    /** @type {Record<string, any>} */
     const all = await chrome.storage.local.get(null);
     const old = Object.keys(all).filter((k) => k.startsWith(replyKey('')) && !(Date.now() - (all[k]?.at ?? 0) < 10 * 60 * 1000));
     if (old.length) await chrome.storage.local.remove(old);

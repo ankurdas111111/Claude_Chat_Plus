@@ -1,6 +1,8 @@
 // Shared by the background's side-chat features (doubts chat, code-helper chat).
 
-export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms) => new Promise((r) => {
+    setTimeout(r, ms);
+  });
 
 /** chrome.storage.local helpers for one { [lessonConv]: link } map. */
 export function linkStore(key) {

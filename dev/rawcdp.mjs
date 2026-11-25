@@ -52,7 +52,9 @@ const cdp = {
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
     return r.result.value;
   },
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  sleep: (ms) => new Promise((r) => {
+      setTimeout(r, ms);
+    }),
 };
 
 const mod = await import(pathToFileURL(path.resolve(process.argv[2])).href + `?t=${Date.now()}`);

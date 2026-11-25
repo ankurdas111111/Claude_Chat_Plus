@@ -22,6 +22,12 @@ const conversation = () => conversationKey(location.pathname);
 const title = () => document.title.replace(/\s*[-–|]\s*Claude\s*$/i, '').trim() || 'my lesson';
 
 export class Doubts {
+  /**
+   * @param {ShadowRoot} root
+   * @param {any} api
+   * @param {(text: string, tone?: string) => void} toast
+   * @param {{ save?: (quote: string, node: Element) => unknown }} [opts]
+   */
   constructor(root, api, toast, { save } = {}) {
     this.root = root;
     this.api = api;
@@ -83,7 +89,7 @@ export class Doubts {
     const sel = window.getSelection();
     const text = String(sel ?? '').trim();
     if (!sel || sel.isCollapsed || text.length < 2) return this.hidePop();
-    const node = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
+    const node = /** @type {Element | null | undefined} */ (sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement);
     if (!node || node.closest(OWN) || node.closest('[contenteditable="true"], textarea, input')) return this.hidePop();
     if (!node.closest('main, [data-testid="user-message"], .font-claude-response, [data-is-streaming]')) return this.hidePop();
     const rect = sel.getRangeAt(0).getBoundingClientRect();
@@ -157,7 +163,7 @@ export class Doubts {
     }
     recordDoubt(`${question}\n${quote}`);
     this.toast('Sending to your doubts chat…');
-    let res = null;
+    let res;
     try {
       res = await chrome.runtime.sendMessage({ type: 'doubt:ask', primary: { conv, title: title() }, quote, question });
     } catch (e) {
@@ -169,13 +175,17 @@ export class Doubts {
 
   /** In the doubts window: put the doubt in Claude's box and send it. */
   async deliver(text) {
-    for (let i = 0; i < 40 && !document.querySelector('div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"]'); i += 1) await new Promise((r) => setTimeout(r, 250));
+    for (let i = 0; i < 40 && !document.querySelector('div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"]'); i += 1) await new Promise((r) => {
+        setTimeout(r, 250);
+      });
     if (/^\/login/.test(location.pathname)) return { ok: false, error: 'The doubts window is asking you to sign in to claude.ai. Sign in there, then ask again.' };
     await this.api.insert(text);
     const sent = await this.api.send();
     if (sent) {
       // Wait for the new chat's address, then hand it to the background so later doubts go to the same chat.
-      for (let i = 0; i < 60 && !conversation(); i += 1) await new Promise((r) => setTimeout(r, 500));
+      for (let i = 0; i < 60 && !conversation(); i += 1) await new Promise((r) => {
+          setTimeout(r, 500);
+        });
       if (conversation()) chrome.runtime.sendMessage({ type: 'doubt:conv', conv: conversation() }).catch(() => {});
     }
     return { ok: sent, error: sent ? null : 'The doubt is in the message box, but Send was not available.' };

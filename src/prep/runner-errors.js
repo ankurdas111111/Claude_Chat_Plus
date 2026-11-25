@@ -7,6 +7,7 @@
 // <path> does not exist, or is not executable", "This extension does not have permission to use native
 // application <name> (or the application is not installed)", "Invalid application <name>".
 
+/** @type {[string, RegExp][]} */
 const RULES = [
   // Before the not-installed rule: Chrome's "forbidden" text also contains "specified native messaging host".
   ['forbidden', /Access to the specified native messaging host is forbidden|does not have permission to use native application/i],

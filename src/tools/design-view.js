@@ -24,6 +24,7 @@ export function createDesignView(ctx, deps) {
   const root = el('section', 'view live-design-view');
   root.setAttribute('aria-label', 'Design');
   const count = el('span', 'muted small-print');
+  /** @type {'fit' | number} */
   let zoom = 'fit';
   let svg = null;
   let lastText = '';

@@ -1,0 +1,19 @@
+{
+  // Type-checks the hand-written JavaScript (JSDoc types) without emitting anything: `npm run typecheck`.
+  // src/core/content.js (the de-bundled 1.0.1 workspace) is excluded; its own modules import from src/tools
+  // and src/prep, which are checked.
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": ["chrome"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "skipLibCheck": true,
+    "resolveJsonModule": true
+  },
+  "include": ["src/prep/**/*.js", "src/tools/**/*.js", "src/background/**/*.js", "src/core/popup.js", "src/core/service-worker.js", "src/types.d.ts"]
+}

@@ -273,7 +273,6 @@ await check('quiz grading from Claude updates the concept map and saves wrong an
   await page.keyboard.press('Alt+Shift+KeyO');
   await tools.locator('.tab[data-tab="concepts"]').click();
   await page.waitForTimeout(400);
-  const focus = await tools.locator('.focus').innerText().catch(() => '');
   const hud = await tools.locator('.hud').innerText();
   await page.screenshot({ path: path.join(shots, 'concepts.png') });
   assert(kinds.includes('quiz-wrong:abstract') && !kinds.includes('quiz-wrong:classes'), `wrong answer should count against Abstract classes only: ${kinds.join(' ')}`);
@@ -301,7 +300,7 @@ await check('doubts: select text, Explain opens one side chat, the doubt is sent
   await side.goto('https://claude.ai/new').catch(() => {});
   const sideLogs = [];
   side.on('console', (m) => sideLogs.push(`${m.type()}: ${m.text()}`));
-  await side.waitForFunction(() => (window.__sent ?? []).length > 0, null, { timeout: 20000 }).catch(async (e) => {
+  await side.waitForFunction(() => (window.__sent ?? []).length > 0, null, { timeout: 20000 }).catch(async () => {
     const sw = ctx.serviceWorkers()[0];
     const links = await sw.evaluate(() => chrome.storage.local.get('ccpDoubtLinks'));
     const box = await side.evaluate(() => ({ url: location.href, box: document.querySelector('.ProseMirror')?.innerText, host: !!document.getElementById('claude-java-ide-host') }));

@@ -57,6 +57,7 @@ function inline(s) {
 export function mdToHtml(md) {
   const lines = String(md ?? '').replace(/\r/g, '').split('\n');
   const out = [];
+  /** @type {{ tag: string, items: string[] } | null} */
   let list = null;
   let para = [];
   const flushPara = () => {

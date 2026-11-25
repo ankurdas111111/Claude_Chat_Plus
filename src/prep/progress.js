@@ -95,9 +95,9 @@ function longestStreak(activity) {
   const days = [...new Set(activity.filter((a) => a.xp > 0).map((a) => dayKey(a.at)))].sort();
   let best = 0;
   let run = 0;
-  let prev = null;
+  let prev = 0;
   for (const d of days) {
-    const t = new Date(`${d}T12:00:00`);
+    const t = new Date(`${d}T12:00:00`).getTime();
     run = prev && Math.round((t - prev) / 86400000) === 1 ? run + 1 : 1;
     best = Math.max(best, run);
     prev = t;

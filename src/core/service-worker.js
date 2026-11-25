@@ -6,7 +6,7 @@ import { copyFor } from "../prep/browser-copy.js";
 
 startDoubts();
 startHelper();
-  var t = "com.claudechatplus.javarunner";
+  const t = "com.claudechatplus.javarunner";
   async function a() {
     try {
       return await chrome.permissions.contains({
@@ -31,7 +31,7 @@ startHelper();
         error: copyFor().restartNeeded,
       };
     try {
-      let r = await chrome.runtime.sendNativeMessage(t, e);
+      const r = await chrome.runtime.sendNativeMessage(t, e);
       return r
         ? { ...r, state: "available" }
         : {
@@ -40,7 +40,7 @@ startHelper();
             error: "The Java runner returned no answer.",
           };
     } catch (r) {
-      let n = r?.message ?? String(r);
+      const n = r?.message ?? String(r);
       return { ok: !1, state: classifyRunnerError(n), error: n };
     }
   }
@@ -52,7 +52,7 @@ startHelper();
   chrome.commands?.onCommand.addListener(async (e) => {
     if (e === "toggle-workspace")
       try {
-        let [r] = await chrome.tabs.query({ active: !0, currentWindow: !0 });
+        const [r] = await chrome.tabs.query({ active: !0, currentWindow: !0 });
         r?.id !== void 0 &&
           (await chrome.tabs.sendMessage(r.id, { type: "toggle-workspace" }));
       } catch {}

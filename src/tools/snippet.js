@@ -31,7 +31,7 @@ export function planRun(text) {
   const imports = [...code.matchAll(IMPORT)].map((m) => m[0].trim());
   const body = code.replace(IMPORT, ''); // blank, not removed: keeps the block's line numbers
   // Methods declared at top level ("static int f(...) { ... }") go in the class; the rest into main.
-  const hasMethods = /^\s*(?:(?:public|private|protected|static|final)\s+)+[\w<>\[\], ?]+\s+\w+\s*\([^)]*\)\s*(?:throws [\w., ]+)?\s*\{/m.test(body);
+  const hasMethods = /^\s*(?:(?:public|private|protected|static|final)\s+)+[\w<>[\], ?]+\s+\w+\s*\([^)]*\)\s*(?:throws [\w., ]+)?\s*\{/m.test(body);
   const header = [...new Set([...IMPORTS.map((i) => `import ${i};`), ...imports])];
   const lines = hasMethods
     ? [...header, 'public class Main {', body, '}']

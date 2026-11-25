@@ -48,11 +48,11 @@ export function designChecks(files) {
 
   for (const t of classes) {
     // Public, non-final fields: anyone can change the object's state behind its back.
-    for (const m of t.src.matchAll(/^[ \t]*public\s+(?!static\s+final\b)(?!final\b)(?:static\s+)?[\w<>\[\], ?]+\s+(\w+)\s*(?:=[^;]*)?;/gm)) {
+    for (const m of t.src.matchAll(/^[ \t]*public\s+(?!static\s+final\b)(?!final\b)(?:static\s+)?[\w<>[\], ?]+\s+(\w+)\s*(?:=[^;]*)?;/gm)) {
       add('public-field', `Public field \`${m[1]}\` in ${t.name}`, t, at(t, new RegExp(`public[^;\\n]*\\b${m[1]}\\s*(?:=|;)`)), 'Any caller can change it and skip your rules (validation, invariants).', `Make it private (final if it never changes) and expose a method that says what it means.`);
     }
     // Too many methods: the class probably has more than one reason to change.
-    const methods = [...t.src.matchAll(/^[ \t]*(?:(?:public|protected|private|static|final|abstract|synchronized)\s+)*[\w<>\[\], ?]+\s+\w+\s*\([^)]*\)\s*(?:throws [\w., ]+)?\s*\{/gm)].filter((m) => !/\b(if|for|while|switch|catch|new)\b/.test(m[0]));
+    const methods = [...t.src.matchAll(/^[ \t]*(?:(?:public|protected|private|static|final|abstract|synchronized)\s+)*[\w<>[\], ?]+\s+\w+\s*\([^)]*\)\s*(?:throws [\w., ]+)?\s*\{/gm)].filter((m) => !/\b(if|for|while|switch|catch|new)\b/.test(m[0]));
     if (methods.length > MAX_METHODS)
       add('god-class', `${t.name} does a lot (${methods.length} methods)`, t, at(t, new RegExp(`class\\s+${t.name}\\b`)), 'Single responsibility: a class with many jobs is hard to change and hard to explain in an interview.', 'Split out a collaborator per job (e.g. a pricing, an allocation or a notification class) and delegate.');
     // Field typed with a concrete class that implements one of your interfaces.
@@ -147,7 +147,7 @@ export function detectPatterns(files) {
     const handlerType = /\babstract\s+class\b/.test(t.src) ? t.name : sup;
     if (handlerType && new RegExp(`\\b${handlerType}\\s+next\\b`).test(t.src) && /\bnext\s*(?:\.|!=|\))/.test(t.src)) add('pat-chain', t.name, `${t.name} passes requests to the next handler`);
     if (/\babstract\s+class\b/.test(t.src)) {
-      const abstracts = [...t.src.matchAll(/\babstract\s+[\w<>\[\]]+\s+(\w+)\s*\(/g)].map((m) => m[1]);
+      const abstracts = [...t.src.matchAll(/\babstract\s+[\w<>[\]]+\s+(\w+)\s*\(/g)].map((m) => m[1]);
       // Template method: a concrete method's body calls the abstract steps (declarations alone do not count).
       const concrete = t.src.replace(/^[ \t]*(?:(?:public|protected|private)\s+)?abstract\s+[^;{]*;/gm, '');
       if (abstracts.length >= 2 && new RegExp(`\\{[^}]*\\b(${abstracts.join('|')})\\s*\\([^}]*\\b(${abstracts.join('|')})\\s*\\(`).test(concrete.replace(/^[^{]*\{/, ''))) add('pat-template', t.name, `${t.name} fixes the steps; subclasses fill them in`);

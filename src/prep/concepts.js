@@ -142,6 +142,7 @@ const DAY = 86400000;
  * outweigh the Java/LLD vocabulary). The two never mix: HLD prose about queues or locks must not become
  * evidence for Java Queue or synchronized, and the other way round.
  */
+/** @param {string} text @param {number} [max] @param {{ hld?: boolean }} [opts] @returns {string[]} */
 export function classify(text, max = 3, { hld } = {}) {
   return pick(scored(text), hld).slice(0, max).map(([id]) => id);
 }
@@ -150,10 +151,12 @@ export function classify(text, max = 3, { hld } = {}) {
 function scored(text) {
   const t = String(text ?? '');
   if (!t.trim()) return [];
+  /** @type {[string, number][]} */
   const hits = [];
   CONCEPTS.forEach((c, i) => {
     // Total matched characters: "HashMap" outweighs a passing "null", and repeats add up.
-    const n = (t.match(GLOBAL_RE[i]) ?? []).reduce((s, m) => s + m.length, 0);
+    let n = 0;
+    for (const m of t.match(GLOBAL_RE[i]) ?? []) n += m.length;
     if (n) hits.push([c.id, n]);
   });
   return hits.sort((a, b) => b[1] - a[1]);
@@ -173,6 +176,7 @@ function pick(hits, hld) {
 }
 
 /** A quiz question: its stem decides; the options only break a tie or fill in when the stem names nothing. */
+/** @param {{ text: string, options?: { text: string }[] }} q @param {{ hld?: boolean }} [opts] @returns {string[]} */
 export function classifyQuestion(q, { hld } = {}) {
   let hits = pick(scored(q.text), hld);
   if (!hits.length) hits = pick(scored((q.options ?? []).map((o) => o.text).join('\n')), hld);
@@ -219,10 +223,25 @@ export function parseGrading(text, count) {
 }
 
 /**
+ * @typedef {{ at: number, concept: string, kind: string, detail?: string, conv?: string | null, qid?: string }} Evidence
+ * @typedef {'new' | 'learning' | 'learned' | 'revise'} ConceptStatus
+ * @typedef {{
+ *   id: string, label: string, group: string, score: number, n: number, right: number, wrong: number, errors: number,
+ *   doubts: number, last: number, lastGood: number, lastBad: number, recent: Evidence[], applied?: number,
+ *   assessed?: string, assessedAt?: number, strength?: number | null, auto?: ConceptStatus, status?: ConceptStatus,
+ *   manual?: boolean, needsRevision?: boolean
+ * }} ConceptRow
+ */
+
+/**
  * Per-concept summary from evidence + the user's own ticks.
- * events: [{ at, concept, kind, detail }]; marks: { [id]: 'new'|'learning'|'learned'|'revise' } (user-set)
+ * @param {Evidence[]} events
+ * @param {Record<string, ConceptStatus>} [marks] the user's own ticks
+ * @param {number} [now]
+ * @returns {ConceptRow[]}
  */
 export function summarize(events, marks = {}, now = Date.now()) {
+  /** @type {Map<string, ConceptRow>} */
   const rows = new Map(CONCEPTS.map((c) => [c.id, { id: c.id, label: c.label, group: c.group, score: 0, n: 0, right: 0, wrong: 0, errors: 0, doubts: 0, last: 0, lastGood: 0, lastBad: 0, recent: [] }]));
   for (const e of events) {
     const r = rows.get(e.concept);
@@ -248,11 +267,12 @@ export function summarize(events, marks = {}, now = Date.now()) {
     r.status = marks[r.id] ?? r.auto;
     r.manual = !!marks[r.id];
     // Learned but slipping: wrong recently, or nothing positive for 3 weeks.
-    r.needsRevision = r.status === 'learned' && (r.lastBad > r.lastGood || (r.lastGood && now - r.lastGood > 21 * DAY));
+    r.needsRevision = r.status === 'learned' && (r.lastBad > r.lastGood || (r.lastGood > 0 && now - r.lastGood > 21 * DAY));
     return r;
   });
 }
 
+/** @param {ConceptRow} r @param {number} now @returns {ConceptStatus} */
 function autoStatus(r, now) {
   if (!r.n) return 'new';
   // Claude rating your code "strong" counts like three right answers.

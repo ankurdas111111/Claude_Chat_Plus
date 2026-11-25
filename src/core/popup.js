@@ -1,7 +1,7 @@
 import { PALETTES, CODE_FONTS, READING_FONTS, READING_CLAMPS, LOOK_PRESETS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } from "../tools/look.js";
 import { copyFor } from "../prep/browser-copy.js";
 (() => {
-  var c = "chatPrefs",
+  const c = "chatPrefs",
     h = "chatStatus",
     w = {
       "auto-contrast": { label: "High contrast, auto light/dark" },
@@ -42,13 +42,13 @@ import { copyFor } from "../prep/browser-copy.js";
       "tools",
     ];
   function k(e) {
-    let t = { ...l, ...(e && typeof e == "object" ? e : {}) };
-    for (let [s, [r, b]] of Object.entries(L)) {
-      let S = Number(t[s]);
+    const t = { ...l, ...(e && typeof e == "object" ? e : {}) };
+    for (const [s, [r, b]] of Object.entries(L)) {
+      const S = Number(t[s]);
       t[s] = Number.isFinite(S) ? Math.min(Math.max(S, r), b) : l[s];
     }
-    for (let [s, r] of Object.entries(I)) r.includes(t[s]) || (t[s] = l[s]);
-    for (let s of _) t[s] = !!t[s];
+    for (const [s, r] of Object.entries(I)) r.includes(t[s]) || (t[s] = l[s]);
+    for (const s of _) t[s] = !!t[s];
     return { ...t, ...normalizeLook(t) };
   }
   function C(e, t) {
@@ -66,7 +66,7 @@ import { copyFor } from "../prep/browser-copy.js";
   }
   async function T() {
     try {
-      let e = await chrome.storage.local.get(c);
+      const e = await chrome.storage.local.get(c);
       return k(e[c]);
     } catch (e) {
       return (
@@ -85,7 +85,7 @@ import { copyFor } from "../prep/browser-copy.js";
       );
     }
   }
-  var v = [
+  const v = [
       "enabled",
       "fullWidth",
       "lineNumbers",
@@ -103,17 +103,18 @@ import { copyFor } from "../prep/browser-copy.js";
       lineSpacing: (e) => Number(e).toFixed(2),
       codeFontSize: (e) => `${e}px`,
     },
-    n = { ...l },
+    // Popup controls are looked up by id; their concrete element types vary (input, select, button).
+    a = /** @type {(id: string) => any} */ ((e) => document.getElementById(e));
+  let n = { ...l },
     u = null,
-    m = null,
-    a = (e) => document.getElementById(e);
+    m = null;
   function E(e, t) {
     a(e).replaceChildren(
       ...Object.entries(t).map(([r, { label: b }]) => new Option(b, r)),
     );
   }
   function N() {
-    let e = f[n.font]?.stack;
+    const e = f[n.font]?.stack;
     ((a("fontPreview").style.fontFamily = e || ""),
       (a("fontPreview").style.fontStyle = e ? "" : "italic"));
   }
@@ -135,7 +136,7 @@ import { copyFor } from "../prep/browser-copy.js";
   }
   // Accent: the palette's own unless the user picked one. Swatches preview the palette.
   function Z() {
-    let e = PALETTES[n.palette]?.c,
+    const e = PALETTES[n.palette]?.c,
       t = n.accent || e?.accent || CLAUDE_ACCENT;
     ((a("accent").value = t),
       (a("accentReset").hidden = !n.accent),
@@ -143,13 +144,13 @@ import { copyFor } from "../prep/browser-copy.js";
       a("themeRow").classList.toggle("off", n.palette !== "claude"),
       a("swatches").replaceChildren(
         ...(e ? [e.bg0, e.bg1, e.text0, e.text2, t] : []).map((r) => {
-          let b = document.createElement("span");
+          const b = document.createElement("span");
           return ((b.style.background = r), (b.title = r), b);
         }),
       ),
       (a("swatches").hidden = !e));
   }
-  var P = "";
+  let P = "";
   function g(e = 0) {
     (clearTimeout(m),
       (m = setTimeout(() => {
@@ -158,12 +159,12 @@ import { copyFor } from "../prep/browser-copy.js";
   }
   async function d() {
     try {
-      let r = (await chrome.storage.local.get(h))[h];
+      const r = /** @type {any} */ ((await chrome.storage.local.get(h))[h]);
       u = r ? !!r.darkPage : null;
     } catch {
       u = null;
     }
-    let e = a("themeNotice"),
+    const e = a("themeNotice"),
       t =
         n.enabled &&
         (n.theme === "light-contrast" || n.theme === "dark-contrast");
@@ -178,10 +179,10 @@ import { copyFor } from "../prep/browser-copy.js";
   }
   // Quick looks: each button merges one preset into the saved prefs and refreshes every control.
   function looks() {
-    let row = a("looks");
+    const row = a("looks");
     row.replaceChildren(
       ...LOOK_PRESETS.map((q) => {
-        let b = document.createElement("button");
+        const b = document.createElement("button");
         return (
           (b.type = "button"),
           (b.textContent = q.label),
@@ -225,7 +226,7 @@ import { copyFor } from "../prep/browser-copy.js";
       }),
       chrome.storage.onChanged.addListener((e, t) => {
         if (t !== "local") return;
-        let s = e[c]?.newValue;
+        const s = /** @type {any} */ (e[c]?.newValue);
         (s &&
           m === null &&
           JSON.stringify(s) !== P &&
@@ -233,7 +234,7 @@ import { copyFor } from "../prep/browser-copy.js";
           e[h] && d());
       }));
   }
-  var R = "https://claude.ai/*",
+  const R = "https://claude.ai/*",
     B = copyFor();
   // The setup steps in popup.html are Chrome's; the Firefox build swaps in its own (no native-host/ in the add-on).
   function setupSteps() {
@@ -263,8 +264,8 @@ import { copyFor } from "../prep/browser-copy.js";
     try {
       [t] = await chrome.tabs.query({ active: !0, currentWindow: !0 });
     } catch {}
-    let s = /^https:\/\/claude\.ai\//.test(t?.url ?? ""),
-      r = null;
+    const s = /^https:\/\/claude\.ai\//.test(t?.url ?? "");
+    let r = null;
     try {
       t?.id !== void 0 &&
         (r = await chrome.tabs.sendMessage(t.id, { type: "ping" }));
@@ -293,7 +294,7 @@ import { copyFor } from "../prep/browser-copy.js";
   }
   // "Check this page": the content script tests its selectors and parsers on the live page.
   async function checkPage(tabId) {
-    let list = a("checkResults");
+    const list = a("checkResults");
     ((a("checkPage").disabled = !0), (list.hidden = !1), list.replaceChildren(Object.assign(document.createElement("li"), { textContent: "Checking\u2026" })));
     let res = null;
     try {
@@ -308,7 +309,7 @@ import { copyFor } from "../prep/browser-copy.js";
     }
     list.replaceChildren(
       ...res.report.checks.map((c) => {
-        let li = document.createElement("li");
+        const li = document.createElement("li");
         li.className = c.ok === !0 ? "good" : c.ok === !1 ? "bad" : "info";
         li.textContent = `${c.ok === !0 ? "\u2713" : c.ok === !1 ? "\u2717" : "\u2013"} ${c.name}${c.detail ? `: ${c.detail}` : ""}`;
         return li;
@@ -316,7 +317,7 @@ import { copyFor } from "../prep/browser-copy.js";
       Object.assign(document.createElement("li"), { className: "info", textContent: "Report saved to Downloads as claude-chat-plus-check.json" }),
     );
     // Downloads can be off-limits to other apps (macOS privacy): offer the report on the clipboard too.
-    let copy = Object.assign(document.createElement("button"), { type: "button", textContent: "Copy report" });
+    const copy = Object.assign(document.createElement("button"), { type: "button", textContent: "Copy report" });
     copy.addEventListener("click", async () => {
       try {
         (await navigator.clipboard.writeText(JSON.stringify(res.report, null, 2)), (copy.textContent = "Copied: paste it to Claude"));
@@ -324,12 +325,12 @@ import { copyFor } from "../prep/browser-copy.js";
         copy.textContent = "Copy failed";
       }
     });
-    let li = document.createElement("li");
+    const li = document.createElement("li");
     (li.append(copy), list.append(li));
   }
   function $() {
     a("allowSite").addEventListener("click", async () => {
-      let e = !1;
+      let e;
       try {
         e = await chrome.permissions.request({ origins: [R] });
       } catch (t) {
@@ -370,7 +371,7 @@ import { copyFor } from "../prep/browser-copy.js";
       (a("runnerStatus").className = `runner-status ${t}`.trim()));
   }
   async function A() {
-    let e = await M();
+    const e = await M();
     if (((a("enableRunner").hidden = e), !e)) {
       i("Not enabled. Compile/Run/Test need it.", "warn");
       return;
@@ -403,7 +404,7 @@ import { copyFor } from "../prep/browser-copy.js";
   }
   function z() {
     (a("enableRunner").addEventListener("click", async () => {
-      let e = !1;
+      let e;
       try {
         e = await chrome.permissions.request({
           permissions: ["nativeMessaging"],

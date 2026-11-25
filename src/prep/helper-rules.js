@@ -23,6 +23,7 @@ export function acceptsDelivery(route, link = {}, lesson = null) {
  * yet, and the address is not the lesson chat or any other lesson's (or helper's) chat. `taken`: every lesson
  * key and helperConv in storage; it holds this lesson's own key, since its link is stored under it.
  */
+/** @param {{ conv?: string }} msg @param {{ helperConv?: string, awaitingTab?: number } | null} link @param {{ tabId?: number, taken?: string[] }} [opts] */
 export function mayAdopt(msg, link, { tabId, taken = [] } = {}) {
   if (!msg?.conv || !link || link.helperConv) return false;
   if (tabId == null || link.awaitingTab == null || link.awaitingTab !== tabId) return false;

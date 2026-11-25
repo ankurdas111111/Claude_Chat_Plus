@@ -145,7 +145,7 @@ export async function selfCheck(api, { save = true } = {}) {
     !tools?.hidden ? `on (${kind})` : toolsOff ? 'turned off in the popup' : `hidden on this page (${kind ?? 'not a conversation'})`,
   );
 
-  let runner = null;
+  let runner;
   try {
     runner = await chrome.runtime.sendMessage({ type: 'runner', request: { action: 'ping' } });
   } catch (e) {

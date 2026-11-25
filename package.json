@@ -5,15 +5,25 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
+    "build:firefox": "node build.mjs --firefox",
+    "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.json",
     "test": "node --test test/unit/*.test.mjs",
+    "test:e2e": "node build.mjs --test && node test/e2e/run.mjs && node test/e2e/features.mjs",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build && npm run build:firefox",
     "zip": "node build.mjs && cd build && zip -qr ../dist/claude-chat-plus-extension.zip . && echo dist/claude-chat-plus-extension.zip"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
     "@fontsource/atkinson-hyperlegible-next": "5.3.0",
     "@fontsource/inter": "5.3.0",
     "@fontsource/jetbrains-mono": "5.3.0",
     "@fontsource/lexend": "5.3.0",
     "@fontsource/literata": "5.3.0",
-    "esbuild": "0.24.2"
+    "@types/chrome": "0.3.6",
+    "esbuild": "0.28.2",
+    "eslint": "10.14.0",
+    "globals": "17.13.0",
+    "typescript": "6.0.3"
   }
 }

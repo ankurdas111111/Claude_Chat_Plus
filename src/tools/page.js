@@ -31,10 +31,12 @@ export function listTurns() {
     .filter((el) => !el.closest(OWN_HOSTS) && !el.parentElement?.closest(any))
     .map((el) => ({
       role: el.matches(USER_SEL) || el.querySelector(USER_SEL) ? 'user' : 'assistant',
-      el,
+      el: /** @type {HTMLElement} */ (el),
+      /** @type {string | undefined} */
+      _text: undefined,
       // innerText forces layout; read it once per listTurns() (search re-reads it on every keystroke).
       get text() {
-        return (this._text ??= (el.innerText ?? el.textContent ?? '').trim());
+        return (this._text ??= (/** @type {HTMLElement} */ (el).innerText ?? el.textContent ?? '').trim());
       },
     }));
 }

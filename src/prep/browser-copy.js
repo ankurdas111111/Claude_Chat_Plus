@@ -2,7 +2,6 @@
 // Chrome strings are the ones the extension always showed; the Firefox build has no native-host/ folder
 // (build.mjs removes it), so its install step points at the repo instead.
 
-/* global __FIREFOX__ */
 /**
  * Which build this is. build.mjs sets __FIREFOX__ at bundle time; unbundled (tests) it is detected: Firefox
  * exposes runtime.getBrowserInfo on browser.*, Chrome has neither, and content scripts lack it, so the UA decides there.
@@ -10,7 +9,7 @@
 export function isFirefox() {
   if (typeof __FIREFOX__ !== 'undefined') return __FIREFOX__;
   try {
-    if (typeof browser !== 'undefined' && browser.runtime?.getBrowserInfo) return true;
+    if (typeof browser !== 'undefined' && browser?.runtime?.getBrowserInfo) return true;
   } catch {}
   return typeof navigator !== 'undefined' && /Firefox\//.test(navigator.userAgent ?? '');
 }

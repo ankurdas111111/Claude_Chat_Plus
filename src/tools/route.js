@@ -34,6 +34,7 @@ export function isAgentPath(pathname) {
 export const isAgentKind = (kind) => AGENT.includes(kind);
 
 /** Storage key of a route from routeOf(): plain chats keep the bare id so data saved by 1.1 still matches. */
+/** @param {{ kind?: string, id?: string }} [route] */
 export function routeKey({ kind, id } = {}) {
   if (!KEYED.includes(kind) || !id) return null;
   return kind === 'chat' ? id : `${kind}-${id}`;

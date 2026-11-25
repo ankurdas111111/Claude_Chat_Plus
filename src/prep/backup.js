@@ -41,7 +41,12 @@ function stableStringify(v) {
   return JSON.stringify(v) ?? 'null';
 }
 
-/** Concatenate (current first) and drop items with identical JSON; `byId` dedupes by `id` instead (the backup wins). */
+/**
+ * Concatenate (current first) and drop items with identical JSON; `byId` dedupes by `id` instead (the backup wins).
+ * @param {any[]} current
+ * @param {any[]} incoming
+ * @param {{ byId?: boolean, key?: (item: any) => string }} [opts]
+ */
 function concatUnique(current, incoming, { byId = false, key } = {}) {
   const out = new Map();
   for (const item of [...current, ...incoming]) {

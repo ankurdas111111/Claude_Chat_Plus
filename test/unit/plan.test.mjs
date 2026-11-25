@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TRACKS, ALL_TOPICS, TOPIC_BY_ID, PROFILE, emptyPlan, normalizePlan, stateOf, gradeTopic, setNote, dueTopics, nextTopic, trackPct, planPrompt, planMarkdown, mergePlan, EVIDENCE_FOR_GRADE, MAX_SESSIONS } from '../../src/prep/plan.js';
+import { TRACKS, ALL_TOPICS, TOPIC_BY_ID, PROFILE, emptyPlan, normalizePlan, stateOf, gradeTopic, setNote, dueTopics, nextTopic, trackPct, planPrompt, planMarkdown, EVIDENCE_FOR_GRADE, MAX_SESSIONS } from '../../src/prep/plan.js';
 import { CONCEPT_BY_ID } from '../../src/prep/concepts.js';
 import { isLearningKey, mergeLearning } from '../../src/prep/backup.js';
 

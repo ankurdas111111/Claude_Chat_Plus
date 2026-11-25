@@ -219,6 +219,7 @@ export async function readLearnState() {
  * apply it. Returns the stored result (for the card under the reply), or null.
  * `pendingQuizzes` / `turns`: already read by the caller this update (default: read them here).
  */
+/** @param {HTMLElement[]} assistantEls @param {{ pendingQuizzes?: Record<string, any>, turns?: any[] }} [opts] */
 export async function checkGrading(assistantEls, { pendingQuizzes, turns } = {}) {
   const conv = conversation();
   if (!conv) return null;
@@ -392,6 +393,7 @@ const scoredEls = new WeakMap(); // assistant element -> textContent length when
  * scorecard { kind, id, title, scores, first_gap, missed, line } for a toast, or null (nothing new, garbled or absent).
  * `round` / `turns`: already read by the caller this update (default: read them here).
  */
+/** @param {HTMLElement[]} assistantEls @param {{ round?: any, turns?: any[] }} [opts] */
 export async function checkScorecard(assistantEls, { round: known, turns } = {}) {
   const conv = conversation();
   const last = assistantEls[assistantEls.length - 1];

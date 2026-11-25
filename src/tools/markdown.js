@@ -161,6 +161,7 @@ export function allCode(turns) {
 }
 
 export function safeFileName(s, ext) {
+  // eslint-disable-next-line no-control-regex -- control characters are not allowed in file names
   const base = String(s || 'claude-chat').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'claude-chat';
   return `${base}.${ext}`;
 }

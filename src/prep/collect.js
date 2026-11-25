@@ -66,7 +66,7 @@ export function splitTypes(code) {
     for (; pos < m.index; pos += 1) depth += masked[pos] === '{' ? 1 : masked[pos] === '}' ? -1 : 0;
     if (depth !== 0) continue; // nested type
     // Find the type's closing brace.
-    let i = masked.indexOf('{', m.index);
+    const i = masked.indexOf('{', m.index);
     if (i === -1) continue;
     let d = 0;
     let end = -1;

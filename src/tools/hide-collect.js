@@ -30,6 +30,7 @@ const label = (streaming) => (streaming ? 'â‡£ Collecting your code from Claudeâ
 let css = null;
 
 function marker(rows, streaming) {
+  /** @type {HTMLElement & { rows?: Iterable<Element>, update?: (streaming: boolean) => void }} */
   const host = document.createElement(MARK);
   const root = host.attachShadow({ mode: 'open' });
   css ??= new CSSStyleSheet();

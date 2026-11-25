@@ -54,7 +54,7 @@ export const HLD_PROBLEMS = [
   P('ecommerce', 'E-commerce Checkout', 'hard', 'cart, inventory reservation, orders, payments saga'),
 ];
 
-export const HLD_PHASES = [
+export const HLD_PHASES = /** @type {[string, number, string][]} */ ([
   ['Requirements', 5, 'Functional + non-functional, scope, users. Ask before assuming.'],
   ['Estimates', 5, 'DAU, QPS (peak), storage, bandwidth. Use the calculator.'],
   ['API', 5, 'Endpoints or events, request/response, idempotency.'],
@@ -62,7 +62,7 @@ export const HLD_PHASES = [
   ['High-level design', 10, 'Boxes and arrows: clients, LB, services, stores, caches, queues.'],
   ['Deep dive', 10, 'The hardest part the interviewer cares about: scaling, consistency, hot keys.'],
   ['Wrap-up', 5, 'Bottlenecks, failure modes, what you would do next at 10×.'],
-].map(([name, min, hint]) => ({ name, min, hint }));
+]).map(([name, min, hint]) => ({ name, min, hint }));
 
 /** The end-of-round instruction that makes Claude write a machine-readable scorecard (read by scorecard.js). */
 function scorecardInstruction(kind) {

@@ -39,6 +39,10 @@ class Tools {
     this.conceptState = { filter: 'all', query: '', open: null };
     this.interviewState = { section: 'lld' };
     this.planState = {};
+    /** @type {HTMLElement | null} */
+    this.floatToast = null;
+    this.floatTimer = 0;
+    this.toastTimer = 0;
     this.enabled = true;
     this.prompts = DEFAULT_PROMPTS;
     this.bookmarks = [];
@@ -62,12 +66,12 @@ class Tools {
       // Inline-ask replies stream through storage several times a second: none of them concern this panel.
       if (area !== 'local' || Object.keys(changes).every((k) => k.startsWith('ccpHelperReply:'))) return;
       if (changes[PREFS_KEY]) {
-        const p = changes[PREFS_KEY].newValue ?? {};
+        const p = /** @type {any} */ (changes[PREFS_KEY].newValue ?? {});
         this.enabled = p.enabled !== false && p.tools !== false;
         this.sync();
       }
       if (changes[PROMPTS_KEY]) this.prompts = normalizePrompts(changes[PROMPTS_KEY].newValue);
-      if (changes[BOOKMARKS_KEY]) this.bookmarks = changes[BOOKMARKS_KEY].newValue ?? [];
+      if (changes[BOOKMARKS_KEY]) this.bookmarks = /** @type {any[]} */ (changes[BOOKMARKS_KEY].newValue ?? []);
       if (changes.ccpDoubtLinks) this.doubts.refreshRole();
       const learning = [...RERENDER_KEYS, 'ccpKit', 'ccpRound', 'ccpRounds', 'ccpPlan'].some((k) => changes[k]);
       if (!this.panel.hidden && (!['concepts', 'interview', 'plan'].includes(this.tab) || learning)) this.render({ keepScroll: true });
@@ -486,7 +490,7 @@ class Tools {
       if (!groups.has(b.conv)) groups.set(b.conv, []);
       groups.get(b.conv).push(b);
     }
-    const ordered = [...groups.entries()].sort(([a], [b]) => (b === conv) - (a === conv));
+    const ordered = [...groups.entries()].sort(([a], [b]) => Number(b === conv) - Number(a === conv));
     return h(
       'div',
       { class: 'view' },
@@ -640,6 +644,7 @@ class Tools {
     return f?.content ?? '';
   }
 
+  /** @param {{ body: string, title?: string, uses?: number, last?: number }} p @param {{ send?: boolean, selection?: string, input?: string }} [opts] */
   async usePrompt(p, { send = false, selection, input } = {}) {
     if (needsInput(p.body) && input == null) {
       this.openPalette({ pick: p, send });
