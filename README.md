@@ -15,6 +15,7 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 **Compiler** (your JDK, nothing uploaded)
 - **▶ Run** on any Java code block in the chat. Loose statements are wrapped in `Main` with common imports; blocks with several public types still compile; errors point at the block's own lines; input for `System.in`; *Ask Claude why*.
 - Workspace: multi-file editor (CodeMirror 6), Compile / Run / Test, `javac` diagnostics in the editor, stdin, stack-trace links.
+- No suggestions pop up while you type, so you learn the syntax by writing it; <kbd>Ctrl+Space</kbd> still lists names on demand (no snippet code). ⋯ → *Suggest while typing* turns them back on.
 - **Collect**: every Java class written in the chat (yours or Claude's) joins the workspace as one runnable project: one file per type, the latest version wins, no duplicates. The latest version wins: when Claude sends a newer version of a file (usually the fix for your edit), it replaces yours and your version is kept under *References*; while the chat has nothing newer, your edits stand. A class that now has its own file is removed from any other file that also declared it (no *duplicate class* errors from the starter `Main.java`), and after ⇣ Collect, files the complete code no longer uses move to *References* instead of breaking the build. Runs automatically when Claude finishes a message.
 
 **Concepts and mistakes (updated on every answer)**
@@ -38,7 +39,7 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 
 **Chat tools** (☰ or <kbd>Alt+Shift+O</kbd>): outline with search, bookmarks across chats, export (Markdown, all code, JSON), prompt library with a palette on <kbd>Alt+Shift+P</kbd>.
 
-**Ask about your own code, inline** (workspace): select code in the editor or text in the Output panel → **✦ Ask** (or <kbd>⌘/Ctrl+Shift+K</kbd>) → pick *Explain · Why error? · Improve · Complexity · Hint only* or type a question. The answer streams into a card next to your code; follow-ups continue in the same card. The question goes to a separate **code-helper chat** (one per lesson, in a minimised window, listed in your claude.ai history), never to the lesson chat. *Show helper chat* opens the whole conversation.
+**Ask about your own code, inline** (workspace): select code in the editor or text in the Output panel → **✦ Ask** (or <kbd>⌘/Ctrl+Shift+K</kbd>) → pick *Explain · Why error? · Improve · Complexity · Hint only* or type a question. The answer streams into a card next to your code; follow-ups continue in the same card. The card stays inside the window as the answer grows; drag it by its header (or <kbd>Alt</kbd>+arrows) and later cards open where you left it. The question goes to a separate **code-helper chat** (one per lesson, in a minimised window, listed in your claude.ai history), never to the lesson chat. *Show helper chat* opens the whole conversation.
 
 **Study from selections**: select text in an answer → *Ask for: Simpler · Java example · LLD angle · Interview Q · Common mistake* (sent to the doubts chat), or **Save** the passage with a note. Export → *Study notes .md* (saved passages + review-notebook mistakes) or *Anki deck .csv* (File → Import in Anki, no settings to change).
 

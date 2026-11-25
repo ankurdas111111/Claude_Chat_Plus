@@ -27000,7 +27000,7 @@ public void \${update}() {
     H$ = Rs.map((i) =>
       K(i.body, { label: i.prefix, detail: i.label, type: "text", boost: 2 }),
     );
-  function K$(i) {
+  function K$(i, sug = () => !0) {
     return (e) => {
       let t = e.matchBefore(/[\w$]+/);
       if (!t || (t.from === t.to && !e.explicit)) return null;
@@ -27017,7 +27017,7 @@ public void \${update}() {
           r.push({ label: o, type: /^[A-Z]/.test(o) ? "class" : "variable" }));
       return {
         from: t.from,
-        options: [...H$, ...n, ...r],
+        options: [...(sug() ? H$ : []), ...n, ...r],
         validFor: /^[\w$]*$/,
       };
     };
@@ -27058,6 +27058,7 @@ public void \${update}() {
     fontSize: e = 14,
     folding: t = !0,
     wrap: xw = !0,
+    suggest: xsg = !1,
     callbacks: n = {},
   }) {
     let s = new Map(),
@@ -27068,7 +27069,9 @@ public void \${update}() {
       c = new Ge(),
       h = new Ge(),
       xc = new Ge(),
-      d = { fontSize: e, folding: t, wrap: xw },
+      xs = new Ge(),
+      xAc = (on) => Kp({ override: [K$(f, () => d.suggest)], activateOnTyping: on, maxRenderedOptions: 30 }),
+      d = { fontSize: e, folding: t, wrap: xw, suggest: xsg },
       // Re-indent the whole file with the Java language's rules, keeping the cursor on its line.
       xf = (b) => {
         let y = b.state.selection.main.head,
@@ -27107,7 +27110,7 @@ public void \${update}() {
         Y.tabSize.of(4),
         YO(),
         Gp(),
-        Kp({ override: [K$(f)], activateOnTyping: !0, maxRenderedOptions: 30 }),
+        xs.of(xAc(d.suggest)),
         Fu(),
         sm(),
         rm({ top: !0 }),
@@ -27181,7 +27184,8 @@ public void \${update}() {
           (a = !1),
           O.dispatch({ effects: c.reconfigure(As(d.fontSize)) }),
           O.dispatch({ effects: h.reconfigure(d.folding ? Jr() : []) }),
-          O.dispatch({ effects: xc.reconfigure(d.wrap ? xWrap : []) }));
+          O.dispatch({ effects: xc.reconfigure(d.wrap ? xWrap : []) }),
+          O.dispatch({ effects: xs.reconfigure(xAc(d.suggest)) }));
       },
       current: () => o,
       has: (b) => s.has(b),
@@ -27281,6 +27285,9 @@ public void \${update}() {
       },
       setWrap(b) {
         ((d.wrap = b), O.dispatch({ effects: xc.reconfigure(b ? xWrap : []) }));
+      },
+      setSuggest(b) {
+        ((d.suggest = !!b), O.dispatch({ effects: xs.reconfigure(xAc(d.suggest)) }));
       },
       format: () => (xf(O), O.focus()),
       openSearch: () => ws(O),
@@ -28561,13 +28568,17 @@ ${qe(s)}
             title: "More: compare, snippets, format, wrap",
             "aria-haspopup": "menu",
             "aria-expanded": "false",
-            onClick: (o) => ((s.checked = this.ctx.prefs.wrapLines !== !1), this.toggleMenu(e, o)),
+            onClick: (o) => ((s.checked = this.ctx.prefs.wrapLines !== !1), (sg.checked = this.ctx.prefs.suggestTyping === !0), this.toggleMenu(e, o)),
           }, "\u22EF"),
           n = (o, a, l) =>
             m("button", { type: "button", role: "menuitem", class: "menu-item", onClick: () => (this.hideMenu(e), l()) }, m("strong", {}, o), m("span", {}, a)),
           s = m("input", {
             type: "checkbox",
             onChange: () => (this.ctx.savePrefs({ wrapLines: s.checked }), this.editor?.setWrap?.(s.checked)),
+          }),
+          sg = m("input", {
+            type: "checkbox",
+            onChange: () => (this.ctx.savePrefs({ suggestTyping: sg.checked }), this.editor?.setSuggest?.(sg.checked)),
           });
         (e.append(
           n("Format code", "Re-indent this file (Shift+Alt+F)", () => this.editor?.format?.()),
@@ -28575,6 +28586,7 @@ ${qe(s)}
           n("Insert snippet", "Java patterns and idioms (Ctrl+Shift+P)", () => this.openSnippets()),
           m("div", { class: "menu-sep" }),
           m("label", { class: "menu-check" }, s, " Wrap long lines"),
+          m("label", { class: "menu-check", title: "Off: nothing pops up while you type. Ctrl+Space still lists names on demand." }, sg, " Suggest while typing"),
         ),
           (this.moreMenu = e),
           (e.cxToggle = t));
@@ -28721,6 +28733,7 @@ ${qe(s)}
             fontSize: this.ctx.prefs.fontSize,
             folding: this.ctx.prefs.folding,
             wrap: this.ctx.prefs.wrapLines !== !1,
+            suggest: this.ctx.prefs.suggestTyping === !0,
             callbacks: e,
           });
         } catch (t) {
@@ -28770,6 +28783,7 @@ ${qe(s)}
         (this.editor?.setFontSize(e.fontSize),
           this.editor?.setFolding(e.folding),
           this.editor?.setWrap?.(e.wrapLines !== !1),
+          this.editor?.setSuggest?.(e.suggestTyping === !0),
           (this.explorer.hidden = !e.explorer),
           this.filesBtn.setAttribute("aria-pressed", String(e.explorer)),
           (this.bottom.hidden = !e.bottomPanel),

@@ -102,7 +102,34 @@ await check('inline ask: a follow-up reuses the helper chat, no intro, answer ap
   assert(!(await page.evaluate(() => window.__sent ?? [])).length, 'lesson chat got the follow-up');
   const leftovers = await sw.evaluate(async () => Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith('ccpHelperReply:')));
   assert(!leftovers.length, `reply keys left behind: ${leftovers}`);
-  await card.locator('.ia-x').click();
+});
+
+await check('inline ask: the card stays on screen as answers grow, drags by its header, and cannot be dragged off screen', async () => {
+  const card = ws.locator('.ia-card');
+  try {
+  const vp = page.viewportSize();
+  const inside = (b) => b.x >= 11 && b.y >= 11 && b.x + b.width <= vp.width - 11 && b.y + b.height <= vp.height - 11;
+  const before = await card.boundingBox();
+  assert(inside(before), `card runs off screen after two answers: ${JSON.stringify(before)} in ${vp.width}x${vp.height}`);
+  const head = await card.locator('.ia-head .where').boundingBox();
+  const grabX = head.x + 20, grabY = head.y + head.height / 2;
+  await page.mouse.move(grabX, grabY);
+  await page.mouse.down();
+  await page.mouse.move(340, 220, { steps: 8 });
+  await page.mouse.up();
+  const moved = await card.boundingBox();
+  const wantX = 340 - (grabX - before.x), wantY = 220 - (grabY - before.y);
+  assert(Math.abs(moved.x - wantX) < 6 && Math.abs(moved.y - wantY) < 6, `drag: card at ${moved.x},${moved.y}, expected ${wantX},${wantY}`);
+  const head2 = await card.locator('.ia-head .where').boundingBox();
+  await page.mouse.move(head2.x + 20, head2.y + head2.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(vp.width - 2, vp.height - 2, { steps: 8 });
+  await page.mouse.up();
+  assert(inside(await card.boundingBox()), `dragged off screen: ${JSON.stringify(await card.boundingBox())}`);
+  } finally {
+    // close it even when an assertion failed, so the open card cannot block the editor for later checks
+    if (await card.isVisible().catch(() => false)) await card.locator('.ia-x').click();
+  }
 });
 
 await check('inline ask: if the helper window was used for another chat, nothing is sent there; the helper chat reopens', async () => {

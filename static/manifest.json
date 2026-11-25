@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Claude Chat Plus: Java, LLD & System Design Workspace",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Learn in claude.ai: readable chat, answer Claude's questions inline, local Java compiler, LLD & system design tools.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAx/HTBkI7CZgHuknRcgGi0qrybhFitf/RooJTtUNVuAHVLkEoDfVzM49ITqH14qGcEE7np65TZMLdag/8FOM98tbnqs/h/1yizgt9iubT9hNAm3GvOxqS1MBoFvajxKOat0dG2EkkTTlwALBI9l/vZkV9IVUzao2EAd8Oq3hXyopuJdptLBdXldRTOPGgQfyM6AqV4ZMknrn/0Ppq8H0vW9tbVb01z1Iv4scZTnF+xQ+FhE9OjHRAfKHOF8aV8G4uoF/UITSfSm9cyA9pCZW+QSPQzS5uBHaFaKRHQTbsHFEQIcxqjQLyJuUcpAB0kWIDSVcDPyWztG5cjs2wDq7pUwIDAQAB",
   "permissions": [

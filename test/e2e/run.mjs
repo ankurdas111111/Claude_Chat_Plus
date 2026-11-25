@@ -396,6 +396,43 @@ await check('editor: Format re-indents the file, toolbar fits on one row, design
   assert(!(await ws.locator('#tab-hld').isVisible()), 'System design tab should hide for non-HLD work');
 });
 
+await check('editor: no suggestions while typing by default; Ctrl+Space lists names only; the ⋯ option turns typing suggestions on', async () => {
+  const tip = ws.locator('.cm-tooltip-autocomplete');
+  const typeAtEnd = async (text) => {
+    await ws.locator('.cm-content').first().click();
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type(text, { delay: 40 });
+    await page.waitForTimeout(400);
+  };
+  await typeAtEnd('Has');
+  assert(!(await tip.isVisible()), 'suggestions popped up while typing with the option off');
+  await page.keyboard.press('Control+Space');
+  await tip.waitFor({ timeout: 3000 });
+  const listed = await tip.innerText();
+  assert(/HashMap/.test(listed), `Ctrl+Space did not list HashMap: ${listed.slice(0, 200)}`);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace');
+  await page.keyboard.type('ma', { delay: 40 });
+  await page.keyboard.press('Control+Space');
+  await tip.waitFor({ timeout: 3000 });
+  assert(!/Map \(HashMap\)/.test(await tip.innerText()), 'snippet bodies offered while the option is off');
+  await page.keyboard.press('Escape');
+  // turn it on: typing opens the list again (and the snippet is back)
+  await ws.locator('button[aria-haspopup="menu"]').first().click();
+  await ws.locator('.more-menu label', { hasText: 'Suggest while typing' }).click();
+  await page.keyboard.press('Escape');
+  await typeAtEnd('ma');
+  await tip.waitFor({ timeout: 3000 });
+  assert(/Map \(HashMap\)/.test(await tip.innerText()), 'snippet missing with the option on');
+  await page.keyboard.press('Escape');
+  // back off for the rest of the suite, and leave the file as Format left it
+  await ws.locator('button[aria-haspopup="menu"]').first().click();
+  await ws.locator('.more-menu label', { hasText: 'Suggest while typing' }).click();
+  await page.keyboard.press('Escape');
+  for (let k = 0; k < 6; k++) await page.keyboard.press('Backspace');
+});
+
 await check('collect: asks Claude for the full code, loads the reply as one runnable project and compiles it', async () => {
   const n = (await page.evaluate(() => window.__sent ?? [])).length;
   await ws.locator('button', { hasText: 'Collect' }).first().click();

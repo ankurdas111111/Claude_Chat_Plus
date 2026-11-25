@@ -16,7 +16,9 @@ const CSS = `
 .ia-card { position: fixed; z-index: 31; width: min(480px, calc(100vw - 24px)); max-height: min(62vh, 560px); display: flex; flex-direction: column; border-radius: 12px; border: 1px solid var(--ia-border); background: var(--ia-bg); color: var(--ia-text); box-shadow: 0 12px 36px rgba(0,0,0,.28); font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; animation: ia-in 140ms ease-out; }
 @keyframes ia-in { from { opacity: 0; transform: translateY(4px); } }
 @media (prefers-reduced-motion: reduce) { .ia-card { animation: none; } }
-.ia-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 6px 12px; border-bottom: 1px solid var(--ia-border); }
+.ia-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 6px 12px; border-bottom: 1px solid var(--ia-border); cursor: grab; touch-action: none; user-select: none; }
+.ia-card.ia-dragging, .ia-card.ia-dragging .ia-head { cursor: grabbing; user-select: none; }
+.ia-card.ia-dragging { box-shadow: 0 18px 48px rgba(0,0,0,.36); }
 .ia-head .where { flex: 1; min-width: 0; font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ia-head .where small { font-weight: 400; color: var(--ia-muted); }
 .ia-x { border: 0; background: none; color: var(--ia-muted); font-size: 15px; line-height: 1; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
@@ -53,6 +55,59 @@ function place(node, rect, gap = 8) {
   const below = rect.bottom + gap + height <= innerHeight;
   node.style.left = `${Math.max(12, Math.min(rect.left, innerWidth - width - 12))}px`;
   node.style.top = `${Math.min(Math.max(12, below ? rect.bottom + gap : rect.top - height - gap), Math.max(12, innerHeight - height - 12))}px`;
+}
+
+/**
+ * Keep a fixed element (already given an inline left/top) fully inside the window, 12px margin. Reads the
+ * inline values, not the on-screen rect, which includes the open animation's 4px offset.
+ */
+function keepOnScreen(node) {
+  node.style.left = `${Math.max(12, Math.min(parseFloat(node.style.left), innerWidth - node.offsetWidth - 12))}px`;
+  node.style.top = `${Math.max(12, Math.min(parseFloat(node.style.top), innerHeight - node.offsetHeight - 12))}px`;
+}
+
+// Where you last dragged a card to (this page only): the next card opens there instead of at the selection.
+let dragged = null;
+
+/** Drag `card` by `handle` (buttons in the handle still click); Alt+arrow keys move it 24px. */
+function makeDraggable(card, handle) {
+  const remember = () => (dragged = { left: card.style.left, top: card.style.top });
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    e.preventDefault();
+    const dx = e.clientX - parseFloat(card.style.left);
+    const dy = e.clientY - parseFloat(card.style.top);
+    card.classList.add('ia-dragging');
+    // Moves are followed on the window, not through pointer capture: capture on this shadow-DOM header
+    // inside the pointer-events:none workspace host does not reliably take (seen in the e2e run), and the
+    // window sees every move and release wherever the pointer goes on the page.
+    const move = (ev) => {
+      card.style.left = `${ev.clientX - dx}px`;
+      card.style.top = `${ev.clientY - dy}px`;
+      keepOnScreen(card);
+    };
+    const drag = new AbortController();
+    const end = () => {
+      drag.abort();
+      card.classList.remove('ia-dragging');
+      remember();
+    };
+    const opts = { capture: true, signal: drag.signal };
+    addEventListener('pointermove', move, opts);
+    addEventListener('pointerup', end, opts);
+    addEventListener('pointercancel', end, opts);
+    addEventListener('blur', end, opts);
+  });
+  card.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24] }[e.key];
+    // Not inside the question box: there Alt+arrow moves the caret by word (macOS).
+    if (!step || !e.altKey || e.target.closest('input')) return;
+    e.preventDefault();
+    card.style.left = `${parseFloat(card.style.left) + step[0]}px`;
+    card.style.top = `${parseFloat(card.style.top) + step[1]}px`;
+    keepOnScreen(card);
+    remember();
+  });
 }
 
 /**
@@ -144,15 +199,21 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
     const card = h(
       'section',
       { class: 'ia-card', role: 'dialog', 'aria-label': `Ask Claude about ${where}` },
-      h('div', { class: 'ia-head' }, h('span', { class: 'where' }, `✦ ${where}`, h('small', {}, range), h('small', {}, ' · answered here, not in your chat')), h('button', { type: 'button', class: 'ia-x', title: 'Close (Esc)', 'aria-label': 'Close', onClick: () => close() }, '✕')),
+      h('div', { class: 'ia-head', title: 'Drag to move (or Alt+arrow keys)' }, h('span', { class: 'where' }, `✦ ${where}`, h('small', {}, range), h('small', {}, ' · answered here, not in your chat')), h('button', { type: 'button', class: 'ia-x', title: 'Close (Esc)', 'aria-label': 'Close', onClick: () => close() }, '✕')),
       chips,
       body,
       h('div', { class: 'ia-foot' }, input, send),
     );
     let asked = 0;
     let active = null; // the question being answered: { cancel }
+    // The card opens small and grows as the answer streams in: keep it inside the window as it grows
+    // (and when the window shrinks), so its bottom never runs off screen.
+    const fit = () => keepOnScreen(card);
+    const grow = new ResizeObserver(fit);
     const close = () => {
       active?.cancel();
+      grow.disconnect();
+      removeEventListener('resize', fit);
       card.remove();
       editor.focus?.();
     };
@@ -169,7 +230,14 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
     });
     send.addEventListener('click', () => ask(input.value));
     root.append(card);
-    place(card, rect);
+    if (dragged) {
+      card.style.left = dragged.left;
+      card.style.top = dragged.top;
+      fit();
+    } else place(card, rect);
+    makeDraggable(card, card.querySelector('.ia-head'));
+    grow.observe(card);
+    addEventListener('resize', fit);
     input.focus();
 
     async function ask(question, label) {
