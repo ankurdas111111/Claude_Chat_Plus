@@ -22,6 +22,21 @@ function chain(el, depth = 5) {
   return out;
 }
 
+/** What the Markdown export made of an answer, without its words: how many of each kind of block. */
+function markdownShape(md) {
+  const text = String(md ?? '');
+  const lines = text.split('\n');
+  const count = (re) => lines.filter((l) => re.test(l)).length;
+  return {
+    characters: text.length,
+    headings: count(/^#{1,6} /),
+    codeBlocks: Math.floor(count(/^```/) / 2),
+    listItems: count(/^\s*(?:[-*+]|\d+\.) /),
+    tableRows: count(/^\|.*\|\s*$/),
+    quotes: count(/^> /),
+  };
+}
+
 function outline(root, max = 60) {
   const out = [];
   const walk = (el, depth) => {
@@ -192,7 +207,9 @@ export async function selfCheck(api, { save = true } = {}) {
       lastAnswerTree: lastClaude ? outline(lastClaude.el) : null,
       codeBlockSiblings: firstPre ? [...(firstPre.parentElement?.parentElement?.children ?? [])].map((c) => `${c.tagName.toLowerCase()} "${c.textContent.trim().slice(0, 30)}"`) : null,
     },
-    lastAnswerMarkdown: md.slice(0, 4000),
+    // The shape of the last answer as the Markdown export reads it, not its words: the report is meant to be
+    // shared when something breaks, and conversation text does not belong in it.
+    lastAnswerShape: markdownShape(md),
   };
   if (save) download('claude-chat-plus-check.json', JSON.stringify(report, null, 2), 'application/json');
   return report;

@@ -82,7 +82,8 @@ function render(node, ctx) {
     case 'A': {
       const t = inlineText(node, ctx).trim();
       const href = node.getAttribute?.('href') ?? '';
-      return href && !href.startsWith('javascript:') && t ? `[${t}](${href})` : t;
+      // Script-carrying URL schemes never become links in an exported file (any case, leading spaces).
+      return href && !/^\s*(?:javascript|data|vbscript):/i.test(href) && t ? `[${t}](${href})` : t;
     }
     case 'CODE': {
       if (ctx.pre) return node.textContent;

@@ -27741,6 +27741,17 @@ public void \${update}() {
     return nk[i] ?? null;
   }
   async function cd(i) {
+    if (
+      ["run", "test", "cases"].includes(i?.action) &&
+      navigator.userActivation &&
+      !navigator.userActivation.isActive
+    )
+      return {
+        ok: !1,
+        state: "error",
+        error:
+          "Running code needs your own click or key press. Press Run again.",
+      };
     try {
       return (
         (await chrome.runtime.sendMessage({ type: "runner", request: i })) ?? {
@@ -32038,12 +32049,13 @@ ${n}`;
     return { data: e, counts: t, version: Number(i.version) || 1 };
   }
   async function Vb(i, e = "merge") {
-    let { data: t, counts: n, version: v } = Sd(i);
+    let { data: t, counts: n, version: v } = Sd(i),
+      stale = [];
     if (e === "replace") {
-      let { value: r } = await zi(null),
-        // A version-1 backup has no learning history: replacing must not wipe the history on this browser.
-        o = Object.keys(r).filter((a) => da.some((l) => l.test(a)) && (v >= 2 || !isLearningKey(a)));
-      o.length && (await Lb(o));
+      let { value: r } = await zi(null);
+      // A version-1 backup has no learning history: replacing must not wipe the history on this browser.
+      // Removed only after the backup has been written (below), so a failed write loses nothing.
+      stale = Object.keys(r).filter((a) => da.some((l) => l.test(a)) && (v >= 2 || !isLearningKey(a)) && !(a in t));
     } else {
       if (t.mistakes) {
         let r = await yd(),
@@ -32059,8 +32071,9 @@ ${n}`;
     }
     if (!(await fa(t)))
       throw new Error(
-        "Could not write the backup into browser storage (it may be full).",
+        "Could not write the backup into browser storage (it may be full). Nothing was changed.",
       );
+    stale.length && (await Lb(stale));
     return n;
   }
   async function Bb(i) {
@@ -34489,8 +34502,12 @@ ${c.content}`,
           this.panel.hidden || (await this.openPanel({ focus: !1 })));
       }
       checkSuggestion() {
+        if (!this.panel.hidden || document.querySelector('[data-is-streaming="true"]')) {
+          this.suggest.hidden = !0;
+          return;
+        }
         let e = pd();
-        if (!this.panel.hidden || !e) {
+        if (!e) {
           this.suggest.hidden = !0;
           return;
         }
@@ -35008,13 +35025,28 @@ button.primary { border-color: #c15f3c; color: #b4532f; font-weight: 600; }
       Nk(r, n),
       Zd(i));
   }
+  var cxDecorated = new WeakMap();
   function O0(i, e) {
+    let sig = JSON.stringify(i),
+      turns = document.querySelectorAll(nP),
+      live = turns[turns.length - 1] ?? null;
     (Vk(),
       (document.querySelector("main") ?? document.body)
         .querySelectorAll("pre")
         .forEach((n) => {
           try {
+            let bar = n.previousElementSibling,
+              gutter = n.querySelector(`:scope > ${Td}`);
+            if (
+              cxDecorated.get(n) === sig &&
+              !(live && live.contains(n)) &&
+              bar?.shadowRoot &&
+              bar.tagName.toLowerCase() === ya &&
+              gutter?.shadowRoot
+            )
+              return;
             Fk(n, i, e);
+            cxDecorated.set(n, sig);
           } catch (s) {
             console.warn(
               "[Claude Java IDE] Could not decorate a code block:",
@@ -35703,17 +35735,28 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
     let n = ye.getBoundingClientRect().height || 30;
     ye.style.top = `${Math.round(t.top - n - 8)}px`;
   }
+  var cxScroller = null;
   function cxAtBottom() {
-    let i = [...document.querySelectorAll(nP)].pop() ?? document.querySelector("main");
-    for (let e = i; e && e !== document.documentElement; e = e.parentElement) {
-      let t = getComputedStyle(e).overflowY;
-      if ((t === "auto" || t === "scroll") && e.scrollHeight > e.clientHeight + 10)
-        return e.scrollHeight - e.scrollTop - e.clientHeight < 140;
+    if (!cxScroller || !cxScroller.isConnected || cxScroller.scrollHeight <= cxScroller.clientHeight + 10) {
+      cxScroller = null;
+      let all = document.querySelectorAll(nP),
+        i = all[all.length - 1] ?? document.querySelector("main");
+      for (let e = i; e && e !== document.documentElement; e = e.parentElement) {
+        let t = getComputedStyle(e).overflowY;
+        if ((t === "auto" || t === "scroll") && e.scrollHeight > e.clientHeight + 10) {
+          cxScroller = e;
+          break;
+        }
+      }
     }
-    let e = document.scrollingElement;
+    let e = cxScroller ?? document.scrollingElement;
     return !e || e.scrollHeight - e.scrollTop - e.clientHeight < 140;
   }
-  function Ys() {
+  function Ys(ev) {
+    if (!ye) return;
+    // Scrolling inside the extension's own panels (workspace editor, tools panel) cannot move the bar.
+    let t = ev?.target;
+    if (t && t.nodeType === 1 && (t.id === TP || t.id === "ccp-tools-host" || t.tagName.startsWith("CX-"))) return;
     Rd || (Rd = requestAnimationFrame(kP));
   }
   function k0(i, e, t) {

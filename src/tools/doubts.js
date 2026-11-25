@@ -3,7 +3,8 @@
 // lesson <-> doubts-chat link; this file is the page side.
 import { h } from './dom.js';
 import { recordDoubt } from './learn.js';
-import { conversationKey } from './route.js';
+import { conversationKey, routeOf } from './route.js';
+import { acceptsDelivery } from '../prep/helper-rules.js';
 import { LENSES } from '../prep/study.js';
 
 export const DOUBT_CSS = `
@@ -50,7 +51,7 @@ export class Doubts {
     window.addEventListener('scroll', () => this.hidePop(), true);
     chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       if (msg?.type === 'doubt:deliver') {
-        this.deliver(msg.text).then(reply, (e) => reply({ ok: false, error: e.message }));
+        this.deliver(msg.text, msg).then(reply, (e) => reply({ ok: false, error: e.message }));
         return true;
       }
       return false;
@@ -174,11 +175,18 @@ export class Doubts {
   }
 
   /** In the doubts window: put the doubt in Claude's box and send it. */
-  async deliver(text) {
+  /**
+   * @param {string} text
+   * @param {{ doubtConv?: string | null, lesson?: string }} [expect] which chat the background expects this tab to show
+   */
+  async deliver(text, expect = {}) {
     for (let i = 0; i < 40 && !document.querySelector('div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"]'); i += 1) await new Promise((r) => {
         setTimeout(r, 250);
       });
     if (/^\/login/.test(location.pathname)) return { ok: false, error: 'The doubts window is asking you to sign in to claude.ai. Sign in there, then ask again.' };
+    // Never type a doubt into some other chat this window was moved to while it loaded.
+    if ('doubtConv' in expect && !acceptsDelivery(routeOf(location.pathname), { helperConv: expect.doubtConv ?? undefined }, expect.lesson ?? null))
+      return { ok: false, error: 'The doubts window shows another chat now, so the doubt was not typed there. Ask again to open your doubts chat.' };
     await this.api.insert(text);
     const sent = await this.api.send();
     if (sent) {

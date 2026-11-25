@@ -89,3 +89,36 @@ test('run still works with the shared execute()', { skip: !classes }, async () =
   const r = await call({ action: 'run', files: [SUM], stdin: '2\n4 5\n' });
   assert.equal(r.run.stdout.trim(), '9');
 });
+
+const SPIN = { name: 'Main.java', content: 'public class Main { public static void main(String[] a) { while (true) { } } }' };
+
+test('a program that never reads a large input still times out (input is written off the main thread)', { skip: !classes }, async () => {
+  const started = Date.now();
+  const r = await call({ action: 'run', files: [SPIN], stdin: 'x'.repeat(512 * 1024), timeoutMs: 1000 });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.run.timedOut, true);
+  assert.ok(Date.now() - started < 15000, `took ${Date.now() - started} ms`);
+});
+
+test('class names that the java launcher would read as options are refused', { skip: !classes }, async () => {
+  for (const mainClass of ['-XX:+PrintFlagsFinal', '@args', '-agentpath:/tmp/x.dylib', 'a..b']) {
+    const r = await call({ action: 'run', files: [SUM], mainClass, stdin: '0' });
+    assert.equal(r.ok, false, mainClass);
+    assert.match(r.error, /Invalid main class name/);
+  }
+  const t = await call({ action: 'test', files: [SUM], tests: ['-version'] });
+  assert.equal(t.ok, false);
+  assert.match(t.error, /Invalid test class name/);
+  assert.equal((await call({ action: 'run', files: [SUM], mainClass: 'Main', stdin: '1\n7\n' })).run.stdout.trim(), '7');
+});
+
+test('one reply stays under the 1 MB native-messaging limit: big outputs are trimmed, then cases are skipped', { skip: !classes }, async () => {
+  const LOUD = { name: 'Main.java', content: 'public class Main { public static void main(String[] a) { String s = "é".repeat(4000); for (int i = 0; i < 40; i++) { System.out.println(s); System.err.println(s); } } }' };
+  const r = await call({ action: 'cases', files: [LOUD], cases: Array.from({ length: 50 }, () => ({ stdin: '' })) });
+  assert.equal(r.ok, true, r.error);
+  const size = Buffer.byteLength(JSON.stringify(r), 'utf8');
+  assert.ok(size < 1024 * 1024, `reply is ${size} bytes`);
+  assert.equal(r.cases.length, 50);
+  assert.ok(r.cases.some((c) => c.skipped && /limits a reply to 1 MB/.test(c.stderr)), 'later cases are skipped with a reason');
+  assert.equal(r.cases[0].exitCode, 0, 'the first cases still ran');
+});

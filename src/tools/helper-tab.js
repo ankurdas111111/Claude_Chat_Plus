@@ -121,18 +121,22 @@ function streamReply(id, before, onDone) {
     const el = assistants().pop()?.el; // gone if the page navigated meanwhile: report what was read
     finish({ done: true, markdown: el ? toMarkdown(el) : last });
   };
+  let reply = null; // the answer's element, found once (not re-found on every streamed character)
   const check = (records = []) => {
     if (Date.now() - started > MAX_MS) return finish({ done: true, markdown: last, error: last ? null : 'Claude did not answer in 5 minutes.' });
     // Until the reply exists only added nodes or the streaming flag can matter; text edits cannot.
     if (!replied && records.length && !records.some((r) => r.type === 'attributes' || r.addedNodes?.length)) return;
-    const list = assistants();
-    if (list.length <= before) return;
+    if (!reply?.isConnected) {
+      const list = assistants();
+      if (list.length <= before) return;
+      reply = list[list.length - 1].el;
+    }
     replied = true;
     clearTimeout(quiet);
     // Finished = not streaming and no change for a moment (claude.ai flips the flag before the last paint).
     if (!isStreaming()) quiet = setTimeout(final, 700);
     if (Date.now() - lastWrite < WRITE_EVERY_MS) return; // final() re-reads the whole answer, so nothing is lost
-    const md = toMarkdown(list[list.length - 1].el);
+    const md = toMarkdown(reply);
     if (md === last) return;
     last = md;
     lastWrite = Date.now();

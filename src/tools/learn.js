@@ -32,13 +32,16 @@ const MAX_ROUNDS = BACKUP_KEYS.ccpRounds.cap; // per problem
 const DEDUPE_MS = 10 * 60 * 1000;
 
 let queue = Promise.resolve();
-/** Serialise read-modify-write on storage (several events can arrive together). */
+/**
+ * Serialise read-modify-write on storage (several events can arrive together). A failed read writes nothing:
+ * the history is never replaced by `fn(fallback)` because one read failed.
+ */
 function update(key, fallback, fn) {
   const run = queue.then(async () => {
-    const cur = await store.get(key, fallback);
+    const cur = await store.read(key, fallback);
     const next = fn(cur);
-    if (next !== cur) await store.set(key, next); // fn returns the same object when nothing changed
-    return next;
+    if (next !== cur && !(await store.set(key, next))) console.warn(`[Claude Chat Plus] Could not save ${key}: browser storage is unavailable or full.`);
+    return next; // fn returns the same object when nothing changed
   });
   queue = run.catch(() => {});
   return run;

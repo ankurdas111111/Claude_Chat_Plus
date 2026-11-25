@@ -5,7 +5,7 @@ import { DEFAULT_PROMPTS, PROMPTS_KEY, normalizePrompts, fillPrompt, needsInput,
 import { listTurns, headings, reveal, conversationId, conversationTitle, isChatPage, isDarkPage, isStreaming, download, copyText } from './page.js';
 import { conversationPath } from './route.js';
 import { CSS } from './style.js';
-import { h, store } from './dom.js';
+import { h, store, extensionAlive } from './dom.js';
 import { Doubts, DOUBT_CSS } from './doubts.js';
 import { renderConcepts, quizPrompt } from './concepts-view.js';
 import { checkGrading, checkScorecard, readLearnState, recordSeen, recordDoubt, recordEvidence } from './learn.js';
@@ -23,6 +23,23 @@ const BOOKMARKS_KEY = 'ccpBookmarks';
 const MAX_BOOKMARKS = BACKUP_KEYS[BOOKMARKS_KEY].cap; // the backup merge keeps the same number
 const PREFS_KEY = 'chatPrefs';
 const JUMP_KEY = 'ccpJump';
+// Learning records the Concepts / Interview / Plan views draw from.
+const LEARNING_KEYS = [...RERENDER_KEYS, 'ccpKit', 'ccpRound', 'ccpRounds', 'ccpPlan'];
+/** The storage keys each tab shows: an open tab re-renders only when one of these changes. */
+const TAB_KEYS = {
+  plan: ['ccpPlan'],
+  concepts: LEARNING_KEYS,
+  interview: LEARNING_KEYS,
+  outline: [BOOKMARKS_KEY],
+  prompts: [PROMPTS_KEY],
+  bookmarks: [BOOKMARKS_KEY],
+  export: [],
+};
+/** A mutation that only adds or removes the extension's own page elements (code toolbars, quiz and run cards). */
+const ownInsert = (r) => {
+  const nodes = [...r.addedNodes, ...r.removedNodes];
+  return nodes.length > 0 && nodes.every((n) => n.nodeType === 1 && /** @type {Element} */ (n).tagName.startsWith('CX-'));
+};
 
 export function startTools(api) {
   if (document.getElementById('ccp-tools-host')) return null;
@@ -73,19 +90,22 @@ class Tools {
       if (changes[PROMPTS_KEY]) this.prompts = normalizePrompts(changes[PROMPTS_KEY].newValue);
       if (changes[BOOKMARKS_KEY]) this.bookmarks = /** @type {any[]} */ (changes[BOOKMARKS_KEY].newValue ?? []);
       if (changes.ccpDoubtLinks) this.doubts.refreshRole();
-      const learning = [...RERENDER_KEYS, 'ccpKit', 'ccpRound', 'ccpRounds', 'ccpPlan'].some((k) => changes[k]);
-      if (!this.panel.hidden && (!['concepts', 'interview', 'plan'].includes(this.tab) || learning)) this.render({ keepScroll: true });
+      if (!this.panel.hidden && (TAB_KEYS[this.tab] ?? []).some((k) => changes[k])) this.render({ keepScroll: true });
     });
     let timer = null;
-    new MutationObserver((records) => {
-      if (records.every((r) => this.host.contains(r.target) || r.target === this.host)) return;
+    this.observer = new MutationObserver((records) => {
+      if (!extensionAlive()) return this.retire();
+      if (records.every((r) => this.host.contains(r.target) || r.target === this.host || ownInsert(r))) return;
       clearTimeout(timer);
       timer = setTimeout(() => this.onPageChange(), 400);
-    }).observe(document.body, { childList: true, subtree: true });
+    });
+    this.observer.observe(document.body, { childList: true, subtree: true });
     window.addEventListener('keydown', (e) => this.onKey(e), true);
-    setInterval(() => this.syncShift(), 1000);
-    // The system-design round guide shows elapsed minutes: refresh it while it is on screen.
-    setInterval(() => !this.panel.hidden && this.tab === 'interview' && this.interviewState.section === 'hld' && this.render({ keepScroll: true }), 30000);
+    this.intervals = [
+      setInterval(() => (extensionAlive() ? this.syncShift() : this.retire()), 1000),
+      // The system-design round guide shows elapsed minutes: refresh it while it is on screen.
+      setInterval(() => !this.panel.hidden && this.tab === 'interview' && this.interviewState.section === 'hld' && this.render({ keepScroll: true }), 30000),
+    ];
     this.sync();
     this.resumeJump();
   }
@@ -151,6 +171,28 @@ class Tools {
     this.host.toggleAttribute('data-shift', !!panel && !panel.hidden);
   }
 
+  /**
+   * The extension was updated or reloaded while this tab stayed open: every chrome.* call now throws. Stop all
+   * work (observer, timers, shortcuts) and say how to get the tools back, once.
+   */
+  retire() {
+    if (this.retired) return;
+    this.retired = true;
+    this.observer?.disconnect();
+    for (const id of this.intervals ?? []) clearInterval(id);
+    this.panel.hidden = true;
+    this.palette.hidden = true;
+    this.fab.hidden = true;
+    this.host.shadowRoot.append(
+      h(
+        'div',
+        { class: 'toast float warn retired', role: 'alert' },
+        'Claude Chat Plus was updated. Refresh this tab to use it again. ',
+        h('button', { type: 'button', class: 'btn small', onClick: () => location.reload() }, 'Refresh'),
+      ),
+    );
+  }
+
   onPageChange() {
     if (!document.getElementById('ccp-tools-host')) document.body.append(this.host);
     const route = location.pathname;
@@ -160,8 +202,8 @@ class Tools {
       this.doubts.refreshRole();
     }
     this.sync();
-    if (isChatPage()) hideCollectTurns(listTurns(), isStreaming());
-    if (this.enabled && isChatPage()) this.learnFromPage();
+    if (this.enabled && isChatPage()) hideCollectTurns(listTurns(), isStreaming());
+    if (this.enabled && isChatPage()) this.learnFromPage().catch((e) => console.warn('[Claude Chat Plus] Reading the chat for learning records failed:', e));
     if (!this.panel.hidden && (this.tab === 'outline' || this.tab === 'export')) this.render({ keepScroll: true });
   }
 
@@ -203,7 +245,7 @@ class Tools {
   }
 
   onKey(e) {
-    if (!this.enabled || !isChatPage() || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return;
+    if (this.retired || !this.enabled || !isChatPage() || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return;
     const action = {
       KeyO: () => this.toggle(),
       KeyP: () => this.openPalette(),

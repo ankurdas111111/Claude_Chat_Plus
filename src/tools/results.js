@@ -131,10 +131,13 @@ chrome.storage.onChanged.addListener((c, area) => area === 'local' && c.ccpResul
 export async function restoreResults(assistantEls, actions) {
   cache ??= await store.get('ccpResults', {});
   if (!Object.keys(cache).length) return;
+  // Only the latest reply can still be changing: earlier ones keep the key they were hashed with, so a settle
+  // no longer serialises the text of every reply in a long chat.
+  const latest = assistantEls[assistantEls.length - 1];
   for (const el of assistantEls) {
     if (el.nextElementSibling?.tagName?.toLowerCase() === TAG) continue;
     let k = keys.get(el);
-    if (!k || k.len !== el.textContent.length) keys.set(el, (k = { key: replyKey(el), len: el.textContent.length }));
+    if (!k || (el === latest && k.len !== el.textContent.length)) keys.set(el, (k = { key: replyKey(el), len: el.textContent.length }));
     const r = cache[k.key];
     if (r) showResults(el, r, actions);
   }

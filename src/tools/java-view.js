@@ -68,9 +68,22 @@ export function createJavaView(ctx, { send, sheet = 'java' }) {
       }
     },
   };
+  // While the whole workspace is closed, a change only marks the tab stale; it redraws once the panel opens.
+  let stale = false;
+  let watching = false;
   chrome.storage.onChanged.addListener((c, area) => {
-    if (area !== 'local' || root.hidden) return;
-    if (RERENDER_KEYS.some((k) => c[k])) view.load();
+    if (area !== 'local' || root.hidden || !RERENDER_KEYS.some((k) => c[k])) return;
+    const panel = /** @type {HTMLElement | null} */ (root.closest('#panel'));
+    if (!panel?.hidden) return void view.load();
+    stale = true;
+    if (watching) return;
+    watching = true;
+    new MutationObserver(() => {
+      if (!panel.hidden && !root.hidden && stale) {
+        stale = false;
+        view.load();
+      }
+    }).observe(panel, { attributes: true, attributeFilter: ['hidden'] });
   });
   return view;
 }

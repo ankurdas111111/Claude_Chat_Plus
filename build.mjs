@@ -93,7 +93,8 @@ if (firefox) {
   // Firefox caps names at 45 characters; the extension collects nothing, which Firefox asks to be declared.
   manifest.name = 'Claude Chat Plus';
   manifest.browser_specific_settings = { gecko: { id: GECKO_ID, strict_min_version: `${FIREFOX_MIN}.0`, data_collection_permissions: { required: ['none'] } } };
-  // The Java runner installer runs from the repo (native-host/install.sh --firefox), not from inside the add-on.
+  // The Java runner installers run from the repo (native-host/install.sh, install-windows.bat); both register
+  // the host for Firefox as well, so the add-on itself does not ship them.
   fs.rmSync(path.join(out, 'native-host'), { recursive: true, force: true });
   fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
 }

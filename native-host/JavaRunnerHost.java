@@ -11,9 +11,12 @@
 // Response: {"ok":true, "javaVersion":"21", "actions":[...], "compile":{...}, "run":{...}, "tests":[...], "cases":[...]}
 // "cases" compiles once and runs mainClass once per case (stdin), returning one run result per case.
 //
-// Safety limits: file names must be plain Java identifiers + ".java"; at most 60 files and 2 MB
-// of source; each program run is killed after its timeout (max 30 s); each output stream is
-// capped at 64 KB (marked "[output truncated]"); the temporary folder is deleted afterwards.
+// Safety limits: file names must be plain Java identifiers + ".java"; class names to run must be
+// Java names (never launcher options); at most 60 files and 2 MB of source; each program run is
+// killed after its timeout (max 30 s) even if it never reads its input; each output stream is
+// capped at 64 KB (marked "[output truncated]"); one reply stays under the browser's 1 MB
+// native-messaging limit (later cases/tests are skipped once it is spent); the temporary folder is
+// deleted afterwards, also when the browser stops the runner mid-run.
 // Programs are NOT sandboxed: they run with your user's permissions, like code run in an IDE.
 
 import javax.tools.Diagnostic;
@@ -39,7 +42,15 @@ public class JavaRunnerHost {
     static final int MAX_CASES = 50;
     static final int MAX_CASE_OUTPUT_CHARS = 12 * 1024; // Chrome caps host replies at 1 MB
     static final long MAX_CASES_TOTAL_MS = 120_000;
+    static final int MAX_TESTS = 50;
+    /** Chrome rejects host replies over 1 MB (Firefox: 1 MB too); leave room for the envelope. */
+    static final int REPLY_BUDGET_BYTES = 900_000;
     static final List<String> ACTIONS = List.of("ping", "compile", "run", "test", "cases");
+    /** A fully qualified Java class name: never something the java launcher reads as an option or @argfile. */
+    static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*");
+    /** What a browser-initiated shutdown (SIGTERM) must clean up: the running program and the temp folder. */
+    static volatile Process running;
+    static volatile Path workDir;
     static final Pattern FILE_NAME = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*\\.java");
     static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
     static final Pattern MAIN_METHOD = Pattern.compile("static\\s+(?:public\\s+)?void\\s+main\\s*\\(|public\\s+static\\s+void\\s+main\\s*\\(");
@@ -48,6 +59,15 @@ public class JavaRunnerHost {
         // Protect the protocol channel: anything printed by mistake goes to stderr.
         PrintStream protocolOut = new PrintStream(new FileOutputStream(FileDescriptor.out), true);
         System.setOut(System.err);
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            Process p = running;
+            if (p != null) {
+                p.descendants().forEach(ProcessHandle::destroyForcibly);
+                p.destroyForcibly();
+            }
+            Path d = workDir;
+            if (d != null) deleteRecursively(d);
+        }));
         InputStream in = new BufferedInputStream(new FileInputStream(FileDescriptor.in));
 
         Map<String, Object> response;
@@ -104,6 +124,7 @@ public class JavaRunnerHost {
         if (files.size() > MAX_FILES) return fail(res, "Too many files (max " + MAX_FILES + ").");
 
         Path dir = Files.createTempDirectory("ccp-java-");
+        workDir = dir;
         try {
             Path src = Files.createDirectories(dir.resolve("src"));
             Path out = Files.createDirectories(dir.resolve("out"));
@@ -142,22 +163,24 @@ public class JavaRunnerHost {
                             ? "No class has a main method. Add: public static void main(String[] args)"
                             : "Several classes have a main method; choose one: " + String.join(", ", mainCandidates));
                 }
+                if (!CLASS_NAME.matcher(mainClass).matches()) return fail(res, "Invalid main class name: " + mainClass);
                 if (action.equals("run")) {
                     res.put("run", execute(out, mainClass, stdin, timeout, MAX_OUTPUT_CHARS));
                 } else {
                     List<Object> cases = (List<Object>) req.getOrDefault("cases", List.of());
                     if (cases.size() > MAX_CASES) return fail(res, "Too many test cases (max " + MAX_CASES + ").");
                     List<Map<String, Object>> results = new ArrayList<>();
+                    ReplyBudget budget = new ReplyBudget();
                     long started = System.nanoTime();
                     for (Object c : cases) {
                         Map<String, Object> r;
                         if ((System.nanoTime() - started) / 1_000_000 > MAX_CASES_TOTAL_MS) {
-                            r = new LinkedHashMap<>();
-                            r.put("skipped", true);
-                            r.put("stderr", "Not run: the cases together took longer than " + MAX_CASES_TOTAL_MS / 1000 + " s.");
+                            r = skipped("Not run: the cases together took longer than " + MAX_CASES_TOTAL_MS / 1000 + " s.");
+                        } else if (budget.spent()) {
+                            r = skipped(ReplyBudget.SKIPPED);
                         } else {
                             Object in = c instanceof Map<?, ?> m ? m.get("stdin") : null;
-                            r = execute(out, mainClass, in == null ? "" : String.valueOf(in), timeout, MAX_CASE_OUTPUT_CHARS);
+                            r = budget.fit(execute(out, mainClass, in == null ? "" : String.valueOf(in), timeout, MAX_CASE_OUTPUT_CHARS));
                         }
                         results.add(r);
                     }
@@ -165,9 +188,16 @@ public class JavaRunnerHost {
                 }
             } else if (action.equals("test")) {
                 List<Object> requestedTests = (List<Object>) req.getOrDefault("tests", List.of());
-                List<Map<String, Object>> results = new ArrayList<>();
+                if (requestedTests.size() > MAX_TESTS) return fail(res, "Too many test classes (max " + MAX_TESTS + ").");
                 for (Object t : requestedTests) {
-                    Map<String, Object> r = execute(out, String.valueOf(t), "", timeout, MAX_OUTPUT_CHARS);
+                    if (!CLASS_NAME.matcher(String.valueOf(t)).matches()) return fail(res, "Invalid test class name: " + t);
+                }
+                List<Map<String, Object>> results = new ArrayList<>();
+                ReplyBudget budget = new ReplyBudget();
+                for (Object t : requestedTests) {
+                    Map<String, Object> r = budget.spent()
+                            ? skipped(ReplyBudget.SKIPPED)
+                            : budget.fit(execute(out, String.valueOf(t), "", timeout, MAX_OUTPUT_CHARS));
                     r.put("className", String.valueOf(t));
                     r.put("passed", Integer.valueOf(0).equals(r.get("exitCode")) && !Boolean.TRUE.equals(r.get("timedOut")));
                     results.add(r);
@@ -179,6 +209,48 @@ public class JavaRunnerHost {
             return res;
         } finally {
             deleteRecursively(dir);
+            workDir = null;
+        }
+    }
+
+    static Map<String, Object> skipped(String why) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("skipped", true);
+        r.put("stderr", why);
+        return r;
+    }
+
+    /**
+     * Keeps a reply under REPLY_BUDGET_BYTES: each result is measured as JSON; one that does not fit has its
+     * output trimmed (marked), and once the budget is spent the remaining results are skipped, not run.
+     */
+    static final class ReplyBudget {
+        static final String SKIPPED = "Not run: the outputs so far fill one reply (the browser limits a reply to 1 MB). Print less, or run fewer at a time.";
+        static final String TRIMMED = "\n[output trimmed: one reply is limited to 1 MB]";
+        private int used;
+
+        boolean spent() {
+            return used >= REPLY_BUDGET_BYTES - 4096;
+        }
+
+        Map<String, Object> fit(Map<String, Object> r) {
+            int size = bytes(r);
+            int room = REPLY_BUDGET_BYTES - used;
+            if (size > room) {
+                // Split what is left between the two streams (bytes ≥ chars, so chars this many always fit).
+                int keep = Math.max(0, (room - 1024) / 6);
+                for (String k : List.of("stdout", "stderr")) {
+                    String s = String.valueOf(r.getOrDefault(k, ""));
+                    if (s.length() > keep) r.put(k, s.substring(0, keep) + TRIMMED);
+                }
+                size = bytes(r);
+            }
+            used += size;
+            return r;
+        }
+
+        static int bytes(Map<String, Object> r) {
+            return Json.stringify(r).getBytes(StandardCharsets.UTF_8).length;
         }
     }
 
@@ -233,15 +305,22 @@ public class JavaRunnerHost {
         pb.environment().remove("JAVA_TOOL_OPTIONS"); // keep JVM banner noise out of program output
         long start = System.nanoTime();
         Process p = pb.start();
+        running = p;
         StreamCollector out = new StreamCollector(p.getInputStream(), maxChars);
         StreamCollector err = new StreamCollector(p.getErrorStream(), maxChars);
         out.start();
         err.start();
-        try (OutputStream pin = p.getOutputStream()) {
-            if (!stdin.isEmpty()) pin.write(stdin.getBytes(StandardCharsets.UTF_8));
-        } catch (IOException ignored) {
-            // Program exited before reading stdin.
-        }
+        // Input is written on its own thread: a program that never reads it would otherwise block this write
+        // once the pipe buffer is full (about 64 KB), and the timeout below would never start.
+        Thread feeder = new Thread(() -> {
+            try (OutputStream pin = p.getOutputStream()) {
+                if (!stdin.isEmpty()) pin.write(stdin.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) {
+                // The program exited (or was killed) before reading all of its input.
+            }
+        }, "stdin-feeder");
+        feeder.setDaemon(true);
+        feeder.start();
         boolean finished = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
         if (!finished) {
             p.descendants().forEach(ProcessHandle::destroyForcibly);
@@ -250,6 +329,7 @@ public class JavaRunnerHost {
         }
         out.join(2000);
         err.join(2000);
+        running = null;
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("mainClass", mainClass);
         r.put("exitCode", finished ? p.exitValue() : null);

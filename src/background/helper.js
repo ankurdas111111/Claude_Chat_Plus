@@ -12,35 +12,14 @@
 import { conversationPath, routeOf } from '../tools/route.js';
 import { helperMessage } from '../prep/helper-message.js';
 import { acceptsDelivery, mayAdopt } from '../prep/helper-rules.js';
-import { sleep, linkStore, liveTab, waitForPage, listen } from './common.js';
+import { sleep, linkStore, liveTab, waitForPage, listen, pathOf } from './common.js';
 
-const { load, save } = linkStore('ccpHelperLinks');
-
-// Every change to the links goes through one queue and re-reads the map, so two lessons (or an ask and
-// a whoami) never overwrite each other's entries.
-let chain = Promise.resolve();
-function update(fn) {
-  const run = chain.then(async () => {
-    const all = await load();
-    const before = JSON.stringify(all);
-    const result = await fn(all);
-    if (JSON.stringify(all) !== before) await save(all);
-    return result;
-  });
-  chain = run.catch(() => {});
-  return run;
-}
+// Every change to the links goes through one queue (linkStore.update) that re-reads the map.
+const { load, update } = linkStore('ccpHelperLinks');
 
 /** Delete a lesson link's field if it still holds `value` (another step may have changed it meanwhile). */
 const clearIf = (lesson, field, value) => update((all) => void (all[lesson]?.[field] === value && delete all[lesson][field]));
 
-const pathOf = (tab) => {
-  try {
-    return new URL(tab.url || tab.pendingUrl).pathname;
-  } catch {
-    return '';
-  }
-};
 
 /** Is the tab still showing this lesson's helper chat? Before its address is known, only a /new page. */
 function onHelperChat(tab, link, lesson) {

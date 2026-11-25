@@ -156,7 +156,17 @@ await check('collect: Claude\'s latest files win over a broken extra file and a 
   const typeFile = async (name, code) => {
     await ws.locator('button[title="New file"], button[aria-label="New file"]').first().click();
     const box = ws.locator('input[aria-label="New file name"], .dialog input').first();
+    // The dialog selects "NewClass" one animation frame after it opens: fill only after that frame, so the
+    // selection cannot land on (and splice) the name being typed.
+    await box.waitFor({ state: 'visible' });
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await box.fill(name);
+    assert((await box.inputValue()) === name, `file name box holds "${await box.inputValue()}"`);
     await box.press('Enter');
     await page.waitForTimeout(300);
     await ws.locator('.cm-content').first().click();

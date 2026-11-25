@@ -205,7 +205,8 @@ function topicDetail(ctx, t) {
           h('button', { type: 'button', class: 'btn small', 'data-grade': g, onClick: async () => {
             const next = gradeTopic(plan, t.id, g);
             const kind = EVIDENCE_FOR_GRADE[g];
-            if (kind && t.concepts.length) await ctx.actions.evidence(kind, t.concepts, `Plan: ${t.title} (${label})`);
+            // The concept map is a bonus: a failed evidence write must not lose the grade itself.
+            if (kind && t.concepts.length) await Promise.resolve(ctx.actions.evidence(kind, t.concepts, `Plan: ${t.title} (${label})`)).catch(() => {});
             const ns = stateOf(next, t.id);
             ctx.actions.toast(`${t.title}: ${stageLabel(ns.stage)} · next review in ${ns.interval} day${ns.interval === 1 ? '' : 's'}.`);
             await ctx.save(next);

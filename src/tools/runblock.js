@@ -2,6 +2,7 @@
 import { planRun, fileNameFor, mapDiagnostics } from './snippet.js';
 import { recordRunResult } from './learn.js';
 import { copyFor } from '../prep/browser-copy.js';
+import { riskyApis } from '../prep/run-safety.js';
 
 const TAG = 'cx-run';
 const CSS = `
@@ -22,7 +23,12 @@ pre.err { color: #b42318; }
 .diag .where { font-weight: 600; margin-right: 6px; }
 .note { padding: 8px 10px; opacity: .85; }
 textarea { display: block; box-sizing: border-box; width: calc(100% - 20px); margin: 8px 10px; min-height: 3em; resize: vertical; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(127,127,127,.45); background: transparent; color: inherit; font: 12.5px ui-monospace, Menlo, Consolas, monospace; }
-@media (prefers-color-scheme: dark) { .status.ok { color: #7fcf8d; } .status.err, pre.err { color: #f19a9a; } }
+.risk { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.risk p { margin: 0; }
+.risk .row { display: flex; gap: 6px; flex-wrap: wrap; }
+.risk strong { color: #8a3b0f; }
+:host([data-dark]) .risk strong { color: #f0b48a; }
+button.primary { border-color: currentColor; font-weight: 600; }
 :host([data-dark]) .status.ok { color: #7fcf8d; } :host([data-dark]) .status.err, :host([data-dark]) pre.err { color: #f19a9a; }
 `;
 
@@ -65,6 +71,28 @@ export async function runCodeBlock(pre, code, deps) {
   bar.append(status, el('span', 'spacer'), close);
   root.replaceChildren(Object.assign(el('div', 'box'), { role: 'region', ariaLabel: 'Run result' }));
   root.firstChild.append(bar, body);
+
+  // Code from the chat runs with your permissions: when it reaches outside its own process, ask first.
+  const risks = plan.kind === 'classes' || deps.confirmed ? [] : riskyApis(plan.source);
+  if (risks.length) {
+    status.textContent = 'Not run yet';
+    status.className = 'status';
+    const go = el('button', 'primary', 'Run it anyway');
+    go.onclick = () => runCodeBlock(pre, code, { ...deps, confirmed: true });
+    const cancel = el('button', '', 'Cancel');
+    cancel.onclick = () => host.remove();
+    const what = el('strong', '', risks.join(', '));
+    const line = el('p', '', 'This code can ');
+    line.append(what, ' on your computer, with your permissions. Read it before running it.');
+    const row = el('div', 'row');
+    row.append(go, cancel);
+    const box = el('div', 'risk');
+    box.setAttribute('role', 'alert');
+    box.append(line, row);
+    body.append(box);
+    go.focus();
+    return;
+  }
 
   const res = await deps.runner({
     action: plan.kind === 'classes' ? 'compile' : 'run',

@@ -1,22 +1,58 @@
 // Shared by the background's side-chat features (doubts chat, code-helper chat).
 
-export const sleep = (ms) => new Promise((r) => {
+export const sleep = (ms) =>
+  new Promise((r) => {
     setTimeout(r, ms);
   });
 
-/** chrome.storage.local helpers for one { [lessonConv]: link } map. */
+/**
+ * chrome.storage.local helpers for one { [lessonConv]: link } map.
+ * update(fn): every change goes through one queue and re-reads the map, so two lessons (or an ask and a
+ * whoami) never overwrite each other's entries. A failed read writes nothing: the map is never replaced
+ * by an empty one because storage hiccuped.
+ * @param {string} key
+ */
 export function linkStore(key) {
+  /** @returns {Promise<Record<string, any>>} */
+  const read = async () => (await chrome.storage.local.get(key))[key] ?? {};
+  /** @type {Promise<unknown>} */
+  let chain = Promise.resolve();
   return {
     async load() {
       try {
-        return (await chrome.storage.local.get(key))[key] ?? {};
+        return await read();
       } catch {
         return {};
       }
     },
     save: (all) => chrome.storage.local.set({ [key]: all }).catch(() => {}),
+    /**
+     * @template T
+     * @param {(all: Record<string, any>) => T | Promise<T>} fn mutates `all` in place; its result is returned
+     * @returns {Promise<T>}
+     */
+    update(fn) {
+      const run = chain.then(async () => {
+        const all = await read();
+        const before = JSON.stringify(all);
+        const result = await fn(all);
+        if (JSON.stringify(all) !== before) await chrome.storage.local.set({ [key]: all });
+        return result;
+      });
+      chain = run.catch(() => {});
+      return run;
+    },
   };
 }
+
+/** The path a tab shows (or is loading), '' when unknown. */
+export const pathOf = (tab) => {
+  try {
+    return new URL(tab.url || tab.pendingUrl).pathname;
+  } catch {
+    return '';
+  }
+};
 
 /** The tab, if it still exists and is still on claude.ai. */
 export async function liveTab(id) {

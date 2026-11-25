@@ -46,6 +46,20 @@ foreach ($browser in @('Google\Chrome', 'Microsoft\Edge')) {
   Set-Item -Path $key -Value $manifestPath
 }
 
+# Firefox reads its own manifest (allowed_extensions holds the add-on id instead of an origin) from its own key.
+$firefoxManifestPath = Join-Path $dest "$hostName.firefox.json"
+$firefoxManifest = [ordered]@{
+  name = $hostName
+  description = 'Claude Chat Plus local Java runner'
+  path = $launcher
+  type = 'stdio'
+  allowed_extensions = @('claude-chat-plus@ankurdas')
+} | ConvertTo-Json
+[IO.File]::WriteAllText($firefoxManifestPath, $firefoxManifest)
+$firefoxKey = "HKCU:\Software\Mozilla\NativeMessagingHosts\$hostName"
+New-Item -Path $firefoxKey -Force | Out-Null
+Set-Item -Path $firefoxKey -Value $firefoxManifestPath
+
 Write-Host ''
-Write-Host 'Done. Restart Chrome, then click Compile in the workspace.' -ForegroundColor Green
+Write-Host 'Done. Restart Chrome or Firefox, then click Compile in the workspace.' -ForegroundColor Green
 Write-Host "Installed to: $dest"
