@@ -8,7 +8,8 @@ import { CSS } from './style.js';
 import { h, store } from './dom.js';
 import { Doubts, DOUBT_CSS } from './doubts.js';
 import { renderConcepts, quizPrompt } from './concepts-view.js';
-import { checkGrading, checkScorecard, readLearnState, recordSeen, recordDoubt } from './learn.js';
+import { checkGrading, checkScorecard, readLearnState, recordSeen, recordDoubt, recordEvidence } from './learn.js';
+import { renderPlan } from './plan-view.js';
 import { explainPrompt } from '../prep/concepts.js';
 import { restoreResults } from './results.js';
 import { renderInterview } from './interview-view.js';
@@ -37,6 +38,7 @@ class Tools {
     this.tab = 'concepts';
     this.conceptState = { filter: 'all', query: '', open: null };
     this.interviewState = { section: 'lld' };
+    this.planState = {};
     this.enabled = true;
     this.prompts = DEFAULT_PROMPTS;
     this.bookmarks = [];
@@ -67,8 +69,8 @@ class Tools {
       if (changes[PROMPTS_KEY]) this.prompts = normalizePrompts(changes[PROMPTS_KEY].newValue);
       if (changes[BOOKMARKS_KEY]) this.bookmarks = changes[BOOKMARKS_KEY].newValue ?? [];
       if (changes.ccpDoubtLinks) this.doubts.refreshRole();
-      const learning = [...RERENDER_KEYS, 'ccpKit', 'ccpRound', 'ccpRounds'].some((k) => changes[k]);
-      if (!this.panel.hidden && (!['concepts', 'interview'].includes(this.tab) || learning)) this.render({ keepScroll: true });
+      const learning = [...RERENDER_KEYS, 'ccpKit', 'ccpRound', 'ccpRounds', 'ccpPlan'].some((k) => changes[k]);
+      if (!this.panel.hidden && (!['concepts', 'interview', 'plan'].includes(this.tab) || learning)) this.render({ keepScroll: true });
     });
     let timer = null;
     new MutationObserver((records) => {
@@ -94,8 +96,9 @@ class Tools {
     root.adoptedStyleSheets = [sheet];
     for (const t of ['keydown', 'keypress', 'keyup']) this.host.addEventListener(t, (e) => e.stopPropagation());
 
-    this.fab = h('button', { class: 'fab', type: 'button', title: 'Chat tools: outline, prompts, bookmarks, export (Alt+Shift+O)', 'aria-label': 'Chat tools', 'aria-expanded': 'false', onClick: () => this.toggle() }, '☰');
+    this.fab = h('button', { class: 'fab', type: 'button', title: 'Chat tools: study plan, concepts, outline, prompts, bookmarks, export (Alt+Shift+O; plan: Alt+Shift+L)', 'aria-label': 'Chat tools', 'aria-expanded': 'false', onClick: () => this.toggle() }, '☰');
     this.tabButtons = [
+      ['plan', 'Plan'],
       ['concepts', 'Concepts'],
       ['interview', 'Interview'],
       ['outline', 'Outline'],
@@ -197,7 +200,12 @@ class Tools {
 
   onKey(e) {
     if (!this.enabled || !isChatPage() || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return;
-    const action = { KeyO: () => this.toggle(), KeyP: () => this.openPalette(), KeyD: () => this.doubts.switchWindow() }[e.code];
+    const action = {
+      KeyO: () => this.toggle(),
+      KeyP: () => this.openPalette(),
+      KeyD: () => this.doubts.switchWindow(),
+      KeyL: () => (!this.panel.hidden && this.tab === 'plan' ? this.close() : (store.set('ccpToolsTab', 'plan'), this.open('plan'))),
+    }[e.code];
     if (!action) return;
     e.preventDefault();
     e.stopPropagation();
@@ -257,6 +265,17 @@ class Tools {
     const scroll = keepScroll ? this.body.querySelector('.scroll')?.scrollTop : 0;
     const active = keepScroll ? this.host.shadowRoot.activeElement : null;
     const asyncView = {
+      plan: () =>
+        renderPlan(
+          {
+            insert: (text) => this.api.insert(text),
+            evidence: (kind, concepts, detail) => recordEvidence(kind, concepts, { detail }),
+            copy: (text) => copyText(text),
+            toast: (text, tone) => this.toast(text, tone),
+          },
+          this.planState,
+          () => this.render({ keepScroll: true }),
+        ),
       interview: () =>
         renderInterview(
           {
@@ -294,6 +313,13 @@ class Tools {
         this.body.replaceChildren(v);
         const sc = this.body.querySelector('.scroll');
         if (sc && scroll) sc.scrollTop = scroll;
+        // A search box that re-renders on every key (Plan topics) keeps focus and the caret at the end.
+        const label = active?.classList?.contains('search') && active.getAttribute('aria-label');
+        const s = label && [...this.body.querySelectorAll('.search')].find((x) => x.getAttribute('aria-label') === label);
+        if (s) {
+          s.focus();
+          s.setSelectionRange?.(s.value.length, s.value.length);
+        }
       });
       return;
     }

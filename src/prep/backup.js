@@ -1,4 +1,5 @@
 // Backup / restore helpers for the learning history (ccp* storage keys). Pure (test/unit/backup.test.mjs).
+import { mergePlan } from './plan.js';
 //
 // What a backup holds besides exercises and mistakes: evidence, concept marks, XP activity, badges, quiz
 // history and results, bookmarks, saved prompts, the interview kit and rounds. NOT the transient keys that
@@ -24,6 +25,7 @@ export const BACKUP_KEYS = {
   ccpKit: {},
   ccpRound: {},
   ccpRounds: { cap: 20 }, // per problem
+  ccpPlan: {}, // the Plan tab: topic states + graded sessions (prep/plan.js)
 };
 
 export const LEARNING_KEY_PATTERN = new RegExp(`^(?:${Object.keys(BACKUP_KEYS).join('|')})$`);
@@ -95,6 +97,8 @@ export function mergeLearning(key, current, incoming) {
     case 'ccpRound':
       // One round in progress: the more recently started one stays.
       return (Number(current.startedAt) || 0) > (Number(incoming.startedAt) || 0) ? current : incoming;
+    case 'ccpPlan':
+      return mergePlan(current, incoming);
     default:
       return incoming;
   }

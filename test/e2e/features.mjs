@@ -230,6 +230,46 @@ await check('selection popup: lenses and Save; passage shows in Saved; study exp
   assert(rows[0] === '#separator:comma' && rows.some((r) => /claude-chat-plus passage/.test(r)), rows.slice(0, 5).join('\n'));
 });
 
+await check('plan: Alt+Shift+L opens it, companion progress is adopted, search keeps focus, Learn fills the box without sending, a grade schedules and counts', async () => {
+  // progress left by the bolted-on companion script (same add-on, its own key)
+  await sw.evaluate(async () => {
+    await chrome.storage.local.remove('ccpPlan');
+    await chrome.storage.local.set({ ccpLearningCompanionV1: { version: 1, dailyMinutes: 60, activeTrack: 'java-lld', topicState: { classes: { stage: 2, attempts: 3, good: 2, lastAt: 1 } }, sessions: [] } });
+  });
+  const tools = page.locator('#ccp-tools-host');
+  await page.keyboard.press('Escape');
+  await page.locator('main').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('Alt+Shift+L');
+  const planTab = tools.getByRole('tab', { name: 'Plan', exact: true });
+  await planTab.waitFor({ timeout: 3000 });
+  assert((await planTab.getAttribute('aria-selected')) === 'true', 'Plan tab not selected');
+  await tools.getByRole('tab', { name: 'Topics' }).click();
+  const row = tools.locator('.plan-topic[data-topic="classes"]');
+  assert(/Developing/.test(await row.innerText()), `companion progress not adopted: ${await row.innerText()}`);
+  const search = tools.locator('input[aria-label="Find a topic"]');
+  await search.click();
+  await page.keyboard.type('inject', { delay: 40 });
+  assert((await search.inputValue()) === 'inject', `search lost focus while typing: "${await search.inputValue()}"`);
+  const names = await tools.locator('.plan-topic .pname').allInnerTexts();
+  assert(names.length === 1 && /Composition & constructor injection/.test(names[0]), `filtered: ${names}`);
+  await tools.locator('.plan-topic .pname').first().click();
+  await page.screenshot({ path: path.join(shots, 'plan-topic.png') });
+  const sentBefore = (await page.evaluate(() => window.__sent ?? [])).length;
+  await tools.getByRole('button', { name: 'Learn', exact: true }).click();
+  await page.waitForTimeout(400);
+  const box = await page.locator('.ProseMirror').innerText();
+  assert(/SESSION MODE: Focused micro-lesson/.test(box) && /Topic: Composition & constructor injection/.test(box), box.slice(0, 300));
+  assert((await page.evaluate(() => window.__sent ?? [])).length === sentBefore, 'the prompt was sent; it should only be inserted');
+  await page.evaluate(() => (document.querySelector('.ProseMirror').textContent = ''));
+  await tools.getByRole('button', { name: 'Got it', exact: true }).click();
+  await page.waitForTimeout(600);
+  const { ccpPlan, ccpEvidence } = await sw.evaluate(() => chrome.storage.local.get(['ccpPlan', 'ccpEvidence']));
+  assert(ccpPlan?.topicState?.composition?.stage === 1 && ccpPlan.topicState.composition.dueAt > Date.now(), JSON.stringify(ccpPlan?.topicState?.composition));
+  assert(ccpPlan.topicState.classes?.stage === 2 && ccpPlan.dailyMinutes === 60, 'adopted companion progress was not kept when saving');
+  assert((ccpEvidence ?? []).some((e) => e.concept === 'composition' && e.kind === 'review-right'), 'grade did not reach the concept map');
+  await page.keyboard.press('Escape');
+});
+
 await check('palettes: Graphite repaints the page and code blocks; self-check confirms on the fixture', async () => {
   await sw.evaluate(async () => {
     const { chatPrefs = {} } = await chrome.storage.local.get('chatPrefs');

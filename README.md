@@ -30,6 +30,14 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 **Doubts chat**
 - Select text in a lesson → **Ask in doubts chat** / **Explain** / **Quote here**. Each lesson gets ONE side chat (a second claude.ai window tiled beside it); every doubt from that lesson goes there with the quoted text. **Doubts → / ← Back to lesson** pill and <kbd>Alt+Shift+D</kbd> switch between them. Doubts count as evidence for the concept map.
 
+**Study plan** (Plan tab, <kbd>Alt+Shift+L</kbd>)
+- 60 topics in four tracks: Java for LLD, Java for DSA (from C++), LLD foundations, Spring Boot (from Rails/Express), each with its prerequisites.
+- *Today* says what to do next: recall what is due first, otherwise the next topic that is not yet usable.
+- Each topic puts a tutor prompt in the message box (nothing is sent until you send it): *Learn* (one diagnostic question, then a stepwise lesson), *Recall* (one question from memory), *Apply* (a 10-15 minute task, no solution given), *Compare*, and *From C++* / *From Rails / Express*. The prompts tell Claude to wait for your attempt and not to give the answer first.
+- After Claude checks you, grade it honestly (*Forgot · Hard · Got it · Easy*): that schedules the next review (1, 2, 4, 8… days) and counts as review evidence on the concept map for the concepts the topic trains. A memory cue per topic is sent with the next prompt.
+- *Copy update for Claude Project* gives a Markdown snapshot for a Claude Project's learning-state file. Plan progress is part of the Progress backup.
+- Merged from the standalone *Claude Learning Companion* 1.0.0; progress saved by its script (`ccpLearningCompanionV1`) is picked up the first time the Plan tab opens.
+
 **Interview kit** (Interview tab)
 - 22 LLD (machine coding) and 22 system design problems: **Start** runs the round with Claude as interviewer; status per problem.
 - Timed system-design phase guide (requirements → estimates → API → data model → design → deep dive → wrap-up).
@@ -80,6 +88,7 @@ Signed builds (rebuild with `node build.mjs --firefox --dev`, which must reprodu
 |---|---|
 | Alt+Shift+W | Open / close the workspace |
 | Alt+Shift+O | Chat tools panel |
+| Alt+Shift+L | Study plan (Plan tab) |
 | Alt+Shift+P | Prompt palette |
 | Alt+Shift+D | Switch lesson ⇄ doubts chat |
 | Alt+Shift+F | Focus mode (hide Claude's sidebar) |
@@ -89,7 +98,7 @@ Signed builds (rebuild with `node build.mjs --firefox --dev`, which must reprodu
 
 ## Data and privacy
 
-Everything stays in this browser (`chrome.storage.local`); the extension makes no network requests of its own. Keys: `prefs`, `draft:*` (projects, files, notes, diagrams, attempts, interview history, collected-file sync state), `mistakes`, `chatPrefs`, `quiz:*`, `ccpEvidence`, `ccpMarks`, `ccpActivity`, `ccpQuizzes`, `ccpBadges`, `ccpResults`, `ccpPendingQuiz`, `ccpSeenMsgs`, `ccpPrompts`, `ccpBookmarks`, `ccpDoubtLinks`, `ccpKit`, `ccpRound`. Text reaches Claude only through its own message box when you press a send/insert action. The Java runner compiles and runs code on your computer in a temporary folder (not a sandbox: it runs with your permissions, like any IDE).
+Everything stays in this browser (`chrome.storage.local`); the extension makes no network requests of its own. Keys: `prefs`, `draft:*` (projects, files, notes, diagrams, attempts, interview history, collected-file sync state), `mistakes`, `chatPrefs`, `quiz:*`, `ccpEvidence`, `ccpMarks`, `ccpActivity`, `ccpQuizzes`, `ccpBadges`, `ccpResults`, `ccpPendingQuiz`, `ccpSeenMsgs`, `ccpPrompts`, `ccpBookmarks`, `ccpDoubtLinks`, `ccpKit`, `ccpRound`, `ccpPlan`. Text reaches Claude only through its own message box when you press a send/insert action. The Java runner compiles and runs code on your computer in a temporary folder (not a sandbox: it runs with your permissions, like any IDE).
 
 ## Build and test
 
