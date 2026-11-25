@@ -47,6 +47,15 @@ export class Doubts {
       },
       true,
     );
+    // Text selected from the keyboard (Shift+arrows, Ctrl/⌘+A) offers the same popup as a mouse selection;
+    // Alt+Shift+A then moves focus into it (see focusPop), so selecting with Shift+arrows is never interrupted.
+    document.addEventListener(
+      'keyup',
+      (e) => {
+        if (e.key === 'Shift' || (e.shiftKey && e.key.startsWith('Arrow')) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a')) setTimeout(() => this.onSelect(), 0);
+      },
+      true,
+    );
     document.addEventListener('keydown', (e) => e.key === 'Escape' && this.hidePop());
     window.addEventListener('scroll', () => this.hidePop(), true);
     chrome.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -116,7 +125,7 @@ export class Doubts {
     const askRow = h('div', { class: 'row', hidden: true }, input, h('button', { class: 'btn small primary', type: 'button', onClick: ask }, 'Ask'));
     this.pop = h(
       'div',
-      { class: 'sel-pop', role: 'dialog', 'aria-label': 'Ask about the selection' },
+      { class: 'sel-pop', role: 'dialog', 'aria-label': 'Ask about the selection (Alt+Shift+A reaches it from the keyboard)' },
       h(
         'div',
         { class: 'row' },
@@ -133,6 +142,11 @@ export class Doubts {
         LENSES.map((l) => h('button', { class: 'btn small ghost', type: 'button', title: l.question, onClick: () => (this.hidePop(), this.ask({ quote, question: l.question })) }, l.label)),
       ),
     );
+    this.pop.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      this.hidePop();
+    });
     this.root.append(this.pop);
     const height = this.pop.getBoundingClientRect().height || 90;
     const below = rect.bottom + 8 + height <= innerHeight;
@@ -143,8 +157,28 @@ export class Doubts {
   }
 
   hidePop() {
+    const hadFocus = !!this.pop && this.pop.contains(this.root.activeElement);
     this.pop?.remove();
     this.pop = null;
+    // Leaving the popup returns focus to where the keyboard user was (focusPop remembered it).
+    const back = this.popOpener;
+    this.popOpener = null;
+    if (hadFocus && back?.isConnected) back.focus({ preventScroll: true });
+  }
+
+  /** Is there a popup (or a selection that can have one) for Alt+Shift+A to reach? */
+  canFocusPop() {
+    return !!this.pop || String(window.getSelection() ?? '').trim().length >= 2;
+  }
+
+  /** Alt+Shift+A: move keyboard focus into the selection popup, opening it for the current selection if needed. */
+  focusPop() {
+    const from = /** @type {HTMLElement | null} */ (document.activeElement);
+    if (!this.pop) this.onSelect();
+    const first = /** @type {HTMLElement | null} */ (this.pop?.querySelector('button'));
+    if (!first) return;
+    this.popOpener = from;
+    first.focus();
   }
 
   async quoteHere(quote) {

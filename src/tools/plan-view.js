@@ -2,7 +2,7 @@
 // retrieve and apply, honest self-grades on a spaced schedule. Logic and data: src/prep/plan.js.
 import { PLAN_KEY, LEGACY_PLAN_KEY, TRACKS, TOPIC_BY_ID, ALL_TOPICS, GRADES, EVIDENCE_FOR_GRADE, normalizePlan, stateOf, stageLabel, gradeTopic, setNote, dueTopics, startedTopics, durableTopics, nextTopic, trackPct, planPrompt, projectUpdate } from '../prep/plan.js';
 import { CONCEPT_BY_ID } from '../prep/concepts.js';
-import { h, store } from './dom.js';
+import { h, store, onTablistKey } from './dom.js';
 
 const SECTIONS = [
   ['today', 'Today'],
@@ -28,10 +28,12 @@ export async function renderPlan(actions, state, rerender) {
   const ctx = { plan, save, actions, state, rerender };
   const tabs = h(
     'div',
-    { class: 'bar chips', role: 'tablist', 'aria-label': 'Plan sections' },
-    SECTIONS.map(([id, label]) =>
-      h('button', { type: 'button', role: 'tab', class: `chip${state.section === id && !state.topic ? ' on' : ''}`, 'aria-selected': String(state.section === id && !state.topic), onClick: () => ((state.section = id), (state.topic = null), rerender()) }, label),
-    ),
+    { class: 'bar chips', role: 'tablist', 'aria-label': 'Plan sections', onKeydown: onTablistKey },
+    // An open topic belongs to Topics: that tab stays selected while it is shown.
+    SECTIONS.map(([id, label]) => {
+      const on = (state.topic ? 'topics' : state.section) === id;
+      return h('button', { type: 'button', role: 'tab', 'data-tab': id, tabindex: on ? '0' : '-1', class: `chip${on ? ' on' : ''}`, 'aria-selected': String(on), onClick: () => ((state.section = id), (state.topic = null), rerender()) }, label);
+    }),
   );
   const body = state.topic && TOPIC_BY_ID[state.topic] ? topicDetail(ctx, TOPIC_BY_ID[state.topic]) : { today, topics, review, progress }[state.section]?.(ctx) ?? today(ctx);
   return h('div', { class: 'view plan' }, tabs, body);
@@ -123,9 +125,9 @@ function topics(ctx) {
     { class: 'stack', style: 'flex:1 1 auto;min-height:0' },
     h(
       'div',
-      { class: 'bar chips', role: 'tablist', 'aria-label': 'Tracks' },
+      { class: 'bar chips', role: 'tablist', 'aria-label': 'Tracks', onKeydown: onTablistKey },
       TRACKS.map((t) =>
-        h('button', { type: 'button', role: 'tab', class: `chip${t.id === track.id ? ' on' : ''}`, 'aria-selected': String(t.id === track.id), onClick: () => {
+        h('button', { type: 'button', role: 'tab', 'data-tab': t.id, tabindex: t.id === track.id ? '0' : '-1', class: `chip${t.id === track.id ? ' on' : ''}`, 'aria-selected': String(t.id === track.id), onClick: () => {
           state.track = t.id;
           state.query = '';
           ctx.save({ ...ctx.plan, activeTrack: t.id });

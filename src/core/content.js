@@ -27736,6 +27736,8 @@ public void \${update}() {
       "restart-needed":
         "Restart your browser to finish enabling the local Java runner.",
       "extension-reloaded": "The extension was updated. Refresh this page.",
+      "needs-gesture":
+        "Not run: running code needs your own click or key press. Press Run again.",
     };
   function ob(i) {
     return nk[i] ?? null;
@@ -27748,9 +27750,8 @@ public void \${update}() {
     )
       return {
         ok: !1,
-        state: "error",
-        error:
-          "Running code needs your own click or key press. Press Run again.",
+        state: "needs-gesture",
+        error: ob("needs-gesture"),
       };
     try {
       return (
@@ -27775,7 +27776,7 @@ public void \${update}() {
     if (!e?.ok && e?.state && e.state !== "available")
       return {
         state: "unavailable",
-        label: tt.unavailable,
+        label: e.state === "needs-gesture" ? "Not run" : tt.unavailable,
         tone: "muted",
         unavailable: !0,
         detail: ob(e.state) ?? e.error,

@@ -170,7 +170,8 @@ button:hover { border-color: var(--text); }
   outline-offset: 2px;
 }
 
-body.disabled section { opacity: 0.5; }
+/* Still readable (about 6:1) and usable: settings can be changed before switching enhancements back on. */
+body.disabled section { opacity: 0.72; }
 .row.off { opacity: 0.45; }
 
 .row.stacked {
@@ -204,14 +205,13 @@ body.disabled section { opacity: 0.5; }
 .check-results .good { color: #1e7a3c; }
 .check-results .bad { color: #b42318; font-weight: 600; }
 .check-results .info { color: #6b6b6b; }
-@media (prefers-color-scheme: dark) { .check-results .good { color: #7fcf8d; } .check-results .bad { color: #f19a9a; } .check-results .info { color: #a8a397; } }
 
 /* Look: palette swatches and accent picker */
 .swatches { display: flex; gap: 4px; margin-top: 6px; }
 .swatches span { width: 22px; height: 14px; border-radius: 4px; border: 1px solid rgba(127, 127, 127, 0.45); }
 .accent-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .accent-row input[type="color"] { width: 34px; height: 24px; padding: 0; border: 1px solid rgba(127, 127, 127, 0.5); border-radius: 6px; background: none; cursor: pointer; }
-.link { border: 0; background: none; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; font-size: 12px; }
+.link { border: 0; background: none; padding: 4px 0; min-height: 24px; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; font-size: 12px; }
 
 /* Look: quick looks */
 .looks { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }

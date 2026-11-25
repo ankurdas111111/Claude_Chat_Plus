@@ -2,6 +2,7 @@
 // concept moved, and what to do next.
 import { flipVerdict, replyKey } from './learn.js';
 import { h, store } from './dom.js';
+import { isDarkPage } from './page.js';
 import { STATUS_LABEL as STATUS } from './concepts-view.js';
 
 const TAG = 'cx-results';
@@ -19,7 +20,7 @@ li:first-child { border-top: 0; }
 .q { min-width: 0; overflow-wrap: anywhere; }
 .ans { display: block; font-size: .88em; opacity: .75; }
 .vs { display: inline-flex; border: 1px solid rgba(127,127,127,.45); border-radius: 7px; overflow: hidden; }
-.vs button { font: inherit; font-size: 12px; border: 0; background: transparent; color: inherit; padding: 3px 8px; cursor: pointer; }
+.vs button { font: inherit; font-size: 12px; border: 0; background: transparent; color: inherit; padding: 4px 9px; min-width: 30px; min-height: 26px; cursor: pointer; }
 .vs button + button { border-left: 1px solid rgba(127,127,127,.35); }
 .vs button[aria-pressed="true"].right { background: rgba(47,122,67,.22); color: #1e7a3c; font-weight: 700; }
 .vs button[aria-pressed="true"].partial { background: rgba(160,120,20,.2); color: #8a6a12; font-weight: 700; }
@@ -35,7 +36,12 @@ li:first-child { border-top: 0; }
 .actions button.primary { background: #b35634; border-color: #b35634; color: #fff; font-weight: 600; }
 .hint { font-size: .8em; opacity: .65; margin-left: auto; }
 button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
-@media (prefers-color-scheme: dark) { .xp { color: #e39a7d; } .up { color: #7fcf8d; } .down, .vs button[aria-pressed="true"].wrong { color: #f19a9a; } .vs button[aria-pressed="true"].right { color: #7fcf8d; } }
+/* Follows the page's theme (claude.ai's and the extension's palettes), not the operating system's. */
+:host([data-theme="dark"]) .xp { color: #e39a7d; }
+:host([data-theme="dark"]) .up, :host([data-theme="dark"]) .vs button[aria-pressed="true"].right { color: #7fcf8d; }
+:host([data-theme="dark"]) .down, :host([data-theme="dark"]) .vs button[aria-pressed="true"].wrong { color: #f19a9a; }
+:host([data-theme="dark"]) .vs button[aria-pressed="true"].partial { color: #e7c46b; }
+:host([data-theme="dark"]) button:focus-visible { outline-color: #7aa7ff; }
 `;
 let sheet = null;
 
@@ -53,6 +59,7 @@ function showResults(replyEl, result, actions) {
     for (const t of ['keydown', 'keypress', 'keyup']) host.addEventListener(t, (e) => e.stopPropagation());
     replyEl.after(host);
   }
+  host.dataset.theme = isDarkPage() ? 'dark' : 'light';
   draw(host, result, actions);
 }
 

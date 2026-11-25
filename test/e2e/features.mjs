@@ -280,6 +280,61 @@ await check('plan: Alt+Shift+L opens it, companion progress is adopted, search k
   await page.keyboard.press('Escape');
 });
 
+await check('keyboard: arrows move between panel tabs, focus stays on the pressed chip, Undo restores a removed saved item', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  const activeIn = () => page.evaluate(() => {
+    const a = document.querySelector('#ccp-tools-host').shadowRoot.activeElement;
+    return a ? `${a.id || a.textContent.trim()}|${a.getAttribute('aria-selected')}` : 'none';
+  });
+  await page.keyboard.press('Alt+Shift+L');
+  const planTab = tools.locator('#ccp-tab-plan');
+  await planTab.waitFor({ timeout: 3000 });
+  await planTab.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(300);
+  assert((await activeIn()) === 'ccp-tab-concepts|true', `after ArrowRight: ${await activeIn()}`);
+  assert((await planTab.getAttribute('tabindex')) === '-1', 'unselected tab is still in the Tab order');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForTimeout(300);
+  const topics = tools.getByRole('tab', { name: 'Topics' });
+  await topics.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(400);
+  assert((await activeIn()) === 'Topics|true', `focus after pressing a chip: ${await activeIn()}`);
+  await tools.locator('#ccp-tab-bookmarks').click();
+  const items = tools.locator('.bm');
+  await items.first().waitFor({ timeout: 3000 });
+  const n = await items.count();
+  await tools.getByRole('button', { name: 'Remove from Saved' }).first().click();
+  await page.waitForTimeout(300);
+  assert((await items.count()) === n - 1, 'item was not removed');
+  await tools.locator('.toast').getByRole('button', { name: 'Undo' }).click();
+  await page.waitForTimeout(400);
+  assert((await items.count()) === n, `Undo did not restore it (${await items.count()} of ${n})`);
+  const stored = await sw.evaluate(async () => (await chrome.storage.local.get('ccpBookmarks')).ccpBookmarks.length);
+  assert(stored === n, `storage holds ${stored}, panel ${n}`);
+  await page.keyboard.press('Escape');
+});
+
+await check('palette: a modal combobox; arrows move the active option; Escape returns focus to the message box', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  await page.locator('.ProseMirror').click();
+  await page.keyboard.press('Alt+Shift+KeyP');
+  const input = tools.locator('.pal-input');
+  await input.waitFor({ state: 'visible', timeout: 3000 });
+  // The palette focuses its input on the next animation frame: keys pressed before that land elsewhere.
+  await page.waitForFunction(() => document.querySelector('#ccp-tools-host').shadowRoot.activeElement?.classList.contains('pal-input'), null, { timeout: 3000 });
+  assert((await tools.locator('.palette').getAttribute('aria-modal')) === 'true', 'not modal');
+  assert((await input.getAttribute('role')) === 'combobox', 'input is not a combobox');
+  assert((await input.getAttribute('aria-activedescendant')) === 'ccp-pal-opt-0', await input.getAttribute('aria-activedescendant'));
+  await page.keyboard.press('ArrowDown');
+  assert((await input.getAttribute('aria-activedescendant')) === 'ccp-pal-opt-1', await input.getAttribute('aria-activedescendant'));
+  await page.keyboard.press('Tab');
+  assert(await input.evaluate((el) => el.getRootNode().activeElement === el), 'Tab left the palette');
+  await page.keyboard.press('Escape');
+  assert(await page.evaluate(() => document.activeElement?.classList.contains('ProseMirror')), 'focus did not return to the message box');
+});
+
 await check('palettes: Graphite repaints the page and code blocks; self-check confirms on the fixture', async () => {
   await sw.evaluate(async () => {
     const { chatPrefs = {} } = await chrome.storage.local.get('chatPrefs');

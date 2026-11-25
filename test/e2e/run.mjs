@@ -123,8 +123,8 @@ await check('outline lists every turn with headings; search filters and highligh
   await tools.locator('.search').fill('');
 });
 
-await check('bookmark a message and see it in Bookmarks', async () => {
-  await tools.locator('.outline > .turn').nth(3).locator('button[aria-label="Bookmark this message"]').click();
+await check('save a message (☆) and see it in Saved', async () => {
+  await tools.locator('.outline > .turn').nth(3).locator('button[aria-label="Save this message"]').click();
   await tools.locator('.tab[data-tab="bookmarks"]').click();
   const bm = tools.locator('.bm');
   assert((await bm.count()) === 1, `bookmarks: ${await bm.count()}`);
@@ -337,6 +337,24 @@ await check('▶ Run in the chat: a loose Java snippet is wrapped, compiled and 
   const text = await out.innerText();
   await page.screenshot({ path: path.join(shots, 'run-inline.png') });
   assert(/✓ exit 0/.test(text) && text.includes('[1, 2, 3]'), text.slice(0, 300));
+});
+
+await check('▶ Run pressed by a page script (no click or key press) does not run code', async () => {
+  // Transient user activation lasts about 5 s after the last real input, and Playwright's evaluate() itself
+  // counts as a gesture in Chromium: the page script presses Run from a timer that fires after both expired.
+  await page.evaluate(() => {
+    setTimeout(() => {
+      const bar = document.querySelectorAll('cx-code-toolbar');
+      bar[bar.length - 1].shadowRoot.querySelector('[data-act="run"]').click();
+    }, 6500);
+  });
+  const out = page.locator('cx-run .box').last();
+  await page.waitForFunction(() => [...document.querySelectorAll('cx-run')].some((r) => /your own click/.test(r.shadowRoot?.textContent ?? '')), null, { timeout: 15000 });
+  const text = await out.innerText();
+  assert(/Not run/.test(text) && /your own click/.test(text) && !/✓ exit 0/.test(text) && !/not available/.test(text), text.slice(0, 300));
+  // a real click still runs it
+  await page.locator('cx-code-toolbar').last().getByRole('button', { name: '▶ Run' }).click();
+  await out.locator('.status.ok').waitFor({ timeout: 30000 });
 });
 
 await check('▶ Run is offered on Java blocks only (not on Input/Output examples)', async () => {

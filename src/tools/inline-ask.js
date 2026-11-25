@@ -15,7 +15,8 @@ const CSS = `
 .ia-fab kbd { font: 500 10.5px/1 ui-monospace, monospace; opacity: .65; }
 .ia-card { position: fixed; z-index: 31; width: min(480px, calc(100vw - 24px)); max-height: min(62vh, 560px); display: flex; flex-direction: column; border-radius: 12px; border: 1px solid var(--ia-border); background: var(--ia-bg); color: var(--ia-text); box-shadow: 0 12px 36px rgba(0,0,0,.28); font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; animation: ia-in 140ms ease-out; }
 @keyframes ia-in { from { opacity: 0; transform: translateY(4px); } }
-@media (prefers-reduced-motion: reduce) { .ia-card { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .ia-card, .ia-dot { animation: none; } }
+.ia-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .ia-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 6px 12px; border-bottom: 1px solid var(--ia-border); cursor: grab; touch-action: none; user-select: none; }
 .ia-card.ia-dragging, .ia-card.ia-dragging .ia-head { cursor: grabbing; user-select: none; }
 .ia-card.ia-dragging { box-shadow: 0 18px 48px rgba(0,0,0,.36); }
@@ -188,7 +189,7 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
     const where = what.kind === 'code' ? what.file || 'Code' : 'Output';
     const lines = what.kind === 'output' ? what.output.split('\n').length : 0;
     const range = what.kind === 'code' ? ` ${lineRange(what.from, what.to)}` : `, ${lines} line${lines === 1 ? '' : 's'}`;
-    const body = h('div', { class: 'ia-body', 'aria-live': 'polite' });
+    const body = h('div', { class: 'ia-body' });
     const input = h('input', { type: 'text', placeholder: 'Ask about this code… (Enter)', 'aria-label': 'Your question about the selected code' });
     const send = h('button', { type: 'button', class: 'ia-send' }, 'Ask');
     const chips = h(
@@ -254,8 +255,8 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
         : { ...what, question: q, fileCode: what.kind === 'output' ? (fileNow?.content ?? '').slice(0, 6000) : '' };
       asked += 1;
       body.append(h('div', { class: 'ia-q' }, label ?? (q || 'Explain this.')));
-      const answer = h('div', { class: 'ia-a' });
-      const status = h('div', { class: 'ia-status' }, h('span', { class: 'ia-dot' }), 'Asking Claude in your code-helper chat…');
+      const answer = h('div', { class: 'ia-a', 'aria-busy': 'true' });
+      const status = h('div', { class: 'ia-status', role: 'status' }, h('span', { class: 'ia-dot', 'aria-hidden': 'true' }), 'Asking Claude in your code-helper chat…');
       body.append(answer, status);
       body.scrollTop = body.scrollHeight;
       const id = crypto.randomUUID();
@@ -287,9 +288,12 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
         if (done) return;
         stop();
         send.disabled = false;
+        answer.removeAttribute('aria-busy');
         status.className = `ia-status${error ? ' err' : ''}`;
+        if (error) status.setAttribute('role', 'alert');
         const note = h('span', {}, error ? `${error} ` : '');
         status.replaceChildren(
+          error ? null : h('span', { class: 'ia-sr' }, 'Answer ready. '),
           note,
           h(
             'span',

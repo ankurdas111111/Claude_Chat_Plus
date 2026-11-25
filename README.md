@@ -45,7 +45,7 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 - 12 design patterns with intent, when to use, the interview cue, and a Java skeleton you can add to the workspace.
 - Workspace LLD and System design tabs: 15 guided sections each, class / architecture diagrams from text, *Send design for review*; Interview mode with timer and history.
 
-**Chat tools** (☰ or <kbd>Alt+Shift+O</kbd>): outline with search, bookmarks across chats, export (Markdown, all code, JSON), prompt library with a palette on <kbd>Alt+Shift+P</kbd>.
+**Chat tools** (☰ or <kbd>Alt+Shift+O</kbd>): outline with search, saved messages and passages across chats, export (Markdown, all code, JSON), prompt library with a palette on <kbd>Alt+Shift+P</kbd>. Fully usable from the keyboard: arrow keys move between tabs, focus stays on the control you pressed, <kbd>Alt+Shift+A</kbd> reaches the popup for selected text, and removing a saved item or prompt offers Undo.
 
 **Ask about your own code, inline** (workspace): select code in the editor or text in the Output panel → **✦ Ask** (or <kbd>⌘/Ctrl+Shift+K</kbd>) → pick *Explain · Why error? · Improve · Complexity · Hint only* or type a question. The answer streams into a card next to your code; follow-ups continue in the same card. The card stays inside the window as the answer grows; drag it by its header (or <kbd>Alt</kbd>+arrows) and later cards open where you left it. The question goes to a separate **code-helper chat** (one per lesson, in a minimised window, listed in your claude.ai history), never to the lesson chat. *Show helper chat* opens the whole conversation.
 
@@ -96,20 +96,34 @@ Signed builds (rebuild with `node build.mjs --firefox --dev`, which must reprodu
 | Ctrl/⌘+Enter | Submit solution / send answers |
 | Ctrl/⌘+S | Save the workspace |
 | Ctrl/⌘+Shift+K | Ask Claude about the selected code or output (workspace) |
+| Alt+Shift+A | Move into the popup for the selected chat text (Ask, Explain, Save, lenses) |
+| ← → Home End | Move between tabs in the chat tools panel and its views |
 
 ## Data and privacy
 
 Everything stays in this browser (`chrome.storage.local`); the extension makes no network requests of its own. Keys: `prefs`, `draft:*` (projects, files, notes, diagrams, attempts, interview history, collected-file sync state), `mistakes`, `chatPrefs`, `quiz:*`, `ccpEvidence`, `ccpMarks`, `ccpActivity`, `ccpQuizzes`, `ccpBadges`, `ccpResults`, `ccpPendingQuiz`, `ccpSeenMsgs`, `ccpPrompts`, `ccpBookmarks`, `ccpDoubtLinks`, `ccpKit`, `ccpRound`, `ccpPlan`. Text reaches Claude only through its own message box when you press a send/insert action. The Java runner compiles and runs code on your computer in a temporary folder (not a sandbox: it runs with your permissions, like any IDE).
 
+Safety rails around running code:
+- Code only runs from your own click or key press. A script in the claude.ai page that "presses" Run, Test or Submit gets an error instead (compiling, which runs nothing, is not gated).
+- ▶ Run on a chat block that can start programs, write or delete files, use the network or load native code says so and waits for *Run it anyway*.
+- The runner only starts Java class names (never JVM options), kills a program at its timeout even if it never reads its input, keeps each reply under the browser's 1 MB limit, and cleans up its temporary folder even when the browser stops it.
+- A doubt is only typed into that lesson's doubts chat; a window you have since used for another chat is left alone.
+- The "Check this page" report describes the page's structure, never your conversation's text.
+
 ## Build and test
 
 ```
 npm install
-npm test                     # unit tests (concepts, grading parser, XP/streaks, collector, snippets, kit, runner protocol)
-node build.mjs               # build/ (production)   --test: build-test/ with nativeMessaging granted   --dev: unminified
+npm run check                # everything below that needs no browser: lint, typecheck, unit tests, both builds
+npm run lint                 # ESLint 10 (flat config) over every hand-written file
+npm run typecheck            # TypeScript checkJs over src/ (JSDoc types; src/core/content.js excluded)
+npm test                     # unit tests (concepts, grading parser, XP/streaks, collector, snippets, kit, plan, run safety, runner protocol with a real JDK)
+node build.mjs               # build/ (production)   --test: build-test/ with nativeMessaging granted   --dev: unminified   --firefox
 CCP_EXTRA_HOST_DIR="$PWD/.dev/e2e-profile/NativeMessagingHosts" bash native-host/install.sh
-NODE_PATH=<folder containing playwright> node test/e2e/run.mjs     # end-to-end, headed
+NODE_PATH=<folder containing playwright> npm run test:e2e     # end-to-end, headed (run.mjs + features.mjs)
 ```
+
+`src/core/content.js` is the vendored 1.0.1 bundle: change it only through a numbered `dev/patches/NN_*.py` script (exact-match anchors, applied once), so every change to it stays reviewable.
 
 The end-to-end suite loads the test build into Playwright's Chromium, serves `test/e2e/fixture.html` (a claude.ai-shaped chat) at real `https://claude.ai/...` addresses (the real site is made unreachable for that browser) and uses the real Java runner. It covers the popup self-check, outline/bookmarks/export/palette, full-width gutter, reading styles, answer cards, grading → results card → correction, concept map and progress header, the doubts window flow, ▶ Run, workspace run with input, collecting classes into a runnable project, the interview kit, and the Progress view. `test/e2e/shots.mjs` captures the design tabs in every layout.
 
@@ -119,8 +133,8 @@ The end-to-end suite loads the test build into Playwright's Chromium, serves `te
 src/core/content.js        the 1.0.1 workspace + chat reading tools, de-bundled into an editable module
                            (the original src/ tree was not available); changed only through dev/patches/*.py
 src/core/popup.js, service-worker.js
-src/background/doubts.js   lesson ⇄ doubts-chat links, side window, switching
-src/prep/                  pure, unit-tested logic: concepts, progress (XP), collect, kit, interviews, doubt-message
+src/background/            doubts.js (lesson ⇄ doubts-chat links), helper.js (code-helper chat), common.js (queued link store)
+src/prep/                  pure, unit-tested logic: concepts, progress (XP), collect, kit, plan, interviews, run safety, doubt-message
 src/tools/                 page features: tools panel, concepts view, results card, doubts, learn (evidence),
                            runblock + snippet (▶ Run), self-check, markdown export, prompts, interview view
 static/                    manifest, popup html/css

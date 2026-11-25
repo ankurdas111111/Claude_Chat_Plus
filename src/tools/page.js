@@ -1,5 +1,6 @@
 // claude.ai page adapter for the chat tools. Every selector the tools depend on lives here.
 import { conversationKey, isConversationPath } from './route.js';
+import { PALETTES } from './look.js';
 
 const USER_SEL = '[data-testid="user-message"]';
 const ASSISTANT_SEL = [
@@ -68,6 +69,10 @@ export function reveal(el) {
 
 export function isDarkPage() {
   const root = document.documentElement;
+  // A page colour chosen in the popup (Graphite, Night, Gruvbox…) decides first: claude.ai's own markers still
+  // say "light" under a dark palette.
+  const palette = root.hasAttribute('data-cx-on') ? PALETTES[root.getAttribute('data-cx-palette') ?? '']?.dark : null;
+  if (typeof palette === 'boolean') return palette;
   if (root.dataset.mode === 'dark' || root.classList.contains('dark')) return true;
   if (root.dataset.mode === 'light') return false;
   const bg = getComputedStyle(document.body).backgroundColor.match(/\d+(\.\d+)?/g)?.map(Number);

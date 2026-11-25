@@ -1,6 +1,6 @@
 // Concepts tab: Java, LLD and system design concept checklists with status, strength from evidence, and what to focus on next.
 import { GROUPS, CONCEPT_BY_ID, SHEETS, summarize, focusList, quizPrompt } from '../prep/concepts.js';
-import { h, store } from './dom.js';
+import { h, store, onTablistKey } from './dom.js';
 import { progressSummary, BADGES } from '../prep/progress.js';
 
 const STATUS = [
@@ -82,7 +82,7 @@ export async function renderConcepts(actions, state, rerender) {
         { class: 'concept-row' },
         h('span', { class: 'st-icon', 'aria-hidden': 'true', title: STATUS_LABEL[r.status] }, STATUS_ICON[r.status]),
         h('button', { type: 'button', class: 'jump concept-name', 'aria-expanded': String(open), onClick: () => ((state.open = open ? null : r.id), rerender()) }, r.label, r.needsRevision ? h('span', { class: 'badge-rev' }, 'revise') : null),
-        r.strength == null ? h('span', { class: 'meter-na', title: 'No evidence yet' }, '—') : h('span', { class: 'meter', title: `Strength ${r.strength}/100 from ${r.n} signals` }, h('span', { style: `width:${r.strength}%`, class: r.strength < 40 ? 'weak' : r.strength >= 70 ? 'strong' : '' })),
+        r.strength == null ? h('span', { class: 'meter-na', title: 'No evidence yet', 'aria-label': 'Strength: no evidence yet' }, '—') : h('span', { class: 'meter', role: 'meter', 'aria-label': `Strength, from ${r.n} signals`, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(r.strength), title: `Strength ${r.strength}/100 from ${r.n} signals` }, h('span', { style: `width:${r.strength}%`, class: r.strength < 40 ? 'weak' : r.strength >= 70 ? 'strong' : '' })),
         sel,
       ),
       open
@@ -117,7 +117,8 @@ export async function renderConcepts(actions, state, rerender) {
       ),
     ),
     due ? h('button', { type: 'button', class: 'btn small due', onClick: () => actions.review() }, `${due} mistake${due === 1 ? '' : 's'} due for review →`) : null,
-    h('div', { class: 'badges' }, h('span', { class: 'meta' }, `${badges.length}/${BADGES.length} badges `), BADGES.map((b) => h('span', { class: `bdg${badges.includes(b.id) ? ' on' : ''}`, title: `${b.label}: ${b.why}${badges.includes(b.id) ? '' : ' (not yet)'}` }, badges.includes(b.id) ? '🏅' : '○'))),
+    // One description for screen readers (which badges you have), instead of ten unlabeled symbols.
+    h('div', { class: 'badges', role: 'img', 'aria-label': `${badges.length} of ${BADGES.length} badges${badges.length ? `: ${BADGES.filter((b) => badges.includes(b.id)).map((b) => b.label).join(', ')}` : ''}` }, h('span', { class: 'meta', 'aria-hidden': 'true' }, `${badges.length}/${BADGES.length} badges `), BADGES.map((b) => h('span', { 'aria-hidden': 'true', class: `bdg${badges.includes(b.id) ? ' on' : ''}`, title: `${b.label}: ${b.why}${badges.includes(b.id) ? '' : ' (not yet)'}` }, badges.includes(b.id) ? '🏅' : '○'))),
   );
   return h(
     'div',
@@ -144,8 +145,8 @@ export async function renderConcepts(actions, state, rerender) {
     actions.sheetSwitch
       ? h(
           'div',
-          { class: 'bar chips', role: 'tablist', 'aria-label': 'Topic sheet' },
-          [['java', 'Java'], ['lld', 'LLD'], ['hld', 'System design']].map(([id, label]) => h('button', { type: 'button', role: 'tab', class: `chip${(state.sheet ?? 'java') === id ? ' on' : ''}`, 'aria-selected': String((state.sheet ?? 'java') === id), onClick: () => ((state.sheet = id), (state.filter = 'all'), (state.open = null), rerender()) }, label)),
+          { class: 'bar chips', role: 'tablist', 'aria-label': 'Topic sheet', onKeydown: onTablistKey },
+          [['java', 'Java'], ['lld', 'LLD'], ['hld', 'System design']].map(([id, label]) => h('button', { type: 'button', role: 'tab', 'data-tab': id, tabindex: (state.sheet ?? 'java') === id ? '0' : '-1', class: `chip${(state.sheet ?? 'java') === id ? ' on' : ''}`, 'aria-selected': String((state.sheet ?? 'java') === id), onClick: () => ((state.sheet = id), (state.filter = 'all'), (state.open = null), rerender()) }, label)),
         )
       : null,
     h('div', { class: 'bar' }, search),

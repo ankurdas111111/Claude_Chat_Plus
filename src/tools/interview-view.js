@@ -3,7 +3,7 @@
 import { LLD_PROBLEMS, HLD_PROBLEMS, HLD_PHASES, PATTERNS, LATENCY, THROUGHPUT, lldPrompt, hldPrompt, roundMarker, withStatus, capacity, capacityText, rate, bytes } from '../prep/kit.js';
 import { splitTypes } from '../prep/collect.js';
 import { DIMENSIONS, trendText, scoreLine, oldestFirst } from '../prep/scorecard.js';
-import { h, store } from './dom.js';
+import { h, store, onTablistKey } from './dom.js';
 import { conversationId } from './page.js';
 
 const SECTIONS = [
@@ -30,8 +30,8 @@ export async function renderInterview(actions, state, rerender) {
   };
   const tabs = h(
     'div',
-    { class: 'bar chips', role: 'tablist' },
-    SECTIONS.map(([id, label]) => h('button', { type: 'button', role: 'tab', class: `chip${sec === id ? ' on' : ''}`, 'aria-selected': String(sec === id), onClick: () => ((state.section = id), rerender()) }, label)),
+    { class: 'bar chips', role: 'tablist', 'aria-label': 'Interview sections', onKeydown: onTablistKey },
+    SECTIONS.map(([id, label]) => h('button', { type: 'button', role: 'tab', 'data-tab': id, tabindex: sec === id ? '0' : '-1', class: `chip${sec === id ? ' on' : ''}`, 'aria-selected': String(sec === id), onClick: () => ((state.section = id), rerender()) }, label)),
   );
   const done = (bank, kind) => bank.filter((p) => kit[kind]?.[p.id]?.status === 'done').length;
   const head = h('p', { class: 'meta' }, `LLD ${done(LLD_PROBLEMS, 'lld')}/${LLD_PROBLEMS.length} done · System design ${done(HLD_PROBLEMS, 'hld')}/${HLD_PROBLEMS.length} done`);

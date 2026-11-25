@@ -5,7 +5,7 @@ import { DEFAULT_PROMPTS, PROMPTS_KEY, normalizePrompts, fillPrompt, needsInput,
 import { listTurns, headings, reveal, conversationId, conversationTitle, isChatPage, isDarkPage, isStreaming, download, copyText } from './page.js';
 import { conversationPath } from './route.js';
 import { CSS } from './style.js';
-import { h, store, extensionAlive } from './dom.js';
+import { h, store, extensionAlive, focusKey, restoreFocus, rovingTabs, onTablistKey } from './dom.js';
 import { Doubts, DOUBT_CSS } from './doubts.js';
 import { renderConcepts, quizPrompt } from './concepts-view.js';
 import { checkGrading, checkScorecard, readLearnState, recordSeen, recordDoubt, recordEvidence } from './learn.js';
@@ -120,7 +120,7 @@ class Tools {
     root.adoptedStyleSheets = [sheet];
     for (const t of ['keydown', 'keypress', 'keyup']) this.host.addEventListener(t, (e) => e.stopPropagation());
 
-    this.fab = h('button', { class: 'fab', type: 'button', title: 'Chat tools: study plan, concepts, outline, prompts, bookmarks, export (Alt+Shift+O; plan: Alt+Shift+L)', 'aria-label': 'Chat tools', 'aria-expanded': 'false', onClick: () => this.toggle() }, '☰');
+    this.fab = h('button', { class: 'fab', type: 'button', title: 'Chat tools: study plan, concepts, interview, outline, prompts, saved, export (Alt+Shift+O; plan: Alt+Shift+L)', 'aria-label': 'Chat tools', 'aria-expanded': 'false', onClick: () => this.toggle() }, '☰');
     this.tabButtons = [
       ['plan', 'Plan'],
       ['concepts', 'Concepts'],
@@ -129,18 +129,26 @@ class Tools {
       ['prompts', 'Prompts'],
       ['bookmarks', 'Saved'],
       ['export', 'Export'],
-    ].map(([id, label]) => h('button', { class: 'tab', type: 'button', role: 'tab', 'data-tab': id, onClick: () => this.openTab(id) }, label));
-    this.body = h('div', { class: 'body', role: 'tabpanel' });
-    this.toastEl = h('div', { class: 'toast', role: 'status', hidden: true });
+    ].map(([id, label]) => h('button', { class: 'tab', type: 'button', role: 'tab', id: `ccp-tab-${id}`, 'aria-controls': 'ccp-panel', 'data-tab': id, onClick: () => this.openTab(id) }, label));
+    this.body = h('div', { class: 'body', role: 'tabpanel', id: 'ccp-panel', tabindex: '-1' });
+    // Toasts are shown visually and announced through two regions that stay in the page (a region that only
+    // appears with its message is often not announced): polite for news, assertive for errors.
+    this.toastEl = h('div', { class: 'toast', hidden: true, 'aria-hidden': 'true' });
+    this.live = h('div', { class: 'sr-only', role: 'status', 'aria-live': 'polite' });
+    this.liveAlert = h('div', { class: 'sr-only', role: 'alert', 'aria-live': 'assertive' });
     this.panel = h(
       'section',
       { class: 'panel', 'aria-label': 'Chat tools', hidden: true },
-      h('header', { class: 'hdr' }, h('nav', { class: 'tabs', role: 'tablist' }, this.tabButtons), h('button', { class: 'x', type: 'button', 'aria-label': 'Close chat tools', title: 'Close (Esc)', onClick: () => this.close() }, '✕')),
+      h('header', { class: 'hdr' }, h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Chat tools', onKeydown: onTablistKey }, this.tabButtons), h('button', { class: 'x', type: 'button', 'aria-label': 'Close chat tools', title: 'Close (Esc)', onClick: () => this.close() }, '✕')),
       this.body,
       this.toastEl,
     );
+    for (const el of [this.toastEl]) {
+      el.addEventListener('mouseenter', () => clearTimeout(this.toastTimer));
+      el.addEventListener('mouseleave', () => this.hideToastLater(el, 'toastTimer', 1500));
+    }
     this.palette = h('div', { class: 'palette-wrap', hidden: true, onClick: (e) => e.target === this.palette && this.closePalette() });
-    root.append(this.fab, this.panel, this.palette);
+    root.append(this.fab, this.panel, this.palette, this.live, this.liveAlert);
     this.doubts = new Doubts(root, this.api, (t, tone) => this.toast(t, tone, true), { save: (quote, node) => this.savePassage(quote, node) });
     chrome.runtime.onMessage.addListener((msg) => {
       if (msg?.type === 'doubt:switch-key') this.doubts.switchWindow();
@@ -250,6 +258,7 @@ class Tools {
       KeyO: () => this.toggle(),
       KeyP: () => this.openPalette(),
       KeyD: () => this.doubts.switchWindow(),
+      KeyA: this.doubts.canFocusPop() ? () => this.doubts.focusPop() : null,
       KeyL: () => (!this.panel.hidden && this.tab === 'plan' ? this.close() : (store.set('ccpToolsTab', 'plan'), this.open('plan'))),
     }[e.code];
     if (!action) return;
@@ -267,8 +276,9 @@ class Tools {
     this.sync();
     this.panel.hidden = false;
     this.fab.setAttribute('aria-expanded', 'true');
+    // Focus moves into the panel once its view is drawn (an async view is not there yet on the next frame).
+    this.focusOnRender = true;
     this.render();
-    requestAnimationFrame(() => this.body.querySelector('input, button')?.focus());
   }
 
   close() {
@@ -283,23 +293,53 @@ class Tools {
     this.render();
   }
 
-  /** float: show over the page even when the panel is closed (doubts, quiz grading). */
-  toast(text, tone = 'ok', float = false) {
+  /**
+   * float: show over the page even when the panel is closed (doubts, quiz grading). Every message is also
+   * announced (errors assertively). It stays long enough to read (about 60 ms a character, at least 5 s) and
+   * while the pointer is over it.
+   */
+  toast(text, tone = 'ok', float = false, action = null) {
+    this.announce(action ? `${text} ${action.label} is available.` : text, tone === 'error');
+    let el = this.toastEl;
+    let timer = 'toastTimer';
     if (float && this.panel.hidden) {
-      this.floatToast ??= h('div', { class: 'toast float', role: 'status' });
+      if (!this.floatToast) {
+        this.floatToast = h('div', { class: 'toast float', 'aria-hidden': 'true' });
+        this.floatToast.addEventListener('mouseenter', () => clearTimeout(this.floatTimer));
+        this.floatToast.addEventListener('mouseleave', () => this.hideToastLater(this.floatToast, 'floatTimer', 1500));
+      }
       if (!this.floatToast.isConnected) this.host.shadowRoot.append(this.floatToast);
-      this.floatToast.textContent = text;
-      this.floatToast.className = `toast float ${tone}`;
-      this.floatToast.hidden = false;
-      clearTimeout(this.floatTimer);
-      this.floatTimer = setTimeout(() => (this.floatToast.hidden = true), 4500);
-      return;
+      el = this.floatToast;
+      timer = 'floatTimer';
     }
-    this.toastEl.textContent = text;
-    this.toastEl.className = `toast ${tone}`;
-    this.toastEl.hidden = false;
-    clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => (this.toastEl.hidden = true), 2600);
+    el.replaceChildren(text);
+    // A toast with a button must be reachable (not aria-hidden); a plain one is read through the live region.
+    if (action) {
+      el.append(' ', h('button', { type: 'button', class: 'btn small', onClick: () => ((el.hidden = true), action.run()) }, action.label));
+      el.removeAttribute('aria-hidden');
+    } else el.setAttribute('aria-hidden', 'true');
+    el.className = `toast${el === this.floatToast ? ' float' : ''} ${tone}`;
+    el.hidden = false;
+    this.hideToastLater(el, timer, Math.max(action ? 8000 : 5000, 60 * text.length));
+  }
+
+  /** Save and say so when browser storage refused (never claim "Saved" for something that was not). */
+  async saveOrWarn(key, value) {
+    const ok = await store.set(key, value);
+    if (!ok) this.toast("Couldn't save: browser storage is unavailable or full. Your change is only on this page until you reload.", 'error', true);
+    return ok;
+  }
+
+  hideToastLater(el, timer, ms) {
+    clearTimeout(this[timer]);
+    this[timer] = setTimeout(() => (el.hidden = true), ms);
+  }
+
+  /** Read a message to screen readers (re-announced even when the same text repeats). */
+  announce(text, urgent = false) {
+    const region = urgent ? this.liveAlert : this.live;
+    region.textContent = '';
+    requestAnimationFrame(() => (region.textContent = text));
   }
 
   render({ keepScroll = false } = {}) {
@@ -308,8 +348,18 @@ class Tools {
       b.classList.toggle('active', on);
       b.setAttribute('aria-selected', String(on));
     }
+    rovingTabs(this.tabButtons[0].parentElement);
+    this.body.setAttribute('aria-labelledby', `ccp-tab-${this.tab}`);
     const scroll = keepScroll ? this.body.querySelector('.scroll')?.scrollTop : 0;
-    const active = keepScroll ? this.host.shadowRoot.activeElement : null;
+    // The control that had focus is found again in the rebuilt view (chips, grade buttons, stars, selects…),
+    // so a keyboard or screen-reader user is not thrown back to the top of the page after every press.
+    const focused = focusKey(this.host.shadowRoot.activeElement, this.body);
+    const settle = () => {
+      const sc = this.body.querySelector('.scroll');
+      if (sc && scroll) sc.scrollTop = scroll;
+      if (!restoreFocus(focused, this.body) && this.focusOnRender) /** @type {HTMLElement | null} */ (this.body.querySelector('input, button, select, [tabindex="0"]'))?.focus();
+      this.focusOnRender = false;
+    };
     const asyncView = {
       plan: () =>
         renderPlan(
@@ -354,30 +404,36 @@ class Tools {
     }[this.tab];
     if (asyncView) {
       const tab = this.tab;
-      asyncView().then((v) => {
-        if (this.tab !== tab) return;
-        this.body.replaceChildren(v);
-        const sc = this.body.querySelector('.scroll');
-        if (sc && scroll) sc.scrollTop = scroll;
-        // A search box that re-renders on every key (Plan topics) keeps focus and the caret at the end.
-        const label = active?.classList?.contains('search') && active.getAttribute('aria-label');
-        const s = label && [...this.body.querySelectorAll('.search')].find((x) => x.getAttribute('aria-label') === label);
-        if (s) {
-          s.focus();
-          s.setSelectionRange?.(s.value.length, s.value.length);
-        }
-      });
+      // A different tab says it is loading instead of leaving the previous tab's content under the new tab.
+      if (this.drawnTab !== tab) {
+        this.body.replaceChildren(h('div', { class: 'view' }, h('p', { class: 'empty', role: 'status' }, 'Loading…')));
+        this.body.setAttribute('aria-busy', 'true');
+      }
+      asyncView().then(
+        (v) => {
+          if (this.tab !== tab) return;
+          this.body.replaceChildren(v);
+          this.body.removeAttribute('aria-busy');
+          this.drawnTab = tab;
+          settle();
+        },
+        (e) => {
+          if (this.tab !== tab) return;
+          console.warn('[Claude Chat Plus] Could not draw the tab:', e);
+          this.body.replaceChildren(
+            h('div', { class: 'view' }, h('p', { class: 'warn', role: 'alert' }, `This tab could not be shown: ${e?.message ?? e}`), h('div', { class: 'bar' }, h('button', { type: 'button', class: 'btn small', onClick: () => this.render() }, 'Try again'))),
+          );
+          this.body.removeAttribute('aria-busy');
+          this.drawnTab = null;
+        },
+      );
       return;
     }
     const view = { outline: () => this.renderOutline(), prompts: () => this.renderPrompts(), bookmarks: () => this.renderBookmarks(), export: () => this.renderExport() }[this.tab]?.() ?? this.renderOutline();
     this.body.replaceChildren(view);
-    const sc = this.body.querySelector('.scroll');
-    if (sc && scroll) sc.scrollTop = scroll;
-    if (active?.classList?.contains('search')) {
-      const s = this.body.querySelector('.search');
-      s?.focus();
-      s?.setSelectionRange(s.value.length, s.value.length);
-    }
+    this.body.removeAttribute('aria-busy');
+    this.drawnTab = this.tab;
+    settle();
   }
 
   quizOn(ids) {
@@ -456,8 +512,8 @@ class Tools {
             'div',
             { class: 'turn-row' },
             h('span', { class: 'who', 'aria-hidden': 'true' }, t.role === 'user' ? 'You' : 'Claude'),
-            h('button', { class: 'jump', type: 'button', title: 'Scroll to this message', onClick: () => reveal(t.el) }, q ? highlight(label, q) : label || '(empty)'),
-            h('button', { class: `icon${star ? ' on' : ''}`, type: 'button', 'aria-pressed': String(star), title: star ? 'Remove bookmark' : 'Bookmark this message', 'aria-label': star ? 'Remove bookmark' : 'Bookmark this message', onClick: () => this.toggleBookmark(i, t) }, star ? '★' : '☆'),
+            h('button', { class: 'jump', type: 'button', title: 'Scroll to this message', 'aria-label': `${t.role === 'user' ? 'You' : 'Claude'}: ${label || '(empty)'}`, onClick: () => reveal(t.el) }, q ? highlight(label, q) : label || '(empty)'),
+            h('button', { class: `icon${star ? ' on' : ''}`, type: 'button', 'aria-pressed': String(star), title: star ? 'Remove from Saved' : 'Save this message', 'aria-label': star ? 'Remove from Saved' : 'Save this message', onClick: () => this.toggleBookmark(i, t) }, star ? '★' : '☆'),
             h('button', { class: 'icon', type: 'button', title: 'Copy as Markdown', 'aria-label': 'Copy this message as Markdown', onClick: async () => this.toast((await copyText(toMarkdown(t.el))) ? 'Copied as Markdown.' : 'Copy failed.', 'ok') }, '⧉'),
           ),
           hs.length && !q
@@ -497,8 +553,7 @@ class Tools {
         at: Date.now(),
       });
     this.bookmarks = this.bookmarks.slice(0, MAX_BOOKMARKS);
-    await store.set(BOOKMARKS_KEY, this.bookmarks);
-    this.toast(i >= 0 ? 'Bookmark removed.' : 'Bookmarked. Find it in the Bookmarks tab from any chat.', 'ok');
+    if (await this.saveOrWarn(BOOKMARKS_KEY, this.bookmarks)) this.toast(i >= 0 ? 'Removed from Saved.' : 'Saved. Find it in the Saved tab from any chat.', 'ok');
     this.render({ keepScroll: true });
   }
 
@@ -518,8 +573,7 @@ class Tools {
     }
     this.bookmarks.unshift({ id: newId(), kind: 'passage', conv, title: conversationTitle(), turn, role: turns[turn]?.role ?? 'assistant', snippet, note: '', at: Date.now() });
     this.bookmarks = this.bookmarks.slice(0, MAX_BOOKMARKS);
-    await store.set(BOOKMARKS_KEY, this.bookmarks);
-    this.toast('Passage saved. Add a note in Saved; export it from Export → Study notes.', 'ok', true);
+    if (await this.saveOrWarn(BOOKMARKS_KEY, this.bookmarks)) this.toast('Passage saved. Add a note in Saved; export it from Export → Study notes.', 'ok', true);
     if (!this.panel.hidden && this.tab === 'bookmarks') this.render({ keepScroll: true });
   }
 
@@ -549,18 +603,18 @@ class Tools {
                 class: 'note',
                 type: 'text',
                 placeholder: 'Add a note…',
-                'aria-label': 'Bookmark note',
+                'aria-label': 'Note for this saved item',
                 value: b.note ?? '',
                 onChange: async () => {
                   b.note = note.value.slice(0, 300);
-                  await store.set(BOOKMARKS_KEY, this.bookmarks);
+                  await this.saveOrWarn(BOOKMARKS_KEY, this.bookmarks);
                 },
               });
               return h(
                 'div',
                 { class: 'bm' },
                 h('button', { class: `jump${b.kind === 'passage' ? ' passage' : ''}`, type: 'button', title: c === conv ? 'Scroll to it' : 'Open that chat and scroll to it', onClick: () => this.goToBookmark(b) }, h('span', { class: 'who' }, b.kind === 'passage' ? 'Passage' : b.role === 'user' ? 'You' : 'Claude'), ' ', b.kind === 'passage' ? `“${b.snippet}”` : b.snippet),
-                h('div', { class: 'bm-row' }, note, h('span', { class: 'when' }, new Date(b.at).toLocaleDateString([], { day: 'numeric', month: 'short' })), h('button', { class: 'icon', type: 'button', title: 'Delete bookmark', 'aria-label': 'Delete bookmark', onClick: () => this.deleteBookmark(b.id) }, '✕')),
+                h('div', { class: 'bm-row' }, note, h('span', { class: 'when' }, new Date(b.at).toLocaleDateString([], { day: 'numeric', month: 'short' })), h('button', { class: 'icon', type: 'button', title: 'Remove from Saved', 'aria-label': 'Remove from Saved', onClick: () => this.deleteBookmark(b.id) }, '✕')),
               );
             }),
           ),
@@ -569,10 +623,22 @@ class Tools {
     );
   }
 
+  /** Remove a saved item, with Undo (its note would otherwise be lost to one misclick). */
   async deleteBookmark(id) {
-    this.bookmarks = this.bookmarks.filter((b) => b.id !== id);
-    await store.set(BOOKMARKS_KEY, this.bookmarks);
+    const at = this.bookmarks.findIndex((b) => b.id === id);
+    if (at < 0) return;
+    const [item] = this.bookmarks.splice(at, 1);
+    if (!(await this.saveOrWarn(BOOKMARKS_KEY, this.bookmarks))) return;
     this.render({ keepScroll: true });
+    this.toast('Removed from Saved.', 'ok', false, {
+      label: 'Undo',
+      run: async () => {
+        if (this.bookmarks.some((b) => b.id === item.id)) return;
+        this.bookmarks.splice(Math.min(at, this.bookmarks.length), 0, item);
+        if (await this.saveOrWarn(BOOKMARKS_KEY, this.bookmarks)) this.toast('Restored.', 'ok');
+        this.render({ keepScroll: true });
+      },
+    });
   }
 
   goToBookmark(b) {
@@ -648,15 +714,24 @@ class Tools {
       }
       if (p) Object.assign(p, { title: title.value.trim(), body: body.value });
       else this.prompts.unshift({ id: newId(), title: title.value.trim(), body: body.value, uses: 0, last: 0 });
-      await store.set(PROMPTS_KEY, this.prompts);
+      const ok = await this.saveOrWarn(PROMPTS_KEY, this.prompts);
       draw();
-      this.toast('Prompt saved.');
+      if (ok) this.toast('Prompt saved.');
     };
     const del = async () => {
+      const at = this.prompts.indexOf(p);
       this.prompts = this.prompts.filter((x) => x !== p);
-      await store.set(PROMPTS_KEY, this.prompts);
+      if (!(await this.saveOrWarn(PROMPTS_KEY, this.prompts))) return;
       draw();
-      this.toast('Prompt deleted.');
+      this.toast('Prompt deleted.', 'ok', false, {
+        label: 'Undo',
+        run: async () => {
+          if (this.prompts.includes(p)) return;
+          this.prompts.splice(Math.max(0, Math.min(at, this.prompts.length)), 0, p);
+          if (await this.saveOrWarn(PROMPTS_KEY, this.prompts)) this.toast('Prompt restored.');
+          this.render({ keepScroll: true });
+        },
+      });
     };
     list.replaceChildren(
       h(
@@ -674,7 +749,7 @@ class Tools {
   async resetPrompts() {
     const custom = this.prompts.filter((p) => !DEFAULT_PROMPTS.some((d) => d.id === p.id));
     this.prompts = [...custom, ...DEFAULT_PROMPTS.map((p) => ({ ...p, uses: 0, last: 0 }))];
-    await store.set(PROMPTS_KEY, this.prompts);
+    if (!(await this.saveOrWarn(PROMPTS_KEY, this.prompts))) return;
     this.render();
     this.toast(custom.length ? `Defaults restored; your ${custom.length} own prompt${custom.length === 1 ? '' : 's'} kept.` : 'Defaults restored.');
   }
@@ -712,20 +787,26 @@ class Tools {
     if (!this.enabled || !isChatPage()) return;
     this.sync();
     const selection = String(window.getSelection() ?? '');
+    // Focus goes back where it was (usually Claude's message box) when the palette closes.
+    this.paletteOpener ??= /** @type {HTMLElement | null} */ (this.host.shadowRoot.activeElement ?? document.activeElement);
     let mode = pick ? 'input' : 'search';
     let chosen = pick;
     let index = 0;
     let paletteFound = [];
-    const input = h('input', { class: 'pal-input', type: 'text', 'aria-label': 'Search prompts', autocomplete: 'off' });
-    const hint = h('p', { class: 'pal-hint' });
-    const list = h('ul', { class: 'pal-list', role: 'listbox' });
+    const input = h('input', { class: 'pal-input', type: 'text', 'aria-label': 'Search prompts', autocomplete: 'off', role: 'combobox', 'aria-expanded': 'true', 'aria-autocomplete': 'list', 'aria-controls': 'ccp-pal-list' });
+    const hint = h('p', { class: 'pal-hint', id: 'ccp-pal-hint' });
+    const list = h('ul', { class: 'pal-list', role: 'listbox', id: 'ccp-pal-list', 'aria-label': 'Saved prompts' });
+    input.setAttribute('aria-describedby', 'ccp-pal-hint');
     const draw = () => {
       if (mode === 'input') {
+        input.removeAttribute('aria-activedescendant');
+        input.setAttribute('aria-label', `${chosen.title}: fill in the blank`);
         input.placeholder = `${chosen.title}: what should {{input}} be? (e.g. "Parking Lot", "graphs")`;
         hint.textContent = 'Enter: add to message · ⌘/Ctrl+Enter: add and send · Esc: back';
         list.replaceChildren(h('li', { class: 'pal-preview' }, fillPrompt(chosen.body, { selection, code: '…', input: input.value || '…' }).slice(0, 400)));
         return;
       }
+      input.setAttribute('aria-label', 'Search prompts');
       input.placeholder = 'Search prompts…';
       hint.textContent = '↑↓ choose · Enter: add to message · ⌘/Ctrl+Enter: add and send · Esc: close';
       const found = searchPrompts(this.prompts, input.value);
@@ -735,7 +816,7 @@ class Tools {
           ? found.slice(0, 30).map((p, i) =>
               h(
                 'li',
-                { class: `pal-item${i === index ? ' sel' : ''}`, role: 'option', 'aria-selected': String(i === index), onMousedown: (e) => (e.preventDefault(), choose(p, e.metaKey || e.ctrlKey)) },
+                { class: `pal-item${i === index ? ' sel' : ''}`, role: 'option', id: `ccp-pal-opt-${i}`, 'aria-selected': String(i === index), onMousedown: (e) => (e.preventDefault(), choose(p, e.metaKey || e.ctrlKey)) },
                 h('strong', {}, p.title),
                 h('span', {}, p.body.replace(/\s+/g, ' ').slice(0, 110)),
               ),
@@ -743,6 +824,8 @@ class Tools {
           : [h('li', { class: 'pal-empty' }, 'No prompt matches. Add one in the Prompts tab.')]),
       );
       list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+      if (found.length) input.setAttribute('aria-activedescendant', `ccp-pal-opt-${index}`);
+      else input.removeAttribute('aria-activedescendant');
       paletteFound = found;
     };
     const choose = async (p, sendNow) => {
@@ -762,6 +845,8 @@ class Tools {
     });
     input.addEventListener('keydown', async (e) => {
       const sendNow = e.metaKey || e.ctrlKey;
+      // A modal with one focusable control: Tab stays in it instead of reaching the page behind the backdrop.
+      if (e.key === 'Tab') return void e.preventDefault();
       if (e.key === 'Escape') {
         e.preventDefault();
         if (mode === 'input' && !pick) {
@@ -783,7 +868,7 @@ class Tools {
         } else if (paletteFound[index]) await choose(paletteFound[index], sendNow);
       }
     });
-    this.palette.replaceChildren(h('div', { class: 'palette', role: 'dialog', 'aria-label': 'Insert a saved prompt' }, input, list, hint));
+    this.palette.replaceChildren(h('div', { class: 'palette', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Insert a saved prompt' }, input, list, hint));
     this.palette.hidden = false;
     draw();
     requestAnimationFrame(() => input.focus());
@@ -792,6 +877,9 @@ class Tools {
   closePalette() {
     this.palette.hidden = true;
     this.palette.replaceChildren();
+    const back = this.paletteOpener;
+    this.paletteOpener = null;
+    if (back?.isConnected) back.focus({ preventScroll: true });
   }
 
   // ---------- export ----------

@@ -117,6 +117,12 @@ export async function runCodeBlock(pre, code, deps) {
   bar.insertBefore(inputBtn, again);
   body.append(input);
 
+  if (res?.state === 'needs-gesture') {
+    status.className = 'status';
+    status.textContent = 'Not run';
+    body.append(el('div', 'note', res.error ?? 'Running code needs your own click or key press. Press Run again.'));
+    return;
+  }
   if (!res?.ok && res?.state && res.state !== 'available') {
     status.className = 'status err';
     status.textContent = 'Java runner not available';
