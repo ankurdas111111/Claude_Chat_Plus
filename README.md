@@ -38,6 +38,16 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 - *Copy update for Claude Project* gives a Markdown snapshot for a Claude Project's learning-state file. Plan progress is part of the Progress backup.
 - Merged from the standalone *Claude Learning Companion* 1.0.0; progress saved by its script (`ccpLearningCompanionV1`) is picked up the first time the Plan tab opens.
 
+**Syntax drills** (Plan tab → *Drills*; today's set is also on *Today*)
+- You type Java from memory in a plain box (no completion). **Check** compiles your answer with the local Java runner and runs a hidden check: a compile error is shown on your own line number, a wrong result says what was expected.
+- Decks: *Java for DSA* (43: heaps with comparators, map idioms, deque, StringBuilder, binary search, BFS/DFS, DP), *Java for LLD* (31: enum with fields, records, builder, strategy, observer, equals/hashCode, generics, locks, executors) and *Spring Boot* (26 fill-in and multiple-choice: annotations, wiring, transactions, request flow, tests; Spring code cannot run locally).
+- Schedule: a clean answer returns in 2, 4, 8, 16, 32, 60 days. A miss returns tomorrow. **Peek** (or <kbd>Ctrl+Space</kbd>) shows the answer and counts as a miss. A daily session is up to 5 due drills plus 1 new one (3 new on your first day).
+- An answer that works but avoids the idiom the drill is about (say `getOrDefault` in the `merge` drill) is not accepted.
+- **From your own errors**: a compile or runtime error you hit 3 times in 30 days (in the workspace or ▶ Run) puts the matching drill first, until you get it right.
+- **LLD skeleton** rounds: 15 minutes to type only interfaces, enums and class signatures for one of 12 design problems; compiled and scored out of 10 (compiles, core entities named, an interface, an enum, five types), with *Ask Claude to review*.
+- **Retype** on any code block in the chat: the code is hidden, you type it from memory, and it is compared line by line (spacing, blank lines and comments ignored).
+- Without the Java runner, code drills show the answer for you to grade yourself. Drill progress is part of the backup.
+
 **Interview kit** (Interview tab)
 - 22 LLD (machine coding) and 22 system design problems: **Start** runs the round with Claude as interviewer; status per problem.
 - Timed system-design phase guide (requirements → estimates → API → data model → design → deep dive → wrap-up).
@@ -94,6 +104,7 @@ Signed builds (rebuild with `node build.mjs --firefox --dev`, which must reprodu
 | 1.3.0 | `v1.3.0-firefox` | `dist/firefox/claude-chat-plus-firefox-1.3.0.xpi` | `1d3eb9abe3681a5f3c691896c015b5e873a4b5832c44976e08b9842f80882732` |
 | 1.4.0 | `v1.4.0-firefox` | `dist/firefox/claude-chat-plus-firefox-1.4.0.xpi` | `fcb8f17e54afa1e6c66191ba4284ffe4ce48a3543588f09efcd8d978232e6320` |
 | 1.4.1 | `v1.4.1-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.4.1.xpi` | `73163f27db91ab92f6674c4e099850ee536185492eb6da1f89364345cd117b17` |
+| 1.5.0 | `v1.5.0-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.5.0.xpi` | `53e3b21ec74d8d88d6f701b4108ac88f78ef268ea1f307f74d46a98a2780cc23` |
 
 ## Keyboard
 
@@ -129,10 +140,10 @@ npm install
 npm run check                # everything below that needs no browser: lint, typecheck, unit tests, both builds
 npm run lint                 # ESLint 10 (flat config) over every hand-written file
 npm run typecheck            # TypeScript checkJs over src/ (JSDoc types; src/core/content.js excluded)
-npm test                     # unit tests (concepts, grading parser, XP/streaks, collector, snippets, kit, plan, run safety, runner protocol with a real JDK)
+npm test                     # unit tests (concepts, grading parser, XP/streaks, collector, snippets, kit, plan, drills, run safety, runner protocol with a real JDK; every drill's reference answer is compiled and run)
 node build.mjs               # build/ (production)   --test: build-test/ with nativeMessaging granted   --dev: unminified   --firefox
 CCP_EXTRA_HOST_DIR="$PWD/.dev/e2e-profile/NativeMessagingHosts" bash native-host/install.sh
-NODE_PATH=<folder containing playwright> npm run test:e2e     # end-to-end, headed (run.mjs + features.mjs)
+NODE_PATH=<folder containing playwright> npm run test:e2e     # end-to-end, headed (run.mjs + features.mjs + drills.mjs)
 ```
 
 `src/core/content.js` is the vendored 1.0.1 bundle: change it only through a numbered `dev/patches/NN_*.py` script (exact-match anchors, applied once), so every change to it stays reviewable.

@@ -1,6 +1,6 @@
 {
   "name": "claude-chat-plus",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test test/unit/*.test.mjs",
-    "test:e2e": "node build.mjs --test && node test/e2e/run.mjs && node test/e2e/features.mjs",
+    "test:e2e": "node build.mjs --test && node test/e2e/run.mjs && node test/e2e/features.mjs && node test/e2e/drills.mjs",
     "check": "npm run lint && npm run typecheck && npm test && npm run build && npm run build:firefox",
     "zip": "node build.mjs && cd build && zip -qr ../dist/claude-chat-plus-extension.zip . && echo dist/claude-chat-plus-extension.zip"
   },
