@@ -42,8 +42,9 @@ export function listTurns() {
     }));
 }
 
+/** Claude is still answering: the message says so, or the composer shows its Stop button. */
 export function isStreaming() {
-  return !!document.querySelector('[data-is-streaming="true"]');
+  return !!document.querySelector('[data-is-streaming="true"], button[aria-label="Stop response" i]');
 }
 
 /** Headings inside an assistant turn, for the outline. */

@@ -33620,6 +33620,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.renderInterview(),
           this.updateTitle(),
           this.setStatus(s ? "Draft restored" : "New exercise"),
+          this.watchSnapshot(),
           this.prefs.autoCollect === !0 && this.collectFromChat(),
           s ||
             (t && (await this.views.exercise.detect({ interactive: !1 })),
@@ -33639,7 +33640,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           assistants: listTurns().filter((n) => n.role === "assistant").length,
         }),
           this.changed("snapshot"),
-          await this.saveNow(!1));
+          await this.saveNow(!1),
+          this.watchSnapshot());
         let t = await aa();
         this.toast(
           t
@@ -33649,20 +33651,41 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           7e3,
         );
       }
+      // Re-check a pending ⇣ Collect every second: the end of an answer may add no node to the page.
+      watchSnapshot() {
+        (clearTimeout(this.snapshotTimer),
+          this.project?.pendingSnapshot &&
+            (this.snapshotTimer = setTimeout(() => {
+              this.project?.pendingSnapshot && this.loadedConversation === ji() && this.applyPendingSnapshot();
+            }, 1e3)));
+      }
       async applyPendingSnapshot() {
         let e = this.project,
           t = e?.pendingSnapshot;
-        if (!t || isStreaming()) return;
+        if (!t) return;
         if (Date.now() - t.at > 15 * 6e4) {
-          ((e.pendingSnapshot = null), this.changed("snapshot"));
+          ((e.pendingSnapshot = null),
+            (this.snapshotSeen = null),
+            this.changed("snapshot"),
+            this.toast("Claude's full code did not arrive within 15 minutes. Press \u21E3 Collect to ask again.", "warn", 9e3));
           return;
         }
+        this.watchSnapshot();
+        if (isStreaming()) return this.setStatus("Waiting for Claude to finish the full code\u2026");
         let n = listTurns().filter((a) => a.role === "assistant");
-        if (n.length <= t.assistants) return;
+        if (n.length <= t.assistants) return this.setStatus("Waiting for Claude's full code\u2026");
         // Read the reply's own code blocks: Mi() drops blocks whose text appeared earlier in the chat,
         // and an unchanged class repeated in the full-code reply must still be loaded.
         let s = n[t.assistants].el,
-          r = [...s.querySelectorAll("pre code")].map((a) => ({
+          len = (s.textContent ?? "").length;
+        // Apply only a finished reply: its text unchanged for 1.5 s (a pause mid-answer is not the end).
+        if (this.snapshotSeen?.el !== s || this.snapshotSeen.len !== len) {
+          this.snapshotSeen = { el: s, len, at: Date.now() };
+          return this.setStatus("Waiting for Claude to finish the full code\u2026");
+        }
+        if (Date.now() - this.snapshotSeen.at < 1500) return;
+        (clearTimeout(this.snapshotTimer), (this.snapshotSeen = null));
+        let r = [...s.querySelectorAll("pre code")].map((a) => ({
             text: (a.textContent ?? "").replace(/\s+$/, ""),
             language: [...a.classList].find((l) => l.startsWith("language-"))?.slice(9) ?? "",
           }));

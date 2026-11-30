@@ -99,7 +99,8 @@ class Tools {
       clearTimeout(timer);
       timer = setTimeout(() => this.onPageChange(), 400);
     });
-    this.observer.observe(document.body, { childList: true, subtree: true });
+    // The end of an answer can be only data-is-streaming flipping to "false", with no node added.
+    this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-is-streaming'] });
     window.addEventListener('keydown', (e) => this.onKey(e), true);
     this.intervals = [
       setInterval(() => (extensionAlive() ? this.syncShift() : this.retire()), 1000),

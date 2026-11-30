@@ -26,7 +26,8 @@ function rowOf(el, turns) {
   return row;
 }
 
-const label = (streaming) => (streaming ? '⇣ Collecting your code from Claude…' : '⇣ Code collected into the workspace');
+// The marker cannot know whether the workspace loaded the reply (the workspace says that itself), so it names the pair.
+const label = (streaming) => (streaming ? '⇣ Collecting your code from Claude…' : '⇣ Collect request and Claude\'s full code (hidden)');
 let css = null;
 
 function marker(rows, streaming) {

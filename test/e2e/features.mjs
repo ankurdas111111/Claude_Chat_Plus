@@ -206,6 +206,8 @@ await check('collect: Claude\'s latest files win over a broken extra file and a 
   assert(refs.some((r) => r.includes("Broken (not in Claude's latest)")), `refs: ${refs}`);
   assert(refs.some((r) => r.includes('Shapes (before Collect)')), `refs: ${refs}`);
   assert(files.some((f) => f.includes('Shapes.java')), 'Shapes.java (still holds Square) should stay');
+  // Collect applies a reply once it has been still for 1.5 s, then compiles: let the page settle before the next check selects text.
+  await page.waitForTimeout(1500);
 });
 
 await check('selection popup: lenses and Save; passage shows in Saved; study exports download', async () => {

@@ -463,8 +463,10 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
     u.textContent = text; // what claude.ai shows: the request that was sent
     const m = document.createElement('div');
     m.className = 'font-claude-response';
-    m.setAttribute('data-is-streaming', 'false');
+    m.setAttribute('data-is-streaming', 'true');
+    m.textContent = 'Here are the files.';
     const code = (s) => { const pre = document.createElement('pre'); const c = document.createElement('code'); c.className = 'language-java'; c.textContent = s; pre.append(c); return pre; };
+    window.__finishReply = () => {
     m.append(code('// File: Shape.java\npublic interface Shape {\n    double area();\n}\n\n// File: Circle.java\npublic class Circle implements Shape {\n    private final double r;\n    public Circle(double r) { this.r = r; }\n    public double area() { return Math.PI * r * r; }\n}\n\n// File: Main.java\nimport java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        List<Shape> shapes = List.of(new Circle(1), new Circle(2));\n        System.out.printf("%.2f%n", shapes.stream().mapToDouble(Shape::area).sum());\n    }\n}'));
     const mastery = document.createElement('pre');
     const mc = document.createElement('code');
@@ -472,8 +474,16 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
     mc.textContent = '{"interfaces": {"level": "strong", "why": "PricingStrategy injected cleanly"}, "npe": {"level": "weak", "why": "called .get() on a non-Optional"}, "generics": "not-seen"}';
     mastery.append(mc);
     m.append(mastery);
+    };
+    window.__reply = m;
     document.querySelector('main').append(u, m);
   }, asked);
+  // Claude streams: a pause mid-answer must not apply (or drop) the request ...
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => window.__finishReply());
+  await page.waitForTimeout(1200);
+  // ... and the end of the answer is only the streaming flag flipping: no node is added to the page.
+  await page.evaluate(() => window.__reply.setAttribute('data-is-streaming', 'false'));
   await page.waitForFunction(() => /Compiled|compiled|Compilation/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.chip')?.textContent ?? ''), null, { timeout: 30000 });
   const files = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
   const refs = (await ws.locator('.file-list.refs .file-name').allInnerTexts()).map((s) => s.trim());
@@ -488,7 +498,7 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
   });
   assert(JSON.stringify(await vis()) === '[false,false]', `collect turns still visible: ${await vis()}`);
   const mark = page.locator('cx-collapsed .m');
-  assert(/Code collected into the workspace/.test(await mark.innerText()), await mark.innerText());
+  assert(/Collect request and Claude's full code/.test(await mark.innerText()), await mark.innerText());
   await mark.getByRole('button', { name: 'Show' }).click();
   assert(JSON.stringify(await vis()) === '[true,true]', `Show did not reveal both: ${await vis()}`);
   await mark.getByRole('button', { name: 'Hide' }).click();

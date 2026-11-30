@@ -211,6 +211,7 @@ export const SNAPSHOT_PROMPT = [
   '- every class, interface, enum and record in full, with its imports: no "...", no omitted methods',
   '- a `Main` class whose main method runs the current flow',
   '- if a part is still my unfinished task, include my latest attempt (or a stub that compiles) marked `// TODO`',
+  '- write the files here in the chat as code blocks, not in an artifact or a downloadable file',
   'No explanations, only the files.',
   '',
   assessmentRequest(),
