@@ -1,14 +1,18 @@
 // Drills: type Java from memory, get it checked, see it again on a spaced schedule. Pure
 // (test/unit/drills.test.mjs). Decks: prep/drill-decks.js. View: tools/drills-view.js.
 //
-// Storage: ccpDrills { version: 1, deck, state: { [drillId]: DrillState }, log: [{ id, ok, at, peek? }],
-//                      skeletons: [{ problem, at, score, seconds }] }
-// DrillState: { interval (days), dueAt, firstAt, lastAt, lastRightAt, lastWrongAt, right, wrong }
+// Storage: ccpDrills { version: 1, deck, pace, bonus: { day, n }, state: { [drillId]: DrillState },
+//                      log: [{ id, ok, at, peek?, hint?, sec? }], skeletons: [{ problem, at, score, seconds }],
+//                      custom: { [drillId]: drill written by Claude (prep/claude-drills.js) } }
+// DrillState: { interval (days), dueAt, firstAt, lastAt, lastRightAt, lastWrongAt, right, wrong, lastSec, bestSec }
 //
-// Schedule: a clean answer comes back in 2, 4, 8, 16, 32, 60 days. A miss (wrong, or the answer was peeked)
-// comes back tomorrow, and getting it right later the same day does not promote it: recalling something you
-// were shown a minute ago is not proof.
-import { ALL_DRILLS, DECKS, DRILL_BY_ID } from './drill-decks.js';
+// Schedule (successive relearning: recall it correctly, then again in later, wider-spaced sessions):
+// - a clean answer comes back in 2, 4, 8, 16, 32, 60 days; clean AND within the drill's target time skips a step
+//   (time is not spent on what is already fluent);
+// - a miss (wrong, or the answer was peeked) comes back tomorrow, and getting it right later the same day does
+//   not promote it: recalling something you were shown a minute ago is not proof;
+// - a correct answer after the faded hint counts, but does not move the drill up.
+import { DECKS, DRILL_BY_ID } from './drill-decks.js';
 import { splitTypes } from './collect.js';
 
 export const DRILLS_KEY = 'ccpDrills';
@@ -18,7 +22,12 @@ const DAY = 86400000;
 const INTERVALS = [2, 4, 8, 16, 32, 60];
 export const DUE_PER_SESSION = 5;
 
-export const emptyDrills = () => ({ version: 1, deck: 'dsa', state: {}, log: [], skeletons: [] });
+export const MAX_CUSTOM = 150;
+export const PACES = [3, 5, 10];
+export const BONUS_DRILLS = 3;
+export const MINE = 'mine';
+
+export const emptyDrills = () => ({ version: 1, deck: 'dsa', pace: 5, bonus: null, state: {}, log: [], skeletons: [], custom: {} });
 
 /** A stored value of any age or shape → a usable one. */
 export function normalizeDrills(d) {
@@ -27,36 +36,81 @@ export function normalizeDrills(d) {
   return {
     ...base,
     ...d,
-    deck: DECKS.some((x) => x.id === d.deck) ? d.deck : base.deck,
+    deck: DECKS.some((x) => x.id === d.deck) || d.deck === MINE ? d.deck : base.deck,
+    pace: PACES.includes(d.pace) ? d.pace : base.pace,
+    custom: d.custom && typeof d.custom === 'object' && !Array.isArray(d.custom) ? d.custom : {},
     state: d.state && typeof d.state === 'object' && !Array.isArray(d.state) ? d.state : {},
     log: Array.isArray(d.log) ? d.log : [],
     skeletons: Array.isArray(d.skeletons) ? d.skeletons : [],
   };
 }
 
-const EMPTY = { interval: 0, dueAt: 0, firstAt: 0, lastAt: 0, lastRightAt: 0, lastWrongAt: 0, right: 0, wrong: 0 };
+const EMPTY = { interval: 0, dueAt: 0, firstAt: 0, lastAt: 0, lastRightAt: 0, lastWrongAt: 0, right: 0, wrong: 0, lastSec: 0, bestSec: 0 };
 export const drillState = (data, id) => ({ ...EMPTY, ...(data.state?.[id] ?? {}) });
 const dayOf = (t) => new Date(t).toDateString();
 
-/** Record one attempt: the new data (input untouched). `peek`: the answer was looked at, which counts as a miss. */
-export function gradeDrill(data, id, ok, { peek = false, now = Date.now() } = {}) {
-  if (!DRILL_BY_ID[id]) return data;
+/** Drills Claude wrote for you (the "From Claude" deck), oldest first. */
+export const customDrills = (data) => Object.values(data.custom ?? {}).sort((a, b) => (a.addedAt ?? 0) - (b.addedAt ?? 0));
+export const findDrill = (data, id) => DRILL_BY_ID[id] ?? data.custom?.[id] ?? null;
+/** The built-in decks plus your "From Claude" deck. */
+export const decksFor = (data) => [...DECKS, { id: MINE, name: 'From Claude', short: 'From Claude', intro: 'Drills Claude wrote for you. Each one is proven with your JDK before it counts: its own answer must pass its check, and an empty answer must not.', drills: customDrills(data) }];
+
+/**
+ * Seconds a fluent answer takes: thinking time plus typing at about two characters a second.
+ * null for drills that are not typed code (blanks, choices).
+ */
+export function targetSeconds(drill) {
+  if (drill?.kind !== 'code') return null;
+  return Math.min(300, Math.max(20, 15 + Math.round(drill.answer.replace(/\s+/g, ' ').length / 2)));
+}
+
+/**
+ * Record one attempt: the new data (input untouched).
+ * peek: the answer was looked at (a miss). hint: the faded answer was shown (correct counts, no promotion).
+ * seconds: how long the answer took, for the fluency rule.
+ */
+export function gradeDrill(data, id, ok, { peek = false, hint = false, seconds = 0, now = Date.now() } = {}) {
+  const drill = findDrill(data, id);
+  if (!drill) return data;
   const s = drillState(data, id);
   const clean = ok && !peek;
   s.firstAt ||= now;
   s.lastAt = now;
+  let fast = false;
   if (clean) {
     const missedToday = s.lastWrongAt && dayOf(s.lastWrongAt) === dayOf(now);
+    const target = targetSeconds(drill);
+    fast = !hint && !missedToday && !!target && seconds > 0 && seconds <= target;
     s.right += 1;
     s.lastRightAt = now;
-    s.interval = missedToday ? 1 : INTERVALS.find((x) => x > s.interval) ?? 60;
+    if (seconds > 0) (s.lastSec = Math.round(seconds)), (s.bestSec = s.bestSec ? Math.min(s.bestSec, s.lastSec) : s.lastSec);
+    const up = INTERVALS.filter((x) => x > s.interval);
+    s.interval = missedToday ? 1 : hint ? Math.max(1, s.interval) : (fast ? up[1] : up[0]) ?? 60;
   } else {
     s.wrong += 1;
     s.lastWrongAt = now;
     s.interval = 1;
   }
   s.dueAt = now + s.interval * DAY;
-  return { ...data, state: { ...data.state, [id]: s }, log: [{ id, ok: clean, at: now, ...(peek ? { peek: true } : {}) }, ...data.log].slice(0, MAX_LOG) };
+  const entry = { id, ok: clean, at: now, ...(peek ? { peek: true } : {}), ...(clean && hint ? { hint: true } : {}), ...(clean && seconds > 0 ? { sec: Math.round(seconds) } : {}), ...(fast ? { fast: true } : {}) };
+  return { ...data, state: { ...data.state, [id]: s }, log: [entry, ...data.log].slice(0, MAX_LOG) };
+}
+
+/**
+ * The answer with only its shape left: the first letter of every word, numbers and punctuation.
+ * `PriorityQueue<int[]> pq = new …` → `P············<i··[]> p· = n·· …`. Enough to jog a memory, not enough to copy.
+ */
+export function fadeAnswer(answer) {
+  return answer.replace(/"(?:[^"\\\n]|\\.)*"/g, (str) => `"${'·'.repeat(Math.max(0, str.length - 2))}"`).replace(/[A-Za-z_$][\w$]*/g, (w) => (w.length < 2 ? w : w[0] + '·'.repeat(w.length - 1)));
+}
+
+/** Drills you keep missing, most missed first: [{ drill, right, wrong }] (for "drill me on my weak spots"). */
+export function weakDrills(data, max = 6) {
+  return Object.entries(data.state)
+    .map(([id, st]) => ({ drill: findDrill(data, id), right: st?.right ?? 0, wrong: st?.wrong ?? 0 }))
+    .filter((x) => x.drill && x.wrong > 0 && x.wrong >= x.right)
+    .sort((a, b) => b.wrong - b.right - (a.wrong - a.right))
+    .slice(0, max);
 }
 
 /** Compile and runtime errors → the drills that practise what went wrong. Matched on the stored first line. */
@@ -100,7 +154,7 @@ export function mistakeDrills(evidence, data, now = Date.now()) {
   for (const [re, ids] of ERROR_DRILLS) {
     const hits = errors.filter((e) => re.test(e.detail));
     for (const id of ids) {
-      if (!DRILL_BY_ID[id]) continue;
+      if (!findDrill(data, id)) continue;
       const since = drillState(data, id).lastRightAt;
       const mine = hits.filter((e) => e.at > since);
       if (mine.length < MISTAKE_TIMES) continue;
@@ -111,28 +165,41 @@ export function mistakeDrills(evidence, data, now = Date.now()) {
   return [...found.values()].sort((a, b) => b.times - a.times);
 }
 
+/** New drills still allowed today: your daily pace (plus any "more" you asked for today) minus those already started. */
+export function newAllowance(data, now = Date.now()) {
+  const today = dayOf(now);
+  const newToday = Object.values(data.state).filter((s) => s?.firstAt && dayOf(s.firstAt) === today).length;
+  return Math.max(0, data.pace + (data.bonus?.day === today ? data.bonus.n : 0) - newToday);
+}
+
+/** Ask for a few more new drills today (on top of the daily pace). */
+export function moreToday(data, now = Date.now()) {
+  const today = dayOf(now);
+  return { ...data, bonus: { day: today, n: (data.bonus?.day === today ? data.bonus.n : 0) + BONUS_DRILLS } };
+}
+
 /**
  * Today's session: drills from your own errors first (max 3), then up to 5 that are due (oldest first), then
- * new ones from the active deck: 1 a day once you have reviews, 3 a day while you are starting out.
+ * new ones up to your daily pace, taken in turn from every deck (starting with the one you last opened):
+ * mixing topics in one sitting is harder and sticks better than finishing one deck first.
  * → [{ drill, why: 'mistake' | 'due' | 'new', times? }]
  */
 export function sessionQueue(data, evidence = [], now = Date.now()) {
-  const today = dayOf(now);
   const out = [];
   const taken = new Set();
   for (const m of mistakeDrills(evidence, data, now).slice(0, 3)) {
-    out.push({ drill: DRILL_BY_ID[m.id], why: 'mistake', times: m.times, sample: m.sample });
+    out.push({ drill: findDrill(data, m.id), why: 'mistake', times: m.times, sample: m.sample });
     taken.add(m.id);
   }
-  const due = ALL_DRILLS.filter((d) => !taken.has(d.id) && data.state[d.id]?.dueAt && data.state[d.id].dueAt <= now).sort((a, b) => data.state[a.id].dueAt - data.state[b.id].dueAt);
+  const decks = decksFor(data);
+  const due = decks.flatMap((x) => x.drills).filter((d) => !taken.has(d.id) && data.state[d.id]?.dueAt && data.state[d.id].dueAt <= now).sort((a, b) => data.state[a.id].dueAt - data.state[b.id].dueAt);
   for (const d of due.slice(0, DUE_PER_SESSION)) out.push({ drill: d, why: 'due' });
-  const states = Object.values(data.state);
-  const startedBefore = states.some((s) => s?.firstAt && dayOf(s.firstAt) !== today);
-  const newToday = states.filter((s) => s?.firstAt && dayOf(s.firstAt) === today).length;
-  const allowance = (startedBefore ? 1 : 3) - newToday;
-  const deck = DECKS.find((d) => d.id === data.deck) ?? DECKS[0];
-  const fresh = deck.drills.filter((d) => !data.state[d.id] && !taken.has(d.id));
-  for (const d of fresh.slice(0, Math.max(0, allowance))) out.push({ drill: d, why: 'new' });
+  const at = Math.max(0, decks.findIndex((x) => x.id === data.deck));
+  const fresh = [...decks.slice(at), ...decks.slice(0, at)].map((x) => x.drills.filter((d) => !data.state[d.id] && !taken.has(d.id)));
+  for (let left = newAllowance(data, now), i = 0; left > 0 && fresh.some((f) => f.length); i = (i + 1) % fresh.length) {
+    const d = fresh[i].shift();
+    if (d) out.push({ drill: d, why: 'new' }), (left -= 1);
+  }
   return out;
 }
 
@@ -140,14 +207,18 @@ export const attemptsToday = (data, now = Date.now()) => data.log.filter((l) => 
 
 /** { total, started, solid (interval of 8+ days), due } for one deck. */
 export function deckStats(data, deckId, now = Date.now()) {
-  const deck = DECKS.find((d) => d.id === deckId) ?? DECKS[0];
+  const decks = decksFor(data);
+  const deck = decks.find((d) => d.id === deckId) ?? decks[0];
   const st = deck.drills.map((d) => data.state[d.id]).filter(Boolean);
   return { total: deck.drills.length, started: st.length, solid: st.filter((s) => s.interval >= 8).length, due: st.filter((s) => s.dueAt && s.dueAt <= now).length };
 }
 
 // ---------- checking a code drill ----------
 
-const IMPORTS = 'import java.util.*; import java.util.function.*; import java.util.stream.*; import java.util.concurrent.*; import java.util.concurrent.atomic.*; import java.util.concurrent.locks.*;';
+export const IMPORTS = 'import java.util.*; import java.util.function.*; import java.util.stream.*; import java.util.concurrent.*; import java.util.concurrent.atomic.*; import java.util.concurrent.locks.*; import java.time.*; import java.lang.annotation.*;';
+// Spring drills compile against stand-in annotations in the default package: framework imports are not needed,
+// and typing them is harmless (blanked, same line count).
+const FRAMEWORK_IMPORT = /^[ \t]*import\s+(?:static\s+)?(?:org\.springframework|jakarta|javax|org\.junit|org\.mockito)\.[\w.*]+\s*;[ \t]*$/gm;
 export const OK_MARK = 'DRILL_OK';
 export const FAIL_MARK = 'DRILL_FAIL: ';
 export const ANSWER_FILE = 'Answer.java';
@@ -162,7 +233,8 @@ const indent = (s, pad) => s.split('\n').map((l) => (l ? pad + l : l)).join('\n'
  * or FAIL_MARK + the reason, and always exits (a forgotten thread pool must not hang the run).
  */
 export function buildCheck(drill, answer) {
-  const user = answer.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+  const typed = answer.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+  const user = drill.lib ? typed.replace(FRAMEWORK_IMPORT, '') : typed;
   const type = drill.scope === 'type';
   const head = [IMPORTS, 'public class DrillCheck {', '    static void check(boolean ok, String what) { if (!ok) throw new IllegalStateException(what); }'];
   if (drill.scope === 'method') head.push(user);
@@ -182,6 +254,7 @@ export function buildCheck(drill, answer) {
     '    }',
     '}',
     drill.support ?? '',
+    drill.lib ?? '',
   ];
   const files = [{ name: CHECK_FILE, content: [...head, ...tail].join('\n') + '\n' }];
   if (type) files.push({ name: ANSWER_FILE, content: `${IMPORTS}\n${dropPublic(user)}\n` });
@@ -349,6 +422,9 @@ export function mergeDrills(current, incoming) {
   const inc = normalizeDrills(incoming);
   const state = { ...cur.state };
   for (const [id, s] of Object.entries(inc.state)) if (!state[id] || (s?.lastAt ?? 0) >= (state[id]?.lastAt ?? 0)) state[id] = s;
+  // A drill proven on either side stays proven.
+  const custom = { ...cur.custom };
+  for (const [id, d] of Object.entries(inc.custom)) custom[id] = { ...d, verified: !!(d?.verified || custom[id]?.verified) };
   const union = (a, b, key, cap) => {
     const seen = new Set();
     return [...a, ...b]
@@ -363,6 +439,7 @@ export function mergeDrills(current, incoming) {
     ...cur,
     ...inc,
     state,
+    custom: Object.fromEntries(Object.entries(custom).sort((a, b) => (b[1]?.addedAt ?? 0) - (a[1]?.addedAt ?? 0)).slice(0, MAX_CUSTOM)),
     log: union(inc.log, cur.log, (x) => `${x?.id}|${x?.at}`, MAX_LOG),
     skeletons: union(inc.skeletons, cur.skeletons, (x) => `${x?.problem}|${x?.at}`, MAX_SKELETONS),
   };

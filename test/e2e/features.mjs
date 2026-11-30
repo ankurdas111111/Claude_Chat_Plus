@@ -215,7 +215,9 @@ await check('selection popup: lenses and Save; passage shows in Saved; study exp
   await p.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   // Scrolling closes the popup by design, and the scroll event for scrollIntoView arrives a frame later:
   // let it pass before selecting, or it closes the popup this check is about to use.
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 100)))));
+  await page.evaluate(() => new Promise((r) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 100)));
+  }));
   await p.evaluate((el) => {
     const r = document.createRange();
     r.selectNodeContents(el);

@@ -10,6 +10,9 @@ import { Doubts, DOUBT_CSS } from './doubts.js';
 import { renderConcepts, quizPrompt } from './concepts-view.js';
 import { checkGrading, checkScorecard, readLearnState, recordSeen, recordDoubt, recordEvidence } from './learn.js';
 import { renderPlan } from './plan-view.js';
+import { findDrillBlocks, markDrillBlocks } from './claude-drills-chat.js';
+import { parseDrills, addDrills } from '../prep/claude-drills.js';
+import { DRILLS_KEY, MAX_CUSTOM, MINE, normalizeDrills } from '../prep/drills.js';
 import { explainPrompt } from '../prep/concepts.js';
 import { restoreResults } from './results.js';
 import { renderInterview } from './interview-view.js';
@@ -212,6 +215,7 @@ class Tools {
     }
     this.sync();
     if (this.enabled && isChatPage()) hideCollectTurns(listTurns(), isStreaming());
+    if (this.enabled && isChatPage()) markDrillBlocks(isStreaming(), (text) => this.addDrillsFrom([text]));
     if (this.enabled && isChatPage()) this.learnFromPage().catch((e) => console.warn('[Claude Chat Plus] Reading the chat for learning records failed:', e));
     if (!this.panel.hidden && (this.tab === 'outline' || this.tab === 'export')) this.render({ keepScroll: true });
   }
@@ -373,6 +377,9 @@ class Tools {
             copy: (text) => copyText(text),
             toast: (text, tone) => this.toast(text, tone),
             run: (request) => this.api.runner(request),
+            ask: (text, okMessage) => this.sendPrompt(text, okMessage),
+            chatDrills: () => (isStreaming() ? 0 : findDrillBlocks().length),
+            addChatDrills: async () => this.toast(await this.addDrillsFrom(findDrillBlocks().map((b) => b.text)), 'ok'),
           },
           this.planState,
           () => this.render({ keepScroll: true }),
@@ -439,6 +446,33 @@ class Tools {
     this.body.removeAttribute('aria-busy');
     this.drawnTab = this.tab;
     settle();
+  }
+
+  /**
+   * Add the drills Claude wrote (the text of one or more ```drills blocks) to the "From Claude" deck and show it.
+   * Returns one line saying what happened. Nothing is trusted yet: each drill is proven with the JDK on first use.
+   */
+  async addDrillsFrom(texts) {
+    const parsed = texts.map((t) => parseDrills(t));
+    const drills = parsed.flatMap((p) => p.drills);
+    const rejected = parsed.flatMap((p) => p.rejected);
+    const skipped = rejected.length ? ` ${rejected.length} left out (${rejected.slice(0, 2).map((r) => `${r.title}: ${r.why}`).join('; ')}${rejected.length > 2 ? '; …' : ''}).` : '';
+    if (!drills.length) return `No usable drills in Claude's reply.${skipped}`;
+    let cur;
+    try {
+      cur = normalizeDrills(await store.read(DRILLS_KEY, null));
+    } catch {
+      return 'Could not read your drills: browser storage is unavailable. Nothing was added.';
+    }
+    const r = addDrills(cur, drills, MAX_CUSTOM);
+    if (r.added && !(await store.set(DRILLS_KEY, r.data))) return 'Could not save the drills: browser storage is unavailable or full.';
+    Object.assign(this.planState, { section: 'drills', drill: null, drillDeck: MINE, topic: null });
+    if (r.added) {
+      this.tab = 'plan';
+      store.set('ccpToolsTab', 'plan');
+      this.panel.hidden ? this.open('plan') : this.render();
+    }
+    return `${r.added ? `Added ${r.added} drill${r.added === 1 ? '' : 's'} to Plan → Drills → From Claude.` : 'You already have these drills.'}${r.known && r.added ? ` ${r.known} you already had.` : ''}${r.full ? ` Your deck is full (${MAX_CUSTOM}): remove some to add more.` : ''}${skipped}`;
   }
 
   quizOn(ids) {

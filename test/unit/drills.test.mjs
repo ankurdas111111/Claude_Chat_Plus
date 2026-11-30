@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DRILL_BY_ID, DSA_DRILLS, SPRING_DRILLS } from '../../src/prep/drill-decks.js';
-import { emptyDrills, normalizeDrills, gradeDrill, drillState, sessionQueue, mistakeDrills, deckStats, attemptsToday, buildCheck, missingIdiom, readCheck, gradeBlanks, optionOrder, compareCode, scoreSkeleton, skeletonFiles, recordSkeleton, skeletonReviewPrompt, mergeDrills, OK_MARK, FAIL_MARK, ANSWER_FILE, CHECK_FILE, MAX_LOG } from '../../src/prep/drills.js';
+import { DRILL_BY_ID, DSA_DRILLS, LLD_DRILLS, DECKS } from '../../src/prep/drill-decks.js';
+import { emptyDrills, normalizeDrills, gradeDrill, drillState, sessionQueue, mistakeDrills, deckStats, attemptsToday, buildCheck, missingIdiom, readCheck, gradeBlanks, optionOrder, compareCode, scoreSkeleton, skeletonFiles, recordSkeleton, skeletonReviewPrompt, mergeDrills, OK_MARK, FAIL_MARK, ANSWER_FILE, CHECK_FILE, MAX_LOG, targetSeconds, fadeAnswer, weakDrills, newAllowance, moreToday, decksFor, findDrill, MINE } from '../../src/prep/drills.js';
 import { mergeLearning, validLearningValue, isLearningKey } from '../../src/prep/backup.js';
 
 const DAY = 86400000;
@@ -47,26 +47,90 @@ test('grading is pure, ignores unknown drills and caps the log', () => {
   assert.equal(big.log.length, MAX_LOG);
 });
 
-test('session: three new drills on day one, then due ones first and one new a day', () => {
+const SPRING = DECKS.find((x) => x.id === 'spring').drills;
+
+test('session: new drills up to the daily pace, taken in turn from every deck, starting with the active one', () => {
   let d = emptyDrills();
   const first = sessionQueue(d, [], T0);
-  assert.deepEqual(first.map((q) => q.why), ['new', 'new', 'new']);
-  assert.deepEqual(first.map((q) => q.drill.id), DSA_DRILLS.slice(0, 3).map((x) => x.id));
+  assert.deepEqual(first.map((q) => q.why), ['new', 'new', 'new', 'new', 'new']);
+  assert.deepEqual(first.map((q) => q.drill.id), [DSA_DRILLS[0].id, LLD_DRILLS[0].id, SPRING[0].id, DSA_DRILLS[1].id, LLD_DRILLS[1].id]);
+  assert.deepEqual(sessionQueue({ ...d, deck: 'spring', pace: 3 }, [], T0).map((q) => q.drill.id), [SPRING[0].id, DSA_DRILLS[0].id, LLD_DRILLS[0].id]);
   for (const q of first) d = gradeDrill(d, q.drill.id, true, { now: T0 });
-  assert.equal(sessionQueue(d, [], T0 + 3600000).length, 0, 'day one allowance used');
-  assert.equal(attemptsToday(d, T0 + 3600000), 3);
+  assert.equal(sessionQueue(d, [], T0 + 3600000).length, 0, 'the day\'s pace is used up');
+  assert.equal(newAllowance(d, T0 + 3600000), 0);
+  assert.equal(attemptsToday(d, T0 + 3600000), 5);
+  // "more today" adds three for that day only
+  const more = moreToday(d, T0 + 3600000);
+  assert.equal(sessionQueue(more, [], T0 + 3600000).length, 3);
+  assert.equal(newAllowance(moreToday(more, T0 + 3600000), T0 + 3600000), 6);
+  assert.equal(newAllowance(more, T0 + DAY + 3600000), 5, 'the bonus does not carry over');
   const day3 = sessionQueue(d, [], T0 + 2 * DAY + 1000);
-  assert.deepEqual(day3.map((q) => q.why), ['due', 'due', 'due', 'new']);
-  assert.equal(day3[3].drill.id, DSA_DRILLS[3].id);
+  assert.deepEqual(day3.map((q) => q.why), ['due', 'due', 'due', 'due', 'due', 'new', 'new', 'new', 'new', 'new']);
 });
 
-test('session: at most five due drills, oldest first; new drills follow the active deck', () => {
+test('session: at most five due drills, oldest first', () => {
   let d = emptyDrills();
   DSA_DRILLS.slice(0, 8).forEach((x, i) => (d = gradeDrill(d, x.id, false, { now: T0 + i * 1000 })));
-  d = { ...d, deck: 'spring' };
   const q = sessionQueue(d, [], T0 + 3 * DAY);
   assert.deepEqual(q.filter((x) => x.why === 'due').map((x) => x.drill.id), DSA_DRILLS.slice(0, 5).map((x) => x.id));
-  assert.equal(q.filter((x) => x.why === 'new')[0].drill.id, SPRING_DRILLS[0].id);
+});
+
+test('fluency: clean and within the target time skips a step; a hint counts but does not promote', () => {
+  const id = 'dsa-pq-pair';
+  const target = targetSeconds(DRILL_BY_ID[id]);
+  assert.ok(target >= 20 && target <= 300, String(target));
+  assert.equal(targetSeconds(DRILL_BY_ID['spring-scope']), null, 'choices are not timed');
+  assert.ok(targetSeconds(DRILL_BY_ID['dsa-bfs']) > targetSeconds(DRILL_BY_ID['dsa-arr-decl']), 'longer answers get more time');
+  const fast = gradeDrill(emptyDrills(), id, true, { seconds: target, now: T0 });
+  assert.equal(drillState(fast, id).interval, 4);
+  assert.deepEqual([fast.log[0].fast, fast.log[0].sec, drillState(fast, id).bestSec], [true, target, target]);
+  const slow = gradeDrill(emptyDrills(), id, true, { seconds: target + 1, now: T0 });
+  assert.equal(drillState(slow, id).interval, 2);
+  assert.equal(slow.log[0].fast, undefined);
+  assert.equal(drillState(gradeDrill(emptyDrills(), id, true, { now: T0 }), id).interval, 2, 'no time recorded: not fast');
+  // fast twice: 4 then 16; the best time is kept
+  const twice = gradeDrill(fast, id, true, { seconds: 9, now: T0 + 5 * DAY });
+  assert.deepEqual([drillState(twice, id).interval, drillState(twice, id).bestSec, drillState(twice, id).lastSec], [16, 9, 9]);
+  // a hint: right, but no step up (and never "fast")
+  const hinted = gradeDrill(emptyDrills(), id, true, { hint: true, seconds: 5, now: T0 });
+  assert.deepEqual([drillState(hinted, id).interval, drillState(hinted, id).right, hinted.log[0].hint, hinted.log[0].fast], [1, 1, true, undefined]);
+  assert.equal(drillState(gradeDrill(fast, id, true, { hint: true, now: T0 + 5 * DAY }), id).interval, 4, 'stays where it was');
+  // fast after a miss the same day is still tomorrow
+  const missed = gradeDrill(gradeDrill(emptyDrills(), id, false, { now: T0 }), id, true, { seconds: 5, now: T0 + 1000 });
+  assert.equal(drillState(missed, id).interval, 1);
+});
+
+test('fadeAnswer keeps the shape: first letters, numbers and punctuation', () => {
+  assert.equal(fadeAnswer('PriorityQueue<int[]> pq = new PriorityQueue<>((x, y) -> Integer.compare(x[1], y[1]));'), 'P············<i··[]> p· = n·· P············<>((x, y) -> I······.c······(x[1], y[1]));');
+  assert.equal(fadeAnswer('String s = "hello world";'), 'S····· s = "···········";');
+  assert.equal(fadeAnswer('a\n    b1 = 2;').split('\n').length, 2);
+});
+
+test('weak drills: missed at least as often as answered, most missed first', () => {
+  let d = emptyDrills();
+  d = gradeDrill(d, 'dsa-bfs', false, { now: T0 });
+  d = gradeDrill(d, 'dsa-bfs', false, { now: T0 + DAY });
+  d = gradeDrill(d, 'dsa-dfs', false, { now: T0 });
+  d = gradeDrill(d, 'dsa-arr-decl', true, { now: T0 });
+  assert.deepEqual(weakDrills(d).map((w) => w.drill.id), ['dsa-bfs', 'dsa-dfs']);
+  assert.deepEqual(weakDrills(emptyDrills()), []);
+});
+
+test('drills from Claude are a fourth deck: graded, queued and counted like the rest', () => {
+  const mine = { id: 'c-abc', deck: MINE, kind: 'code', title: 'Mine', ask: 'x', scope: 'stmt', pre: '', support: '', post: 'check(true, "x");', answer: 'int a = 1;', must: [], concepts: [], verified: false, addedAt: 5 };
+  let d = { ...emptyDrills(), custom: { [mine.id]: mine } };
+  assert.equal(findDrill(d, 'c-abc'), mine);
+  assert.equal(findDrill(d, 'dsa-bfs'), DRILL_BY_ID['dsa-bfs']);
+  assert.equal(findDrill(d, 'nope'), null);
+  assert.deepEqual(decksFor(d).map((x) => x.id), ['dsa', 'lld', 'spring', MINE]);
+  assert.equal(sessionQueue({ ...d, deck: MINE, pace: 3 }, [], T0)[0].drill.id, 'c-abc');
+  assert.equal(sessionQueue({ ...d, pace: 5 }, [], T0)[3].drill.id, 'c-abc', 'fourth in the rotation');
+  d = gradeDrill(d, 'c-abc', true, { now: T0 });
+  assert.equal(drillState(d, 'c-abc').interval, 2);
+  assert.deepEqual(deckStats(d, MINE), { total: 1, started: 1, solid: 0, due: 0 });
+  assert.equal(normalizeDrills({ deck: MINE, custom: [] }).deck, MINE);
+  assert.deepEqual(normalizeDrills({ custom: [], pace: 7 }).custom, {});
+  assert.equal(normalizeDrills({ pace: 7 }).pace, 5);
 });
 
 test('mistakes: the same error three times earns its drill, until you get that drill right', () => {
@@ -82,6 +146,7 @@ test('mistakes: the same error three times earns its drill, until you get that d
   assert.equal(m[0].times, 3);
   const q = sessionQueue(emptyDrills(), three, T0 + 10);
   assert.deepEqual(q.slice(0, 2).map((x) => x.why), ['mistake', 'mistake']);
+  assert.equal(q.length, 7, 'two from errors, then five new');
   assert.ok(!q.slice(2).some((x) => ['dsa-pq-pair', 'dsa-sort-2d'].includes(x.drill.id)), 'not listed twice');
   // solved after the errors: no longer flagged; old errors (31 days) do not count
   const solved = gradeDrill(emptyDrills(), 'dsa-sort-2d', true, { now: T0 + 5 });
@@ -211,4 +276,9 @@ test('backup: drills are a learning key and merge per drill by the latest practi
   assert.equal(m.log.length, 3);
   assert.equal(m.skeletons.length, 1);
   assert.deepEqual(mergeDrills(a, a).log, a.log, 'merging the same data twice adds nothing');
+  // drills from Claude are unioned; one proven on either side stays proven
+  const c = (verified) => ({ ...emptyDrills(), custom: { 'c-1': { id: 'c-1', title: 'T', verified, addedAt: 1 } } });
+  assert.equal(mergeDrills(c(true), c(false)).custom['c-1'].verified, true);
+  assert.equal(mergeDrills(c(false), c(true)).custom['c-1'].verified, true);
+  assert.deepEqual(Object.keys(mergeDrills(c(false), { ...emptyDrills(), custom: { 'c-2': { id: 'c-2', addedAt: 2 } } }).custom).sort(), ['c-1', 'c-2']);
 });

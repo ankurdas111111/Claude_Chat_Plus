@@ -1464,10 +1464,493 @@ class OrderControllerTest {
 }`, [['WebMvcTest'], ['MockMvc']], '@WebMvcTest starts only the MVC layer for that controller; MockMvc sends fake HTTP requests. @SpringBootTest would start the whole application, which is slower.'),
 ];
 
+// ---------- Spring drills you type and compile ----------
+// Spring itself cannot run in the local runner, so these compile against stand-ins: the same annotation and type
+// names, declared in the default package (no imports needed). The check reads your annotations by reflection and
+// calls your code with fakes, so the syntax is real even though no container starts.
+export const SPRING_LIB = J`@Retention(RetentionPolicy.RUNTIME) @interface SpringBootApplication {}
+@Retention(RetentionPolicy.RUNTIME) @interface RestController {}
+@Retention(RetentionPolicy.RUNTIME) @interface Controller {}
+@Retention(RetentionPolicy.RUNTIME) @interface Service {}
+@Retention(RetentionPolicy.RUNTIME) @interface Repository {}
+@Retention(RetentionPolicy.RUNTIME) @interface Component {}
+@Retention(RetentionPolicy.RUNTIME) @interface Configuration {}
+@Retention(RetentionPolicy.RUNTIME) @interface Bean {}
+@Retention(RetentionPolicy.RUNTIME) @interface Autowired {}
+@Retention(RetentionPolicy.RUNTIME) @interface Primary {}
+@Retention(RetentionPolicy.RUNTIME) @interface Qualifier { String value() default ""; }
+@Retention(RetentionPolicy.RUNTIME) @interface Profile { String[] value(); }
+@Retention(RetentionPolicy.RUNTIME) @interface Value { String value(); }
+@Retention(RetentionPolicy.RUNTIME) @interface ConfigurationProperties { String prefix() default ""; String value() default ""; }
+@Retention(RetentionPolicy.RUNTIME) @interface RequestMapping { String[] value() default {}; }
+@Retention(RetentionPolicy.RUNTIME) @interface GetMapping { String[] value() default {}; }
+@Retention(RetentionPolicy.RUNTIME) @interface PostMapping { String[] value() default {}; }
+@Retention(RetentionPolicy.RUNTIME) @interface PutMapping { String[] value() default {}; }
+@Retention(RetentionPolicy.RUNTIME) @interface DeleteMapping { String[] value() default {}; }
+@Retention(RetentionPolicy.RUNTIME) @interface PathVariable { String value() default ""; }
+@Retention(RetentionPolicy.RUNTIME) @interface RequestParam { String value() default ""; String name() default ""; String defaultValue() default ""; boolean required() default true; }
+@Retention(RetentionPolicy.RUNTIME) @interface RequestBody {}
+@Retention(RetentionPolicy.RUNTIME) @interface Valid {}
+@Retention(RetentionPolicy.RUNTIME) @interface NotBlank {}
+@Retention(RetentionPolicy.RUNTIME) @interface NotNull {}
+@Retention(RetentionPolicy.RUNTIME) @interface Email {}
+@Retention(RetentionPolicy.RUNTIME) @interface Min { long value(); }
+@Retention(RetentionPolicy.RUNTIME) @interface Max { long value(); }
+@Retention(RetentionPolicy.RUNTIME) @interface Transactional { boolean readOnly() default false; Class<? extends Throwable>[] rollbackFor() default {}; }
+@Retention(RetentionPolicy.RUNTIME) @interface Entity {}
+@Retention(RetentionPolicy.RUNTIME) @interface Table { String name() default ""; }
+@Retention(RetentionPolicy.RUNTIME) @interface Id {}
+@Retention(RetentionPolicy.RUNTIME) @interface Version {}
+@Retention(RetentionPolicy.RUNTIME) @interface Column { String name() default ""; boolean nullable() default true; boolean unique() default false; }
+@Retention(RetentionPolicy.RUNTIME) @interface GeneratedValue { GenerationType strategy() default GenerationType.AUTO; }
+@Retention(RetentionPolicy.RUNTIME) @interface ManyToOne { FetchType fetch() default FetchType.EAGER; }
+@Retention(RetentionPolicy.RUNTIME) @interface OneToMany { String mappedBy() default ""; FetchType fetch() default FetchType.LAZY; }
+@Retention(RetentionPolicy.RUNTIME) @interface JoinColumn { String name() default ""; }
+@Retention(RetentionPolicy.RUNTIME) @interface RestControllerAdvice {}
+@Retention(RetentionPolicy.RUNTIME) @interface ExceptionHandler { Class<? extends Throwable>[] value() default {}; }
+@Retention(RetentionPolicy.RUNTIME) @interface ResponseStatus { HttpStatus value(); }
+enum GenerationType { AUTO, IDENTITY, SEQUENCE, UUID }
+enum FetchType { LAZY, EAGER }
+enum HttpStatus { OK, CREATED, NO_CONTENT, BAD_REQUEST, NOT_FOUND, CONFLICT, INTERNAL_SERVER_ERROR }
+final class SpringApplication { static int runs; static void run(Class<?> app, String... args) { runs++; } }
+interface CrudRepository<T, ID> { T save(T entity); Optional<T> findById(ID id); List<T> findAll(); void deleteById(ID id); }
+interface JpaRepository<T, ID> extends CrudRepository<T, ID> {}
+final class ResponseEntity<T> {
+    private final HttpStatus status; private final T body;
+    private ResponseEntity(HttpStatus status, T body) { this.status = status; this.body = body; }
+    HttpStatus getStatusCode() { return status; }
+    T getBody() { return body; }
+    static <T> ResponseEntity<T> ok(T body) { return new ResponseEntity<>(HttpStatus.OK, body); }
+    static BodyBuilder status(HttpStatus status) { return new BodyBuilder(status); }
+    static BodyBuilder ok() { return new BodyBuilder(HttpStatus.OK); }
+    static BodyBuilder notFound() { return new BodyBuilder(HttpStatus.NOT_FOUND); }
+    static BodyBuilder noContent() { return new BodyBuilder(HttpStatus.NO_CONTENT); }
+    static final class BodyBuilder {
+        private final HttpStatus status;
+        BodyBuilder(HttpStatus status) { this.status = status; }
+        <T> ResponseEntity<T> body(T body) { return new ResponseEntity<>(status, body); }
+        <T> ResponseEntity<T> build() { return new ResponseEntity<>(status, null); }
+    }
+}
+final class Sp {
+    static java.lang.reflect.Method method(Class<?> c, String name) {
+        for (java.lang.reflect.Method m : c.getDeclaredMethods()) if (m.getName().equals(name)) { m.setAccessible(true); return m; }
+        throw new IllegalStateException(c.getSimpleName() + " needs a method named " + name);
+    }
+    static java.lang.reflect.Field field(Class<?> c, String name) {
+        try { java.lang.reflect.Field f = c.getDeclaredField(name); f.setAccessible(true); return f; }
+        catch (NoSuchFieldException e) { throw new IllegalStateException(c.getSimpleName() + " needs a field named " + name); }
+    }
+    static boolean param(java.lang.reflect.Method m, int i, Class<? extends java.lang.annotation.Annotation> a) {
+        return m.getParameterCount() > i && m.getParameters()[i].isAnnotationPresent(a);
+    }
+    static boolean finalFieldOf(Class<?> c, Class<?> type) {
+        for (java.lang.reflect.Field f : c.getDeclaredFields()) if (f.getType() == type && java.lang.reflect.Modifier.isFinal(f.getModifiers()) && java.lang.reflect.Modifier.isPrivate(f.getModifiers())) return true;
+        return false;
+    }
+    static boolean ctorTakes(Class<?> c, Class<?> type) {
+        for (java.lang.reflect.Constructor<?> k : c.getDeclaredConstructors()) if (Arrays.asList(k.getParameterTypes()).contains(type)) return true;
+        return false;
+    }
+}`;
+
+const ORDER_TYPES = J`class Order {
+    private Long id;
+    private String status;
+    Order(Long id, String status) { this.id = id; this.status = status; }
+    Long getId() { return id; }
+    String getStatus() { return status; }
+}
+record OrderDto(Long id, String status) {}
+record CreateOrderRequest(String item, int quantity) {}
+class OrderNotFoundException extends RuntimeException {
+    OrderNotFoundException(Long id) { super("Order " + id + " not found"); }
+}`;
+const ORDER_SERVICE = J`interface OrderService {
+    OrderDto find(Long id);
+    OrderDto create(CreateOrderRequest req);
+    List<OrderDto> list(int page, int size);
+}`;
+const FAKE_SERVICE = J`OrderService fake = new OrderService() {
+    public OrderDto find(Long id) { return new OrderDto(id, "PAID"); }
+    public OrderDto create(CreateOrderRequest req) { return new OrderDto(99L, req.item()); }
+    public List<OrderDto> list(int page, int size) { return List.of(new OrderDto((long) page, "p" + size)); }
+};`;
+const ORDER_REPO = J`interface OrderRepository extends JpaRepository<Order, Long> {}
+class FakeOrders implements OrderRepository {
+    final Map<Long, Order> rows = new HashMap<>();
+    public Order save(Order o) { rows.put(o.getId(), o); return o; }
+    public Optional<Order> findById(Long id) { return Optional.ofNullable(rows.get(id)); }
+    public List<Order> findAll() { return new ArrayList<>(rows.values()); }
+    public void deleteById(Long id) { rows.remove(id); }
+}`;
+
+const spring = (id, after, title, ask, spec) => ({ id: `spring-w-${id}`, after: `spring-${after}`, deck: 'spring', kind: 'code', title, ask, scope: 'type', pre: '', support: '', must: [], concepts: [], lib: SPRING_LIB, ...spec, post: `${spec.fake ? `${spec.fake}\n` : ''}${spec.post}` });
+
+const SPRING_CODE = [
+  spring('main', 'main', 'Write the application class', 'Write class `ShopApplication` with the annotation that makes it a Spring Boot app, and a main method that starts it.', {
+    post: J`check(ShopApplication.class.isAnnotationPresent(SpringBootApplication.class), "ShopApplication needs @SpringBootApplication");
+ShopApplication.main(new String[0]);
+check(SpringApplication.runs == 1, "main should call SpringApplication.run(ShopApplication.class, args)");`,
+    answer: J`@SpringBootApplication
+public class ShopApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(ShopApplication.class, args);
+    }
+}`,
+  }),
+  spring('controller-get', 'controller-get', 'Write a GET endpoint', 'Write `OrderController` for the path "/orders": it gets an `OrderService` through its constructor, and `OrderDto get(Long id)` answers GET /orders/{id} with `service.find(id)`.', {
+    support: `${ORDER_TYPES}\n${ORDER_SERVICE}`,
+    fake: FAKE_SERVICE,
+    post: J`check(OrderController.class.isAnnotationPresent(RestController.class), "the class needs @RestController");
+RequestMapping rm = OrderController.class.getAnnotation(RequestMapping.class);
+check(rm != null && rm.value().length == 1 && rm.value()[0].equals("/orders"), "the class needs @RequestMapping(\"/orders\")");
+check(Sp.ctorTakes(OrderController.class, OrderService.class) && Sp.finalFieldOf(OrderController.class, OrderService.class), "inject OrderService through the constructor into a private final field");
+java.lang.reflect.Method get = Sp.method(OrderController.class, "get");
+GetMapping gm = get.getAnnotation(GetMapping.class);
+check(gm != null && gm.value().length == 1 && gm.value()[0].equals("/{id}"), "get needs @GetMapping(\"/{id}\")");
+check(Sp.param(get, 0, PathVariable.class), "the id parameter needs @PathVariable");
+check(new OrderController(fake).get(7L).equals(new OrderDto(7L, "PAID")), "get(7) should return service.find(7)");`,
+    answer: J`@RestController
+@RequestMapping("/orders")
+public class OrderController {
+    private final OrderService service;
+
+    public OrderController(OrderService service) {
+        this.service = service;
+    }
+
+    @GetMapping("/{id}")
+    public OrderDto get(@PathVariable Long id) {
+        return service.find(id);
+    }
+}`,
+  }),
+  spring('controller-post', 'controller-post', 'Write a POST endpoint that answers 201', 'Write `OrderController` (constructor-injected `OrderService`) with `ResponseEntity<OrderDto> create(CreateOrderRequest req)`: it handles POST "/orders", validates and reads the JSON body, and answers 201 Created with `service.create(req)`.', {
+    support: `${ORDER_TYPES}\n${ORDER_SERVICE}`,
+    fake: FAKE_SERVICE,
+    post: J`check(OrderController.class.isAnnotationPresent(RestController.class), "the class needs @RestController");
+java.lang.reflect.Method create = Sp.method(OrderController.class, "create");
+PostMapping pm = create.getAnnotation(PostMapping.class);
+RequestMapping rm = OrderController.class.getAnnotation(RequestMapping.class);
+String path = (rm != null && rm.value().length > 0 ? rm.value()[0] : "") + (pm != null && pm.value().length > 0 ? pm.value()[0] : "");
+check(pm != null && path.equals("/orders"), "create should handle POST /orders (@PostMapping, with \"/orders\" on the method or the class)");
+check(Sp.param(create, 0, RequestBody.class), "the request parameter needs @RequestBody");
+check(Sp.param(create, 0, Valid.class), "the request parameter needs @Valid");
+ResponseEntity<OrderDto> r = new OrderController(fake).create(new CreateOrderRequest("pen", 2));
+check(r.getStatusCode() == HttpStatus.CREATED, "the response status should be CREATED (201) but was " + r.getStatusCode());
+check(new OrderDto(99L, "pen").equals(r.getBody()), "the body should be service.create(req)");`,
+    answer: J`@RestController
+public class OrderController {
+    private final OrderService service;
+
+    public OrderController(OrderService service) {
+        this.service = service;
+    }
+
+    @PostMapping("/orders")
+    public ResponseEntity<OrderDto> create(@Valid @RequestBody CreateOrderRequest req) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.create(req));
+    }
+}`,
+  }),
+  spring('request-param', 'request-param', 'Write query parameters with defaults', 'Write `OrderController` (constructor-injected `OrderService`) with `List<OrderDto> list(int page, int size)` for GET "/orders": page and size come from the query string with defaults "0" and "20", and it returns `service.list(page, size)`.', {
+    support: `${ORDER_TYPES}\n${ORDER_SERVICE}`,
+    fake: FAKE_SERVICE,
+    post: J`java.lang.reflect.Method list = Sp.method(OrderController.class, "list");
+check(list.isAnnotationPresent(GetMapping.class), "list needs @GetMapping");
+check(Sp.param(list, 0, RequestParam.class) && Sp.param(list, 1, RequestParam.class), "both parameters need @RequestParam");
+check(list.getParameters()[0].getAnnotation(RequestParam.class).defaultValue().equals("0"), "page needs defaultValue = \"0\"");
+check(list.getParameters()[1].getAnnotation(RequestParam.class).defaultValue().equals("20"), "size needs defaultValue = \"20\"");
+check(new OrderController(fake).list(3, 5).equals(List.of(new OrderDto(3L, "p5"))), "list should return service.list(page, size)");`,
+    answer: J`@RestController
+public class OrderController {
+    private final OrderService service;
+
+    public OrderController(OrderService service) {
+        this.service = service;
+    }
+
+    @GetMapping("/orders")
+    public List<OrderDto> list(@RequestParam(defaultValue = "0") int page,
+                               @RequestParam(defaultValue = "20") int size) {
+        return service.list(page, size);
+    }
+}`,
+  }),
+  spring('service', 'service', 'Write a service with constructor injection', 'Write `OrderService`: a Spring service that gets an `OrderRepository` through its constructor. `OrderDto find(Long id)` loads the order and maps it to `new OrderDto(id, status)`, or throws `OrderNotFoundException(id)` when there is none.', {
+    support: `${ORDER_TYPES}\n${ORDER_REPO}`,
+    post: J`check(OrderService.class.isAnnotationPresent(Service.class), "the class needs @Service");
+check(Sp.ctorTakes(OrderService.class, OrderRepository.class) && Sp.finalFieldOf(OrderService.class, OrderRepository.class), "inject OrderRepository through the constructor into a private final field");
+check(OrderService.class.getDeclaredConstructors().length == 1, "one constructor is enough: Spring injects through it without @Autowired");
+FakeOrders repo = new FakeOrders();
+repo.save(new Order(1L, "PAID"));
+OrderService s = new OrderService(repo);
+check(s.find(1L).equals(new OrderDto(1L, "PAID")), "find(1) should map the stored order to an OrderDto");
+boolean threw = false;
+try { s.find(2L); } catch (OrderNotFoundException e) { threw = true; }
+check(threw, "find of a missing id should throw OrderNotFoundException");`,
+    answer: J`@Service
+public class OrderService {
+    private final OrderRepository repo;
+
+    public OrderService(OrderRepository repo) {
+        this.repo = repo;
+    }
+
+    public OrderDto find(Long id) {
+        return repo.findById(id)
+                .map(o -> new OrderDto(o.getId(), o.getStatus()))
+                .orElseThrow(() -> new OrderNotFoundException(id));
+    }
+}`,
+  }),
+  spring('config-bean', 'config-bean', 'Write a @Bean method', 'Write configuration class `AppConfig` that registers a `Clock` bean (method `clock()`, returning the UTC system clock).', {
+    post: J`check(AppConfig.class.isAnnotationPresent(Configuration.class), "the class needs @Configuration");
+java.lang.reflect.Method m = Sp.method(AppConfig.class, "clock");
+check(m.isAnnotationPresent(Bean.class), "clock() needs @Bean");
+check(m.getReturnType() == Clock.class && m.invoke(new AppConfig()) != null, "clock() should return a Clock");`,
+    answer: J`@Configuration
+public class AppConfig {
+    @Bean
+    public Clock clock() {
+        return Clock.systemUTC();
+    }
+}`,
+  }),
+  spring('qualifier', 'qualifier', 'Pick one of two beans', '`StripeGateway` and `PaypalGateway` both implement `PaymentGateway`. Write `CheckoutService` (a service) whose constructor asks for the bean named "stripeGateway", and write `PaypalGateway` as a component marked as the default choice (its `pay` returns true).', {
+    support: J`interface PaymentGateway {
+    boolean pay(long amount);
+}`,
+    post: J`check(CheckoutService.class.isAnnotationPresent(Service.class), "CheckoutService needs @Service");
+java.lang.reflect.Constructor<?> k = CheckoutService.class.getDeclaredConstructors()[0];
+Qualifier q = k.getParameterCount() == 1 ? k.getParameters()[0].getAnnotation(Qualifier.class) : null;
+check(q != null && q.value().equals("stripeGateway"), "the constructor parameter needs @Qualifier(\"stripeGateway\")");
+check(PaymentGateway.class.isAssignableFrom(PaypalGateway.class) && PaypalGateway.class.isAnnotationPresent(Component.class), "PaypalGateway should be a @Component implementing PaymentGateway");
+check(PaypalGateway.class.isAnnotationPresent(Primary.class), "mark PaypalGateway as the default with @Primary");`,
+    answer: J`@Service
+public class CheckoutService {
+    private final PaymentGateway gateway;
+
+    public CheckoutService(@Qualifier("stripeGateway") PaymentGateway gateway) {
+        this.gateway = gateway;
+    }
+}
+
+@Component
+@Primary
+class PaypalGateway implements PaymentGateway {
+    @Override
+    public boolean pay(long amount) {
+        return true;
+    }
+}`,
+  }),
+  spring('properties', 'properties', 'Bind configuration to a class', 'Write `AppProperties`, bound to every property starting with "app": fields `int timeoutMs` and `String region`, with getters and setters.', {
+    post: J`ConfigurationProperties cp = AppProperties.class.getAnnotation(ConfigurationProperties.class);
+check(cp != null && (cp.prefix().equals("app") || cp.value().equals("app")), "the class needs @ConfigurationProperties(prefix = \"app\")");
+AppProperties p = new AppProperties();
+p.setTimeoutMs(500);
+p.setRegion("in");
+check(p.getTimeoutMs() == 500 && p.getRegion().equals("in"), "getters and setters should read back what was set");`,
+    answer: J`@ConfigurationProperties(prefix = "app")
+public class AppProperties {
+    private int timeoutMs;
+    private String region;
+
+    public int getTimeoutMs() {
+        return timeoutMs;
+    }
+
+    public void setTimeoutMs(int timeoutMs) {
+        this.timeoutMs = timeoutMs;
+    }
+
+    public String getRegion() {
+        return region;
+    }
+
+    public void setRegion(String region) {
+        this.region = region;
+    }
+}`,
+  }),
+  spring('entity', 'entity', 'Write a JPA entity', 'Write entity `Product` for table "products": `Long id` (primary key, auto-increment by the database), `String name`, a no-argument constructor (JPA needs one), and getters.', {
+    post: J`check(Product.class.isAnnotationPresent(Entity.class), "the class needs @Entity");
+Table t = Product.class.getAnnotation(Table.class);
+check(t != null && t.name().equals("products"), "the class needs @Table(name = \"products\")");
+java.lang.reflect.Field id = Sp.field(Product.class, "id");
+check(id.isAnnotationPresent(Id.class), "id needs @Id");
+GeneratedValue gv = id.getAnnotation(GeneratedValue.class);
+check(gv != null && gv.strategy() == GenerationType.IDENTITY, "id needs @GeneratedValue(strategy = GenerationType.IDENTITY)");
+check(java.lang.reflect.Modifier.isPrivate(id.getModifiers()) && Sp.field(Product.class, "name").getType() == String.class, "fields should be private; name is a String");
+boolean noArg = false;
+for (java.lang.reflect.Constructor<?> k : Product.class.getDeclaredConstructors()) noArg |= k.getParameterCount() == 0;
+check(noArg, "JPA needs a no-argument constructor");
+Sp.method(Product.class, "getId");
+Sp.method(Product.class, "getName");`,
+    answer: J`@Entity
+@Table(name = "products")
+public class Product {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    private String name;
+
+    protected Product() {
+    }
+
+    public Long getId() {
+        return id;
+    }
+
+    public String getName() {
+        return name;
+    }
+}`,
+  }),
+  spring('repository', 'repository', 'Write a Spring Data repository', 'Write `ProductRepository` for entity `Product` (id type Long) with two derived queries: `List<Product> findByName(String name)` and `Optional<Product> findBySku(String sku)`.', {
+    support: J`class Product {}`,
+    post: J`check(ProductRepository.class.isInterface(), "a Spring Data repository is an interface: Spring writes the class");
+check(JpaRepository.class.isAssignableFrom(ProductRepository.class) || CrudRepository.class.isAssignableFrom(ProductRepository.class), "extend JpaRepository<Product, Long>");
+check(Sp.method(ProductRepository.class, "findByName").getReturnType() == List.class, "findByName should return List<Product>");
+check(Sp.method(ProductRepository.class, "findBySku").getReturnType() == Optional.class, "findBySku should return Optional<Product>");
+JpaRepository<Product, Long> typed = (ProductRepository) null;`,
+    answer: J`public interface ProductRepository extends JpaRepository<Product, Long> {
+    List<Product> findByName(String name);
+
+    Optional<Product> findBySku(String sku);
+}`,
+  }),
+  spring('relations', 'relations', 'Write both sides of a relationship', 'Write entities `Customer` and `Purchase` (each with an `@Id Long id`). A Purchase belongs to one Customer: lazy, joined on column "customer_id", field `customer`. A Customer has many purchases: field `List<Purchase> purchases`, mapped by the other side.', {
+    post: J`check(Customer.class.isAnnotationPresent(Entity.class) && Purchase.class.isAnnotationPresent(Entity.class), "both classes need @Entity");
+check(Sp.field(Customer.class, "id").isAnnotationPresent(Id.class) && Sp.field(Purchase.class, "id").isAnnotationPresent(Id.class), "both need an @Id field named id");
+java.lang.reflect.Field c = Sp.field(Purchase.class, "customer");
+ManyToOne m = c.getAnnotation(ManyToOne.class);
+check(m != null && m.fetch() == FetchType.LAZY, "Purchase.customer needs @ManyToOne(fetch = FetchType.LAZY)");
+JoinColumn j = c.getAnnotation(JoinColumn.class);
+check(j != null && j.name().equals("customer_id"), "Purchase.customer needs @JoinColumn(name = \"customer_id\")");
+OneToMany o = Sp.field(Customer.class, "purchases").getAnnotation(OneToMany.class);
+check(o != null && o.mappedBy().equals("customer"), "Customer.purchases needs @OneToMany(mappedBy = \"customer\")");`,
+    answer: J`@Entity
+public class Customer {
+    @Id
+    private Long id;
+
+    @OneToMany(mappedBy = "customer")
+    private List<Purchase> purchases;
+}
+
+@Entity
+class Purchase {
+    @Id
+    private Long id;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "customer_id")
+    private Customer customer;
+}`,
+  }),
+  spring('transactional', 'transactional', 'Write a transactional method', 'Write service `TransferService` (constructor-injected `Accounts`) with `void transfer(Long from, Long to, long amount)`: debit `from`, then credit `to`, so that both happen or neither does.', {
+    support: J`interface Accounts {
+    void debit(Long id, long amount);
+    void credit(Long id, long amount);
+}`,
+    post: J`check(TransferService.class.isAnnotationPresent(Service.class), "the class needs @Service");
+check(Sp.method(TransferService.class, "transfer").isAnnotationPresent(Transactional.class) || TransferService.class.isAnnotationPresent(Transactional.class), "transfer needs @Transactional");
+List<String> calls = new ArrayList<>();
+new TransferService(new Accounts() {
+    public void debit(Long id, long amount) { calls.add("debit " + id + " " + amount); }
+    public void credit(Long id, long amount) { calls.add("credit " + id + " " + amount); }
+}).transfer(1L, 2L, 50);
+check(calls.equals(List.of("debit 1 50", "credit 2 50")), "expected debit 1 50 then credit 2 50, but got " + calls);`,
+    answer: J`@Service
+public class TransferService {
+    private final Accounts accounts;
+
+    public TransferService(Accounts accounts) {
+        this.accounts = accounts;
+    }
+
+    @Transactional
+    public void transfer(Long from, Long to, long amount) {
+        accounts.debit(from, amount);
+        accounts.credit(to, amount);
+    }
+}`,
+  }),
+  spring('version', 'version', 'Add optimistic locking', 'Write entity `Seat`: `@Id Long id`, `boolean booked`, and a `long version` field that makes a second simultaneous update fail instead of overwriting.', {
+    post: J`check(Seat.class.isAnnotationPresent(Entity.class) && Sp.field(Seat.class, "id").isAnnotationPresent(Id.class), "Seat needs @Entity and an @Id field named id");
+check(Sp.field(Seat.class, "version").isAnnotationPresent(Version.class), "the version field needs @Version");
+check(Sp.field(Seat.class, "booked").getType() == boolean.class, "booked is a boolean");`,
+    answer: J`@Entity
+public class Seat {
+    @Id
+    private Long id;
+
+    private boolean booked;
+
+    @Version
+    private long version;
+}`,
+  }),
+  spring('validation', 'validation', 'Write a validated request class', 'Write class `SignupRequest` with fields `String email` (must have text, must look like an email) and `int age` (at least 18), plus getters.', {
+    post: J`java.lang.reflect.Field email = Sp.field(SignupRequest.class, "email");
+check(email.isAnnotationPresent(NotBlank.class), "email needs @NotBlank");
+check(email.isAnnotationPresent(Email.class), "email needs @Email");
+Min min = Sp.field(SignupRequest.class, "age").getAnnotation(Min.class);
+check(min != null && min.value() == 18, "age needs @Min(18)");
+Sp.method(SignupRequest.class, "getEmail");
+Sp.method(SignupRequest.class, "getAge");`,
+    answer: J`public class SignupRequest {
+    @NotBlank
+    @Email
+    private String email;
+
+    @Min(18)
+    private int age;
+
+    public String getEmail() {
+        return email;
+    }
+
+    public int getAge() {
+        return age;
+    }
+}`,
+  }),
+  spring('advice', 'advice', 'Write a global exception handler', 'Write `ApiExceptionHandler`, applied to every controller: method `ErrorResponse notFound(OrderNotFoundException e)` turns that exception into a 404 whose body is `new ErrorResponse(e.getMessage())`.', {
+    support: J`class OrderNotFoundException extends RuntimeException {
+    OrderNotFoundException(Long id) { super("Order " + id + " not found"); }
+}
+record ErrorResponse(String message) {}`,
+    post: J`check(ApiExceptionHandler.class.isAnnotationPresent(RestControllerAdvice.class), "the class needs @RestControllerAdvice");
+java.lang.reflect.Method m = Sp.method(ApiExceptionHandler.class, "notFound");
+ExceptionHandler eh = m.getAnnotation(ExceptionHandler.class);
+check(eh != null && eh.value().length == 1 && eh.value()[0] == OrderNotFoundException.class, "notFound needs @ExceptionHandler(OrderNotFoundException.class)");
+ResponseStatus rs = m.getAnnotation(ResponseStatus.class);
+check(rs != null && rs.value() == HttpStatus.NOT_FOUND, "notFound needs @ResponseStatus(HttpStatus.NOT_FOUND)");
+check(new ApiExceptionHandler().notFound(new OrderNotFoundException(4L)).equals(new ErrorResponse("Order 4 not found")), "the body should carry the exception's message");`,
+    answer: J`@RestControllerAdvice
+public class ApiExceptionHandler {
+    @ExceptionHandler(OrderNotFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public ErrorResponse notFound(OrderNotFoundException e) {
+        return new ErrorResponse(e.getMessage());
+    }
+}`,
+  }),
+];
+
+// Recognise it first (fill-in), then produce it (typed): each typed drill follows the fill-in it grows out of.
+const SPRING_ORDERED = SPRING_DRILLS.flatMap((d) => [d, ...SPRING_CODE.filter((c) => c.after === d.id)]);
+export const SPRING_TYPED = SPRING_CODE;
+
 export const DECKS = [
   { id: 'dsa', name: 'Java for DSA', short: 'DSA', intro: 'The collection, string and loop idioms you type in every coding round.', drills: DSA_DRILLS },
   { id: 'lld', name: 'Java for LLD', short: 'LLD', intro: 'Class, interface, enum and pattern syntax for machine-coding rounds.', drills: LLD_DRILLS },
-  { id: 'spring', name: 'Spring Boot', short: 'Spring', intro: 'Annotations, wiring and request flow. These are fill-in and multiple-choice: Spring code cannot run in the local runner.', drills: SPRING_DRILLS },
+  { id: 'spring', name: 'Spring Boot', short: 'Spring', intro: 'Annotations, wiring and request flow: fill-in and multiple choice to recognise it, then typed for real and compiled against stand-in Spring annotations.', drills: SPRING_ORDERED },
 ];
 export const ALL_DRILLS = DECKS.flatMap((d) => d.drills);
 export const DRILL_BY_ID = Object.fromEntries(ALL_DRILLS.map((d) => [d.id, d]));

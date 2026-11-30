@@ -35815,6 +35815,7 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
       "CX-RESULTS",
       "CX-COLLAPSED",
       "CX-RETYPE",
+      "CX-DRILLS",
     ]),
     TP = "claude-java-ide-host";
   function ZP(i) {

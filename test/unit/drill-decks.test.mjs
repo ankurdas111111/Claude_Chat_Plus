@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ALL_DRILLS, DECKS, DSA_DRILLS, LLD_DRILLS, SPRING_DRILLS } from '../../src/prep/drill-decks.js';
+import { ALL_DRILLS, DECKS, DSA_DRILLS, LLD_DRILLS, SPRING_DRILLS, SPRING_TYPED } from '../../src/prep/drill-decks.js';
 import { buildCheck, missingIdiom, readCheck, blankCount, gradeBlanks, ERROR_DRILLS, OK_MARK } from '../../src/prep/drills.js';
 import { CONCEPT_BY_ID } from '../../src/prep/concepts.js';
 
@@ -47,7 +47,7 @@ async function pool(items, size, fn) {
   }));
 }
 
-for (const [name, drills] of [['DSA', DSA_DRILLS], ['LLD', LLD_DRILLS]]) {
+for (const [name, drills] of [['DSA', DSA_DRILLS], ['LLD', LLD_DRILLS], ['Spring (typed)', SPRING_TYPED]]) {
   test(`${name} deck: every reference answer passes its check, and an empty answer does not`, { skip: !jdk, timeout: 600000 }, async () => {
     const problems = [];
     await pool(drills, 6, async (d) => {
