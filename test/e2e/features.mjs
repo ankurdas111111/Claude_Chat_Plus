@@ -206,8 +206,6 @@ await check('collect: Claude\'s latest files win over a broken extra file and a 
   assert(refs.some((r) => r.includes("Broken (not in Claude's latest)")), `refs: ${refs}`);
   assert(refs.some((r) => r.includes('Shapes (before Collect)')), `refs: ${refs}`);
   assert(files.some((f) => f.includes('Shapes.java')), 'Shapes.java (still holds Square) should stay');
-  // Collect applies a reply once it has been still for 1.5 s, then compiles: let the page settle before the next check selects text.
-  await page.waitForTimeout(1500);
 });
 
 await check('selection popup: lenses and Save; passage shows in Saved; study exports download', async () => {
@@ -215,6 +213,9 @@ await check('selection popup: lenses and Save; passage shows in Saved; study exp
   await page.keyboard.press('Escape');
   const p = page.locator('main p').first();
   await p.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  // Scrolling closes the popup by design, and the scroll event for scrollIntoView arrives a frame later:
+  // let it pass before selecting, or it closes the popup this check is about to use.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 100)))));
   await p.evaluate((el) => {
     const r = document.createRange();
     r.selectNodeContents(el);

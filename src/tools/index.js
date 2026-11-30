@@ -27,7 +27,7 @@ const JUMP_KEY = 'ccpJump';
 const LEARNING_KEYS = [...RERENDER_KEYS, 'ccpKit', 'ccpRound', 'ccpRounds', 'ccpPlan'];
 /** The storage keys each tab shows: an open tab re-renders only when one of these changes. */
 const TAB_KEYS = {
-  plan: ['ccpPlan'],
+  plan: ['ccpPlan', 'ccpDrills'],
   concepts: LEARNING_KEYS,
   interview: LEARNING_KEYS,
   outline: [BOOKMARKS_KEY],
@@ -358,8 +358,11 @@ class Tools {
     const settle = () => {
       const sc = this.body.querySelector('.scroll');
       if (sc && scroll) sc.scrollTop = scroll;
-      if (!restoreFocus(focused, this.body) && this.focusOnRender) /** @type {HTMLElement | null} */ (this.body.querySelector('input, button, select, [tabindex="0"]'))?.focus();
+      // A view may name where focus belongs when the pressed control is gone (the answer box of the next drill).
+      if (!restoreFocus(focused, this.body)) /** @type {HTMLElement | null} */ (this.body.querySelector('[data-autofocus]') ?? (this.focusOnRender ? this.body.querySelector('input, button, select, [tabindex="0"]') : null))?.focus();
       this.focusOnRender = false;
+      // Typing code needs room: the panel widens while a drill is on screen.
+      this.panel.classList.toggle('wide', this.tab === 'plan' && this.planState.section === 'drills' && !!this.planState.drill);
     };
     const asyncView = {
       plan: () =>
@@ -369,6 +372,7 @@ class Tools {
             evidence: (kind, concepts, detail) => recordEvidence(kind, concepts, { detail }),
             copy: (text) => copyText(text),
             toast: (text, tone) => this.toast(text, tone),
+            run: (request) => this.api.runner(request),
           },
           this.planState,
           () => this.render({ keepScroll: true }),

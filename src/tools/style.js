@@ -37,6 +37,7 @@ button, input, textarea { font: inherit; color: var(--text); }
   border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow);
 }
 :host([data-shift]) .panel { right: auto; left: 16px; bottom: 16px; }
+.panel.wide { width: min(640px, calc(100vw - 32px)); max-height: min(84vh, 820px, calc(100vh - 150px)); }
 .hdr { display: flex; align-items: center; gap: 4px; padding: 4px 6px 0 8px; border-bottom: 1px solid var(--border); }
 .tabs { display: flex; gap: 0; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
@@ -147,6 +148,22 @@ pre.code { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--b
 .due { align-self: flex-start; border-color: var(--warn); color: var(--warn); }
 .badges { display: flex; gap: 4px; flex-wrap: wrap; font-size: 13px; }
 .bdg { opacity: .35; cursor: default; } .bdg.on { opacity: 1; }
+
+/* drills */
+.drill code, .drill-ask code { font: 12px ui-monospace, Menlo, Consolas, monospace; padding: 0 4px; border-radius: 4px; background: var(--bg-3); }
+.code-in { display: block; width: 100%; flex: none; resize: vertical; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre; overflow: auto; tab-size: 4; }
+.code-in[readonly] { opacity: .8; }
+pre.blanks { white-space: pre-wrap; max-height: none; line-height: 2; }
+.blank { font: 12px ui-monospace, Menlo, Consolas, monospace; padding: 1px 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--bg); }
+.blank.good { border-color: var(--ok); } .blank.wrong { border-color: var(--error); }
+.opt { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.opt input { margin-top: 3px; flex: none; }
+.drill-res { display: flex; flex-direction: column; gap: 6px; }
+.drill-res .ok { margin: 0; color: var(--ok); font-weight: 600; } .drill-res .bad { margin: 0; color: var(--error); font-weight: 600; }
+.drill-errs { margin: 0; padding-left: 18px; font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.drill-errs.plain { list-style: none; padding-left: 0; font-family: var(--sans); }
+.drill-timer { font-variant-numeric: tabular-nums; font-weight: 600; }
+.drill .stack { flex: none; }
 
 /* concepts */
 .focus { padding: 8px 10px; border-radius: 10px; background: var(--bg-2); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }

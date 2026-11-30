@@ -2,18 +2,22 @@
 // retrieve and apply, honest self-grades on a spaced schedule. Logic and data: src/prep/plan.js.
 import { PLAN_KEY, LEGACY_PLAN_KEY, TRACKS, TOPIC_BY_ID, ALL_TOPICS, GRADES, EVIDENCE_FOR_GRADE, normalizePlan, stateOf, stageLabel, gradeTopic, setNote, dueTopics, startedTopics, durableTopics, nextTopic, trackPct, planPrompt, projectUpdate } from '../prep/plan.js';
 import { CONCEPT_BY_ID } from '../prep/concepts.js';
+import { DRILLS_KEY, normalizeDrills } from '../prep/drills.js';
+import { drills, drillsToday } from './drills-view.js';
 import { h, store, onTablistKey } from './dom.js';
 
 const SECTIONS = [
   ['today', 'Today'],
+  ['drills', 'Drills'],
   ['topics', 'Topics'],
   ['review', 'Review'],
   ['progress', 'Progress'],
 ];
 
 /**
- * actions: { insert(text) → Promise, evidence(kind, conceptIds, detail), copy(text) → Promise<bool>, toast(text, tone) }
- * state:   { section, track, topic, query } (kept by the panel between renders)
+ * actions: { insert(text) → Promise, evidence(kind, conceptIds, detail), copy(text) → Promise<bool>, toast(text, tone),
+ *            run(runnerRequest) → Promise<runnerResponse> }
+ * state:   { section, track, topic, query, drill, drillDeck } (kept by the panel between renders)
  */
 export async function renderPlan(actions, state, rerender) {
   // First run after the companion script: its progress has the same shape, so it is adopted as is (saved
@@ -25,7 +29,12 @@ export async function renderPlan(actions, state, rerender) {
   };
   state.section ??= 'today';
   state.track ??= plan.activeTrack;
-  const ctx = { plan, save, actions, state, rerender };
+  const [drillData, evidence] = await Promise.all([store.get(DRILLS_KEY, null), store.get('ccpEvidence', [])]);
+  const saveDrills = async (next) => {
+    if (!(await store.set(DRILLS_KEY, next))) actions.toast('Could not save your drill result: browser storage is unavailable or full.', 'error');
+    rerender();
+  };
+  const ctx = { plan, save, actions, state, rerender, drills: normalizeDrills(drillData), evidence, saveDrills };
   const tabs = h(
     'div',
     { class: 'bar chips', role: 'tablist', 'aria-label': 'Plan sections', onKeydown: onTablistKey },
@@ -35,7 +44,7 @@ export async function renderPlan(actions, state, rerender) {
       return h('button', { type: 'button', role: 'tab', 'data-tab': id, tabindex: on ? '0' : '-1', class: `chip${on ? ' on' : ''}`, 'aria-selected': String(on), onClick: () => ((state.section = id), (state.topic = null), rerender()) }, label);
     }),
   );
-  const body = state.topic && TOPIC_BY_ID[state.topic] ? topicDetail(ctx, TOPIC_BY_ID[state.topic]) : { today, topics, review, progress }[state.section]?.(ctx) ?? today(ctx);
+  const body = state.topic && TOPIC_BY_ID[state.topic] ? topicDetail(ctx, TOPIC_BY_ID[state.topic]) : { today, drills, topics, review, progress }[state.section]?.(ctx) ?? today(ctx);
   return h('div', { class: 'view plan' }, tabs, body);
 }
 
@@ -92,7 +101,8 @@ function today(ctx) {
   return h(
     'div',
     { class: 'scroll stack' },
-    h('p', { class: 'meta' }, `${due.length} due for review · ${startedTopics(plan).length} of ${ALL_TOPICS.length} started · ${durableTopics(plan).length} durable`),
+    drillsToday(ctx),
+    h('p', { class: 'meta' }, `Topics: ${due.length} due for review · ${startedTopics(plan).length} of ${ALL_TOPICS.length} started · ${durableTopics(plan).length} durable`),
     h(
       'div',
       { class: 'focus' },

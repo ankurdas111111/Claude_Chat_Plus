@@ -3,6 +3,9 @@ import { summarizeInterviews } from "../prep/interviews.js";
 import { startTools } from "../tools/index.js";
 import { selfCheck } from "../tools/selfcheck.js";
 import { runCodeBlock } from "../tools/runblock.js";
+import { retypeBlock } from "../tools/retype.js";
+import { recordEvidence } from "../tools/learn.js";
+import { classify } from "../prep/concepts.js";
 import { looksLikeJava } from "../tools/snippet.js";
 import { quizSubmitted, recordRunResult, recordReview, applyAssessment, recordCodeEvidence } from "../tools/learn.js";
 import { parseAssessment, quizPrompt } from "../prep/concepts.js";
@@ -34918,6 +34921,7 @@ button.primary { border-color: #c15f3c; color: #b4532f; font-weight: 600; }
     <button type="button" data-act="lines" aria-pressed="false" title="Show line numbers">Line numbers</button>
     <button type="button" data-act="run" class="primary" title="Compile and run with your local JDK; the result appears under the code" hidden>\u25B6 Run</button>
     <button type="button" data-act="workspace" class="primary" title="Edit this code in the workspace">Open in workspace</button>
+    <button type="button" data-act="retype" title="Hide this code and type it from memory; then compare line by line" hidden>Retype</button>
   `),
       t.addEventListener("click", async (n) => {
         let s = n.target.closest("button");
@@ -34947,6 +34951,9 @@ button.primary { border-color: #c15f3c; color: #b4532f; font-weight: 600; }
             case "workspace":
               i.openInWorkspace?.(Sa(r));
               break;
+            case "retype":
+              i.retypeBlock?.(r);
+              break;
             default:
               break;
           }
@@ -34974,6 +34981,9 @@ button.primary { border-color: #c15f3c; color: #b4532f; font-weight: 600; }
     let x = t.querySelector('[data-act="run"]'),
       y = !looksLikeJava(Sa(e), l);
     x.hidden !== y && (x.hidden = y);
+    let rt = t.querySelector('[data-act="retype"]'),
+      rh = Sa(e).split("\n").length < 2 || /^(text|plaintext|txt|output|console|mastery|scorecard)$/i.test(l) || (!l && y);
+    rt.hidden !== rh && (rt.hidden = rh);
   }
   function Ik(i) {
     let e = document.createElement(Td);
@@ -35804,6 +35814,7 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
       "CX-RUN",
       "CX-RESULTS",
       "CX-COLLAPSED",
+      "CX-RETYPE",
     ]),
     TP = "claude-java-ide-host";
   function ZP(i) {
@@ -35858,6 +35869,15 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
               } catch (p) {
                 va(p.message);
               }
+            },
+          });
+        },
+        retypeBlock: (f) => {
+          let u = Sa(f);
+          retypeBlock(f, u, {
+            dark: !!RP(),
+            record: (O) => {
+              O && recordEvidence("review-right", classify(u), { detail: "Retyped a code block from memory" });
             },
           });
         },
@@ -35991,6 +36011,7 @@ ${u}
       startTools({
         insert: ei,
         send: aa,
+        runner: cd,
         get workspace() {
           return i;
         },
