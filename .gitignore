@@ -5,3 +5,6 @@ dist/
 *.zip
 build-test/
 build-firefox/
+__pycache__/
+*.pyc
+artifacts/

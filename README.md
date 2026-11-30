@@ -57,7 +57,17 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 
 **Check this page** (extension popup): tests every claude.ai selector and parser the extension relies on against the live page and saves `claude-chat-plus-check.json` to Downloads. Use it when something looks wrong after claude.ai changes.
 
-## Install
+## Download for Firefox (signed, ready to install)
+
+| Your computer | Folder | What is in it |
+|---|---|---|
+| macOS | [`releases/firefox/mac`](releases/firefox/mac) | the add-on (`.xpi`), the Java-runner installer `install.sh`, `INSTALL.md` |
+| Windows | [`releases/firefox/windows`](releases/firefox/windows) | the add-on (`.xpi`), the Java-runner installer `install-windows.bat`, `INSTALL.md` |
+
+The add-on file is the same on both; only the optional local Java runner (▶ Run, Compile, Test) installs differently.
+Drag the `.xpi` onto Firefox and click **Add**, then follow `INSTALL.md` for the runner. `node dev/release-firefox.mjs <signed.xpi>` rebuilds both folders from a newly signed build.
+
+## Install (Chrome)
 
 1. `chrome://extensions` → **Developer mode** → **Load unpacked** → choose the `build` folder (or unzip `dist/claude-chat-plus-extension-1.1.0.zip` and choose that folder).
 2. Refresh claude.ai.
@@ -83,6 +93,7 @@ Signed builds (rebuild with `node build.mjs --firefox --dev`, which must reprodu
 | 1.2.3 | `v1.2.3-firefox` | `dist/firefox/claude-chat-plus-firefox-1.2.3.xpi` | `a48af1fce0588fc618c6dcfe1befbfcfdeda2fd48c6a302c76e82d120000e643` |
 | 1.3.0 | `v1.3.0-firefox` | `dist/firefox/claude-chat-plus-firefox-1.3.0.xpi` | `1d3eb9abe3681a5f3c691896c015b5e873a4b5832c44976e08b9842f80882732` |
 | 1.4.0 | `v1.4.0-firefox` | `dist/firefox/claude-chat-plus-firefox-1.4.0.xpi` | `fcb8f17e54afa1e6c66191ba4284ffe4ce48a3543588f09efcd8d978232e6320` |
+| 1.4.1 | `v1.4.1-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.4.1.xpi` | `73163f27db91ab92f6674c4e099850ee536185492eb6da1f89364345cd117b17` |
 
 ## Keyboard
 
