@@ -40,13 +40,18 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 
 **Syntax drills** (Plan tab → *Drills*; today's set is also on *Today*)
 - You type Java from memory in a plain box (no completion). **Check** compiles your answer with the local Java runner and runs a hidden check: a compile error is shown on your own line number, a wrong result says what was expected.
-- Decks: *Java for DSA* (43: heaps with comparators, map idioms, deque, StringBuilder, binary search, BFS/DFS, DP), *Java for LLD* (31: enum with fields, records, builder, strategy, observer, equals/hashCode, generics, locks, executors) and *Spring Boot* (26 fill-in and multiple-choice: annotations, wiring, transactions, request flow, tests; Spring code cannot run locally).
-- Schedule: a clean answer returns in 2, 4, 8, 16, 32, 60 days. A miss returns tomorrow. **Peek** (or <kbd>Ctrl+Space</kbd>) shows the answer and counts as a miss. A daily session is up to 5 due drills plus 1 new one (3 new on your first day).
+- Decks: *Java for DSA* (43), *Java for LLD* (31), *Spring Boot* (41) and *From Claude* (yours, unlimited).
+- **Spring Boot is typed and compiled too.** 26 fill-in / multiple-choice drills to recognise an annotation, each followed by a drill where you write the controller, service, entity, repository, `@Transactional` method or exception handler in full (15). They compile against stand-in annotations and types with Spring's names; the check reads your annotations by reflection and calls your code with fakes. No Spring container starts, so this proves syntax and wiring, not runtime behaviour.
+- **Drills from Claude** (*From Claude* tab): ask for 5 new drills *on my weak spots*, *from this chat* or on a topic. Claude's reply is hidden in the chat (it holds the answers) behind one line with **Add to my drills**. Nothing Claude writes is trusted: a drill that would touch files, the network, other programs, input or system settings is refused, and each drill is proven with your JDK the first time you check an answer (its own answer must pass its check, and an empty answer must not). A faulty drill is removed and nothing is recorded.
+- A session is mixed across the decks: drills from your own errors first, up to 5 due, then new ones up to your pace (3, 5 or 10 a day; **+3 new** on request).
+- **Missed drills come back in the same session**, after the others, to be typed with nothing on screen, and again tomorrow.
+- **Hint** shows only the shape of an answer (first letters); a correct answer then counts but does not move the drill up. **Peek** (or <kbd>Ctrl+Space</kbd>) shows the answer and counts as a miss.
+- Schedule: clean answers return in 2, 4, 8, 16, 32, 60 days; clean *and* within the drill's target time skips a step, so time is not spent on what is already fluent. A miss returns tomorrow.
 - An answer that works but avoids the idiom the drill is about (say `getOrDefault` in the `merge` drill) is not accepted.
 - **From your own errors**: a compile or runtime error you hit 3 times in 30 days (in the workspace or ▶ Run) puts the matching drill first, until you get it right.
 - **LLD skeleton** rounds: 15 minutes to type only interfaces, enums and class signatures for one of 12 design problems; compiled and scored out of 10 (compiles, core entities named, an interface, an enum, five types), with *Ask Claude to review*.
 - **Retype** on any code block in the chat: the code is hidden, you type it from memory, and it is compared line by line (spacing, blank lines and comments ignored).
-- Without the Java runner, code drills show the answer for you to grade yourself. Drill progress is part of the backup.
+- Without the Java runner, code drills show the answer for you to grade yourself. Drill progress and your drills from Claude are part of the backup.
 
 **Interview kit** (Interview tab)
 - 22 LLD (machine coding) and 22 system design problems: **Start** runs the round with Claude as interviewer; status per problem.
@@ -105,6 +110,7 @@ Signed builds (rebuild with `node build.mjs --firefox --dev`, which must reprodu
 | 1.4.0 | `v1.4.0-firefox` | `dist/firefox/claude-chat-plus-firefox-1.4.0.xpi` | `fcb8f17e54afa1e6c66191ba4284ffe4ce48a3543588f09efcd8d978232e6320` |
 | 1.4.1 | `v1.4.1-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.4.1.xpi` | `73163f27db91ab92f6674c4e099850ee536185492eb6da1f89364345cd117b17` |
 | 1.5.0 | `v1.5.0-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.5.0.xpi` | `53e3b21ec74d8d88d6f701b4108ac88f78ef268ea1f307f74d46a98a2780cc23` |
+| 1.6.0 | `v1.6.0-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.6.0.xpi` | `63e65f868ae0dbdc6af1d50c7a3afaeb9d6a0b5bf99862fc047f08627c807100` |
 
 ## Keyboard
 
@@ -140,7 +146,7 @@ npm install
 npm run check                # everything below that needs no browser: lint, typecheck, unit tests, both builds
 npm run lint                 # ESLint 10 (flat config) over every hand-written file
 npm run typecheck            # TypeScript checkJs over src/ (JSDoc types; src/core/content.js excluded)
-npm test                     # unit tests (concepts, grading parser, XP/streaks, collector, snippets, kit, plan, drills, run safety, runner protocol with a real JDK; every drill's reference answer is compiled and run)
+npm test                     # unit tests (concepts, grading parser, XP/streaks, collector, snippets, kit, plan, drills, drills from Claude, run safety, runner protocol with a real JDK; every drill's reference answer is compiled and run)
 node build.mjs               # build/ (production)   --test: build-test/ with nativeMessaging granted   --dev: unminified   --firefox
 CCP_EXTRA_HOST_DIR="$PWD/.dev/e2e-profile/NativeMessagingHosts" bash native-host/install.sh
 NODE_PATH=<folder containing playwright> npm run test:e2e     # end-to-end, headed (run.mjs + features.mjs + drills.mjs)
