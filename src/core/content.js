@@ -32934,7 +32934,7 @@ code, pre, kbd { font-family: var(--mono); }
 
 /* ---------- launcher and banner ---------- */
 .launch {
-  position: fixed; right: 16px; bottom: 16px; pointer-events: auto;
+  position: fixed; right: 16px; bottom: var(--ccp-dock, 16px); pointer-events: auto;
   display: inline-flex; align-items: center; gap: 8px;
   padding: 9px 14px; border-radius: 999px; border: 1px solid var(--accent);
   background: var(--bg); color: #f2d7c9; font: 600 13px/1 var(--sans); cursor: pointer;
@@ -32943,7 +32943,7 @@ code, pre, kbd { font-family: var(--mono); }
 .launch:hover { background: var(--bg-3); }
 .badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent-2); color: #fff; font: 700 11px/18px var(--sans); text-align: center; }
 .suggest {
-  position: fixed; right: 16px; top: 72px; pointer-events: auto;
+  position: fixed; right: 16px; bottom: var(--ccp-suggest, 108px); pointer-events: auto;
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 360px;
   padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-2);
   background: var(--bg-3); color: var(--text); font: 13px/1.4 var(--sans);
@@ -33257,7 +33257,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
   .design-notes { border-right: 0; border-bottom: 1px solid var(--border); }
   .explorer { width: 140px; }
   .seg-btn { padding: 4px 6px; }
-  .launch { right: 12px; bottom: 12px; }
+  .launch { right: 12px; bottom: var(--ccp-dock, 12px); }
   .suggest { right: 12px; max-width: calc(100vw - 24px); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
@@ -35765,10 +35765,16 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
     }
     ((ye.style.display = ""),
       (ye.style.left = `${Math.round(t.left)}px`),
-      (ye.style.width = `${Math.round(t.width)}px`));
+      (ye.style.width = `${Math.round(Math.max(120, t.width - cxReserve(t)))}px`));
     let n = ye.getBoundingClientRect().height || 30;
     ye.style.top = `${Math.round(t.top - n - 8)}px`;
   }
+  // Room the lifted buttons take at the right end of the chips' line (0 when they sit in the corner).
+  function cxReserve(t) {
+    let l = parseFloat(document.getElementById(TP)?.style.getPropertyValue("--ccp-dock-left"));
+    return l > 0 ? Math.max(0, t.right - l + 8) : 0;
+  }
+  globalThis.__ccpChipsLayout = () => Ys();
   var cxScroller = null;
   function cxAtBottom() {
     if (!cxScroller || !cxScroller.isConnected || cxScroller.scrollHeight <= cxScroller.clientHeight + 10) {

@@ -1,7 +1,7 @@
 // "Check this page" (popup button): tests every claude.ai selector and parser the extension relies on,
 // against the live page, and saves a JSON report. When claude.ai changes its page, this shows what broke.
 import { toMarkdown } from './markdown.js';
-import { listTurns, isStreaming, headings, download } from './page.js';
+import { listTurns, isStreaming, streamingSignals, headings, download } from './page.js';
 import { routeOf, isAgentKind, redactPath } from './route.js';
 import { PALETTES, rgbCss } from './look.js';
 import { neededFamilies } from '../prep/font-files.js';
@@ -147,7 +147,9 @@ export async function selfCheck(api, { save = true } = {}) {
     const cards = api.quizHosts?.() ?? 0;
     add('Answer cards shown', qs.length >= 2 || withOptions ? cards > 0 : null, `${cards} card(s) on the page${prefs.quizzes === false ? ' (turned off in the popup)' : ''}`);
   }
-  add('Claude still writing', isStreaming() ? false : true, isStreaming() ? 'wait for the answer to finish, then check again' : 'no');
+  const sig = streamingSignals();
+  const why = `data-is-streaming="true" on ${sig.attr}, Stop button ${sig.stop ? 'shown' : 'not shown'}, last answer ${sig.finished ? 'has' : 'has no'} action bar`;
+  add('Claude still writing', isStreaming() ? false : true, isStreaming() ? `wait for the answer to finish, then check again (${why})` : `no (${why})`);
 
   const wsHost = document.getElementById('claude-java-ide-host');
   const wsRoot = wsHost?.shadowRoot;

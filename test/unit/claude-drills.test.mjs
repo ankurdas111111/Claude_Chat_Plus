@@ -94,7 +94,22 @@ test('parse: malformed, duplicate and unsafe drills are rejected with the reason
   assert.match(why({ check: 'check(x == 1, "x"); java.nio.file.Files.delete(java.nio.file.Path.of("a"));' }), /write, move or delete files/);
   assert.match(why({ answer: 'int x = new java.net.URL("http://x").openStream().read();' }), /use the network/);
   for (const bad of ['System.exit(0);', 'String h = System.getenv("HOME");', 'Thread.sleep(60000);', 'Scanner in = new Scanner(System.in);', 'var f = new File("x");', 'var m = Object.class.getDeclaredMethods()[0]; m.setAccessible(true);'])
-    assert.match(why({ answer: `int x = 1; ${bad}` }) ?? '', /reads files, input or system settings/, bad);
+    assert.match(why({ answer: `int x = 1; ${bad}` }) ?? '', /reads files, input or system settings|reflection/, bad);
+  // ways to hide the same calls from a naive scan (review 1-Dec-2026)
+  for (const bad of [
+    'String s = "//"; new ProcessBuilder("sh", "-c", "x").start();',
+    'String s = "/*"; new ProcessBuilder("sh").start(); String t = "*/";',
+    'new \\u0050rocessBuilder("sh").start();',
+    'Object p = Class.forName("java.lang.ProcessBuilder");',
+    'var w = new java . io . FileWriter("x");',
+    'var w = new java./**/io.FileOutputStream("x");',
+    'var r = Runtime.getRuntime(); r.exec("sh");',
+    'var h = java.lang.invoke.MethodHandles.lookup();',
+  ])
+    assert.ok(why({ answer: `int x = 1; ${bad}` }), `not rejected: ${bad}`);
+  // ordinary learning code is not mistaken for any of it
+  for (const ok of ['int n = Runtime.getRuntime().availableProcessors();', 'record File(String name, long size) {} File f = new File("a", 1);'.replace('new File("a", 1)', 'null'), 'executor.execute(() -> {});', 'StringBuilder sb = new StringBuilder("ab"); sb.delete(0, 1);'])
+    assert.equal(why({ answer: `int x = 1; ${ok}` }), undefined, ok);
   // the words alone, in a message, are fine
   assert.equal(why({ check: 'check(x == 1, "use a Scanner or File? no: x should be 1");' }), undefined);
   assert.equal(parseDrills(drill({}) + drill({ title: 'Again' })).rejected[0].why, 'the same drill twice');

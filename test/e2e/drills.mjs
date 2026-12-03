@@ -384,6 +384,22 @@ await check('drills from Claude: asked for from your weak spots, answers hidden 
   await page.keyboard.press('Escape');
 });
 
+await check('Skip while a check is still running records nothing for either drill (review 1-Dec-2026)', async () => {
+  await page.keyboard.press('Alt+Shift+L');
+  await tools.locator('[data-tab="deck-dsa"]').click();
+  const before = await drills();
+  const logLen = before.log.length;
+  const was = JSON.stringify(before.state['dsa-list-basic'] ?? null);
+  await tools.locator('[data-k="drill-dsa-list-basic"]').click();
+  await box.fill('List<Integer> list = new ArrayList<>();\nlist.add(4);\nlist.add(8);\nlist.add(15);\nlist.remove(0);');
+  await CHECK();
+  await tools.locator('[data-k="drill-skip"]').click();
+  await page.waitForTimeout(6000); // longer than the JDK run
+  const after = await drills();
+  assert(after.log.length === logLen && JSON.stringify(after.state['dsa-list-basic'] ?? null) === was, `a skipped drill was graded: ${JSON.stringify(after.log[0])}`);
+  await page.keyboard.press('Escape');
+});
+
 await check('no page errors', async () => assert(!errors.length, errors.join('\n')));
 await ctx.close();
 fs.rmSync(profile, { recursive: true, force: true });

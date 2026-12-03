@@ -3,6 +3,7 @@
 import { conversationMarkdown, allCode, safeFileName, toMarkdown } from './markdown.js';
 import { DEFAULT_PROMPTS, PROMPTS_KEY, normalizePrompts, fillPrompt, needsInput, searchPrompts, newId } from './prompts.js';
 import { listTurns, headings, reveal, conversationId, conversationTitle, isChatPage, isDarkPage, isStreaming, download, copyText } from './page.js';
+import { applyDock } from './dock.js';
 import { conversationPath } from './route.js';
 import { CSS } from './style.js';
 import { h, store, extensionAlive, focusKey, restoreFocus, rovingTabs, onTablistKey } from './dom.js';
@@ -10,7 +11,7 @@ import { Doubts, DOUBT_CSS } from './doubts.js';
 import { renderConcepts, quizPrompt } from './concepts-view.js';
 import { checkGrading, checkScorecard, readLearnState, recordSeen, recordDoubt, recordEvidence } from './learn.js';
 import { renderPlan } from './plan-view.js';
-import { findDrillBlocks, markDrillBlocks } from './claude-drills-chat.js';
+import { finishedDrillBlocks, markDrillBlocks } from './claude-drills-chat.js';
 import { parseDrills, addDrills } from '../prep/claude-drills.js';
 import { DRILLS_KEY, MAX_CUSTOM, MINE, normalizeDrills } from '../prep/drills.js';
 import { explainPrompt } from '../prep/concepts.js';
@@ -105,6 +106,7 @@ class Tools {
     // The end of an answer can be only data-is-streaming flipping to "false", with no node added.
     this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-is-streaming'] });
     window.addEventListener('keydown', (e) => this.onKey(e), true);
+    window.addEventListener('resize', () => !this.retired && applyDock(this.host), { passive: true });
     this.intervals = [
       setInterval(() => (extensionAlive() ? this.syncShift() : this.retire()), 1000),
       // The system-design round guide shows elapsed minutes: refresh it while it is on screen.
@@ -181,6 +183,7 @@ class Tools {
   syncShift() {
     const panel = this.api.workspace?.panel;
     this.host.toggleAttribute('data-shift', !!panel && !panel.hidden);
+    applyDock(this.host);
   }
 
   /**
@@ -378,8 +381,8 @@ class Tools {
             toast: (text, tone) => this.toast(text, tone),
             run: (request) => this.api.runner(request),
             ask: (text, okMessage) => this.sendPrompt(text, okMessage),
-            chatDrills: () => (isStreaming() ? 0 : findDrillBlocks().length),
-            addChatDrills: async () => this.toast(await this.addDrillsFrom(findDrillBlocks().map((b) => b.text)), 'ok'),
+            chatDrills: () => finishedDrillBlocks(isStreaming()).length,
+            addChatDrills: async () => this.toast(await this.addDrillsFrom(finishedDrillBlocks(isStreaming()).map((b) => b.text)), 'ok'),
           },
           this.planState,
           () => this.render({ keepScroll: true }),
@@ -452,7 +455,14 @@ class Tools {
    * Add the drills Claude wrote (the text of one or more ```drills blocks) to the "From Claude" deck and show it.
    * Returns one line saying what happened. Nothing is trusted yet: each drill is proven with the JDK on first use.
    */
-  async addDrillsFrom(texts) {
+  addDrillsFrom(texts) {
+    // One at a time: two quick adds (two blocks, or a marker and the panel button) must not overwrite each other.
+    const run = (this.addingDrills ?? Promise.resolve()).then(() => this.addDrillsNow(texts));
+    this.addingDrills = run.catch(() => {});
+    return run;
+  }
+
+  async addDrillsNow(texts) {
     const parsed = texts.map((t) => parseDrills(t));
     const drills = parsed.flatMap((p) => p.drills);
     const rejected = parsed.flatMap((p) => p.rejected);
@@ -466,7 +476,8 @@ class Tools {
     }
     const r = addDrills(cur, drills, MAX_CUSTOM);
     if (r.added && !(await store.set(DRILLS_KEY, r.data))) return 'Could not save the drills: browser storage is unavailable or full.';
-    Object.assign(this.planState, { section: 'drills', drill: null, drillDeck: MINE, topic: null });
+    // Show the new drills, but never end a session you are in the middle of.
+    if (r.added && !this.planState.drill) Object.assign(this.planState, { section: 'drills', drillDeck: MINE, drillTopic: '' });
     if (r.added) {
       this.tab = 'plan';
       store.set('ccpToolsTab', 'plan');

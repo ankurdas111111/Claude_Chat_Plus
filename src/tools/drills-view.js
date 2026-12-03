@@ -191,6 +191,8 @@ function codeBox(d, { label, rows, onSubmit, onPeek = null }) {
   ta.addEventListener('keyup', sync);
   ta.addEventListener('click', sync);
   ta.addEventListener('keydown', (e) => {
+    // An input method is composing (accents, CJK): its Enter and Tab belong to it.
+    if (e.isComposing || e.keyCode === 229) return;
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') return e.preventDefault(), sync(), onSubmit();
     if (e.ctrlKey && e.code === 'Space' && onPeek) return e.preventDefault(), sync(), onPeek();
     // Escape hands Tab back to the page, so the box is not a keyboard trap.
@@ -231,15 +233,18 @@ async function grade(ctx, drill, ok, { peek = false, base = ctx.drills } = {}) {
     // after the others, to be typed with nothing on screen (unless nothing else is left in between).
     if (!again && d.pos < d.queue.length - 1) (d.again[drill.id] = true), d.queue.push(drill.id);
   }
-  if (drill.concepts.length && (!clean || !d.wasMissed) && !again) await Promise.resolve(ctx.actions.evidence(clean ? 'review-right' : 'review-forgot', drill.concepts, `Drill: ${drill.title}`)).catch(() => {});
+  const wasMissed = d.wasMissed;
   d.wasMissed = d.missed;
   d.seconds = clean ? Math.min(900, Math.max(1, Math.round((Date.now() - d.shownAt) / 1000))) : 0;
-  await ctx.saveDrills(gradeDrill(base, drill.id, ok, { peek: peek || !!d.peeked, hint: !!d.hinted, seconds: drill.kind === 'code' && !d.selfGrade ? d.seconds : 0 }));
+  const graded = gradeDrill(base, drill.id, ok, { peek: peek || !!d.peeked, hint: !!d.hinted, seconds: drill.kind === 'code' && !d.selfGrade ? d.seconds : 0 });
+  if (drill.concepts.length && (!clean || !wasMissed) && !again) await Promise.resolve(ctx.actions.evidence(clean ? 'review-right' : 'review-forgot', drill.concepts, `Drill: ${drill.title}`)).catch(() => {});
+  await ctx.saveDrills(graded);
 }
 
 function next(ctx) {
   const d = ctx.state.drill;
-  Object.assign(d, { pos: d.pos + 1, input: '', caret: null, result: null, peeked: false, hinted: false, missed: false, wasMissed: false, done: false, blanks: null, choice: null, busy: false, selfGrade: false, tabOut: false, shownAt: 0, seconds: 0 });
+  // A new visit: a check still running for the previous drill must not land on this one.
+  Object.assign(d, { visit: (d.visit ?? 0) + 1, pos: d.pos + 1, input: '', caret: null, result: null, peeked: false, hinted: false, missed: false, wasMissed: false, done: false, blanks: null, choice: null, busy: false, selfGrade: false, tabOut: false, shownAt: 0, seconds: 0 });
   ctx.rerender();
 }
 
@@ -284,8 +289,8 @@ function resultBox(ctx, drill) {
       h(
         'div',
         { class: 'bar' },
-        h('button', { type: 'button', class: 'btn small', 'data-k': 'self-right', onClick: () => ((d.done = true), (d.result = { ok: true, kind: 'pass', lines: [] }), grade(ctx, drill, true)) }, 'I had it right'),
-        h('button', { type: 'button', class: 'btn small', 'data-k': 'self-missed', onClick: () => ((d.done = true), (d.result = null), (d.peeked = true), grade(ctx, drill, false)) }, 'I missed it'),
+        h('button', { type: 'button', class: 'btn small', 'data-k': 'self-right', onClick: () => !d.done && ((d.done = true), (d.result = { ok: true, kind: 'pass', lines: [] }), grade(ctx, drill, true)) }, 'I had it right'),
+        h('button', { type: 'button', class: 'btn small', 'data-k': 'self-missed', onClick: () => !d.done && ((d.done = true), (d.result = null), (d.peeked = true), grade(ctx, drill, false)) }, 'I missed it'),
       ),
     );
   return h('div', { class: 'drill-res', role: 'status' }, body);
@@ -297,7 +302,7 @@ function runDrill(ctx, drill) {
   const last = d.pos === d.queue.length - 1;
   d.shownAt ||= Date.now();
   const peek = () => {
-    if (d.done || d.peeked) return;
+    if (d.done || d.peeked || d.busy) return;
     d.peeked = true;
     grade(ctx, drill, false, { peek: true });
   };
@@ -378,12 +383,14 @@ function runDrill(ctx, drill) {
     const answer = d.input ?? '';
     if (!answer.trim()) return (d.result = { ok: false, kind: 'fail', lines: ['Type your answer first.'] }), ctx.rerender();
     const idiom = missingIdiom(drill, answer);
+    const visit = d.visit;
+    const gone = () => ctx.state.drill !== d || d.visit !== visit;
     d.busy = true;
     ctx.rerender();
     const built = buildCheck(drill, answer);
     const res = await ctx.actions.run({ action: 'run', files: built.files, mainClass: built.mainClass, stdin: '', timeoutMs: 10000 }).catch((e) => ({ ok: false, error: e?.message ?? String(e) }));
+    if (gone()) return;
     d.busy = false;
-    if (ctx.state.drill !== d) return;
     const v = readCheck(res, built, answer);
     if (v.kind === 'unavailable') {
       d.result = { ...v, lines: [res?.state === 'needs-gesture' ? 'Press Check again (the browser needs your own click to run code).' : v.lines[0]] };
@@ -395,8 +402,8 @@ function runDrill(ctx, drill) {
       d.busy = true;
       ctx.rerender();
       const proof = await prove(ctx, drill);
+      if (gone()) return;
       d.busy = false;
-      if (ctx.state.drill !== d) return;
       if (proof === 'later') {
         d.result = { ok: false, kind: 'unavailable', lines: ['This drill is new and still has to be proven with your JDK. Press Check again.'] };
         return ctx.rerender();

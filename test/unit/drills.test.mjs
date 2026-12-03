@@ -197,7 +197,11 @@ test('readCheck: pass, failed check, compile error, timeout, no runner', () => {
   const d = DRILL_BY_ID['dsa-list-basic'];
   const built = buildCheck(d, 'a\nb');
   const ok = (stdout) => ({ compile: { success: true, diagnostics: [] }, run: { stdout, stderr: '', exitCode: 0, timedOut: false } });
-  assert.deepEqual(readCheck(ok(`${OK_MARK}\n`), built, 'a\nb'), { ok: true, kind: 'pass', lines: [] });
+  assert.deepEqual(readCheck(ok(`${built.okLine}\n`), built, 'a\nb'), { ok: true, kind: 'pass', lines: [] });
+  // an answer that prints the marker (or a guessed one) does not pass, nor does a non-zero exit
+  assert.equal(readCheck(ok(`${OK_MARK}\n${FAIL_MARK}x\n`), built, 'a\nb').ok, false);
+  assert.equal(readCheck({ compile: { success: true }, run: { stdout: `${built.okLine}\n`, exitCode: 1, timedOut: false } }, built, 'a').ok, false);
+  assert.notEqual(buildCheck(d, 'a').okLine, buildCheck(d, 'a').okLine);
   assert.deepEqual(readCheck(ok(`${FAIL_MARK}list should be [8, 15]\n`), built, 'a\nb').lines, ['Not yet: list should be [8, 15]']);
   assert.equal(readCheck(ok('something else'), built, 'a\nb').kind, 'fail');
   const diag = (line, message, file = CHECK_FILE) => ({ compile: { success: false, diagnostics: [{ file, line, kind: 'error', message }, { file, line, kind: 'warning', message: 'w' }] } });
@@ -276,9 +280,34 @@ test('backup: drills are a learning key and merge per drill by the latest practi
   assert.equal(m.log.length, 3);
   assert.equal(m.skeletons.length, 1);
   assert.deepEqual(mergeDrills(a, a).log, a.log, 'merging the same data twice adds nothing');
-  // drills from Claude are unioned; one proven on either side stays proven
-  const c = (verified) => ({ ...emptyDrills(), custom: { 'c-1': { id: 'c-1', title: 'T', verified, addedAt: 1 } } });
+  // drills from Claude are unioned; one proven here stays proven, one that only a backup says is proven is proven again
+  const full = (id, extra = {}) => ({ id, title: 'T', ask: 'Compute x.', scope: 'stmt', pre: '', support: '', post: 'check(x == 1, "x");', answer: 'int x = 1;', addedAt: 1, ...extra });
+  const c = (verified, extra) => ({ ...emptyDrills(), custom: { 'c-1': full('c-1', { verified, ...extra }) } });
   assert.equal(mergeDrills(c(true), c(false)).custom['c-1'].verified, true);
-  assert.equal(mergeDrills(c(false), c(true)).custom['c-1'].verified, true);
-  assert.deepEqual(Object.keys(mergeDrills(c(false), { ...emptyDrills(), custom: { 'c-2': { id: 'c-2', addedAt: 2 } } }).custom).sort(), ['c-1', 'c-2']);
+  assert.equal(mergeDrills(c(false), c(true)).custom['c-1'].verified, false, 'a backup cannot vouch for a drill');
+  assert.equal(mergeDrills(c(true), c(true, { answer: 'int x = 2 - 1;' })).custom['c-1'].verified, false, 'changed code is proven again');
+  assert.deepEqual(Object.keys(mergeDrills(c(false), { ...emptyDrills(), custom: { 'c-2': full('c-2', { addedAt: 2 }) } }).custom).sort(), ['c-1', 'c-2']);
+  // incomplete or unsafe drills in a backup are left out
+  const bad = { 'c-3': { id: 'c-3', addedAt: 3 }, 'c-4': full('c-4', { answer: 'int x = 1; new ProcessBuilder("sh").start();' }), 'c-5': null };
+  assert.deepEqual(Object.keys(mergeDrills(c(false), { ...emptyDrills(), custom: bad }).custom), ['c-1']);
+  // this browser's settings are kept
+  const here = { ...emptyDrills(), deck: 'spring', pace: 10 };
+  const m2 = mergeDrills(here, { ...emptyDrills(), deck: 'dsa', pace: 3 });
+  assert.deepEqual([m2.deck, m2.pace], ['spring', 10]);
+});
+
+test('a drill missed late in the evening is due in the next morning session, not 24 h later', () => {
+  const nine = new Date(2026, 10, 30, 21, 0).getTime();
+  const missed = gradeDrill(emptyDrills(), 'dsa-bfs', false, { now: nine });
+  assert.equal(drillState(missed, 'dsa-bfs').dueAt, new Date(2026, 11, 1).getTime());
+  const right = gradeDrill(emptyDrills(), 'dsa-bfs', true, { now: nine });
+  assert.equal(drillState(right, 'dsa-bfs').dueAt, new Date(2026, 11, 2).getTime());
+});
+
+test('type drills: `public` is dropped from indented and annotated types too', () => {
+  const t = buildCheck(DRILL_BY_ID['lld-interface-impl'], '  public interface Shape { double area(); }\n@Deprecated public final class Circle implements Shape { public double area() { return 1; } }');
+  const answer = t.files.find((f) => f.name === 'Answer.java').content;
+  assert.match(answer, /^ {2}interface Shape/m);
+  assert.match(answer, /^@Deprecated final class Circle/m);
+  assert.match(answer, /public double area\(\)/, 'members keep their modifiers');
 });

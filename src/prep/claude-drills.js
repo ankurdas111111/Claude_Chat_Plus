@@ -5,7 +5,7 @@
 // so nothing it writes is trusted: parseDrills() rejects anything malformed, oversized or that reaches outside
 // the program (files, network, other processes), and the view proves each drill with your JDK the first time
 // you use it (its own answer must pass its check; an empty answer must not) before any grade is recorded.
-import { riskyApis } from './run-safety.js';
+import { riskyApis, codeOnly } from './run-safety.js';
 
 export const DRILLS_LANG = 'drills';
 const START = '=== DRILL';
@@ -104,8 +104,8 @@ export function parseDrills(text, now = Date.now()) {
   return { drills, rejected };
 }
 
-/** Why a parsed drill cannot be used (null when it can). */
-function vet(d) {
+/** Why a parsed drill cannot be used (null when it can). Also used on drills restored from a backup. */
+export function vet(d) {
   if (!d.title) return 'no title';
   if (!d.ask) return 'no question';
   if (!SCOPES.includes(d.scope)) return `scope must be stmt, method or type (was "${d.scope || 'missing'}")`;
@@ -116,7 +116,8 @@ function vet(d) {
   const all = `${d.pre}\n${d.support}\n${d.post}\n${d.answer}`;
   const risks = riskyApis(all);
   if (risks.length) return `it would ${risks.join(', ')} on your computer`;
-  if (/\bSystem\s*\.\s*(?:exit|in\b|getenv|getProperty|setProperty)|\bThread\s*\.\s*sleep\b|\bScanner\b|\bRuntime\b|\bClassLoader\b|\bsetAccessible\b|\bjava\.(?:io|nio)\b|\bFile(?:s|Reader|InputStream)?\b|\bPaths?\b\s*\./.test(all.replace(/"(?:[^"\\\n]|\\.)*"/g, '""'))) return 'it reads files, input or system settings, or changes how the check runs';
+  // Comments and strings do not run (an LLD drill may well have a `File` entity or say "Runtime" in a message).
+  if (/\bSystem\.(?:exit|in\b|getenv|getProperty|setProperty|setOut|setErr|setIn|console)|\bThread\.sleep\b|\bScanner\b|\bRuntime\b[\s\S]*\.(?:halt|exit|addShutdownHook|load\w*)\s*\(|\bClassLoader\b|\bjava\.(?:io|nio)\b|\bnew\s+File\s*\(|\bFiles\.|\bFile(?:Reader|InputStream)\b|\bPaths?\.(?:of|get)\b|\bShutdownHook\b/.test(codeOnly(all))) return 'it reads files, input or system settings, or changes how the check runs';
   return null;
 }
 

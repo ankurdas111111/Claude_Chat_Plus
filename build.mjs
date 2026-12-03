@@ -87,8 +87,13 @@ for (const f of fs.readdirSync(out).filter((f) => f.endsWith('.js'))) {
   }
 }
 const manifest = JSON.parse(fs.readFileSync(path.join(out, 'manifest.json'), 'utf8'));
+if (!firefox) {
+  // Chrome's public key pins the extension id that the Java runner's native host allows. It lives only in
+  // original-1.0.1/manifest.json, so static/manifest.json carries no key and Firefox builds never see one.
+  manifest.key = JSON.parse(fs.readFileSync(path.join(root, 'original-1.0.1/manifest.json'), 'utf8')).key;
+  fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
+}
 if (firefox) {
-  delete manifest.key;
   manifest.background = { scripts: ['service-worker.js'] };
   // Firefox caps names at 45 characters; the extension collects nothing, which Firefox asks to be declared.
   manifest.name = 'Claude Chat Plus';

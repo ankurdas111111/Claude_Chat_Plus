@@ -14,6 +14,7 @@
 // - a correct answer after the faded hint counts, but does not move the drill up.
 import { DECKS, DRILL_BY_ID } from './drill-decks.js';
 import { splitTypes } from './collect.js';
+import { vet } from './claude-drills.js';
 
 export const DRILLS_KEY = 'ccpDrills';
 export const MAX_LOG = 1000;
@@ -48,6 +49,13 @@ export function normalizeDrills(d) {
 const EMPTY = { interval: 0, dueAt: 0, firstAt: 0, lastAt: 0, lastRightAt: 0, lastWrongAt: 0, right: 0, wrong: 0, lastSec: 0, bestSec: 0 };
 export const drillState = (data, id) => ({ ...EMPTY, ...(data.state?.[id] ?? {}) });
 const dayOf = (t) => new Date(t).toDateString();
+/** Local midnight `days` days after `t`: a drill due "tomorrow" is in tomorrow morning's session, not 24 h later (DST-safe). */
+export const dayStart = (t, days = 0) => {
+  const d = new Date(t);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + days);
+  return d.getTime();
+};
 
 /** Drills Claude wrote for you (the "From Claude" deck), oldest first. */
 export const customDrills = (data) => Object.values(data.custom ?? {}).sort((a, b) => (a.addedAt ?? 0) - (b.addedAt ?? 0));
@@ -91,7 +99,7 @@ export function gradeDrill(data, id, ok, { peek = false, hint = false, seconds =
     s.lastWrongAt = now;
     s.interval = 1;
   }
-  s.dueAt = now + s.interval * DAY;
+  s.dueAt = dayStart(now, s.interval);
   const entry = { id, ok: clean, at: now, ...(peek ? { peek: true } : {}), ...(clean && hint ? { hint: true } : {}), ...(clean && seconds > 0 ? { sec: Math.round(seconds) } : {}), ...(fast ? { fast: true } : {}) };
   return { ...data, state: { ...data.state, [id]: s }, log: [entry, ...data.log].slice(0, MAX_LOG) };
 }
@@ -224,7 +232,8 @@ export const FAIL_MARK = 'DRILL_FAIL: ';
 export const ANSWER_FILE = 'Answer.java';
 export const CHECK_FILE = 'DrillCheck.java';
 /** `public` on a top-level type would force the file's name; without it any file name compiles (same line count). */
-const dropPublic = (src) => src.replace(/^public\s+(?=(?:(?:abstract|final|sealed|non-sealed|strictfp)\s+)*(?:class|interface|enum|record)\b)/gm, '');
+// Also when the line is indented or starts with an annotation (`@Service public class …`).
+const dropPublic = (src) => src.replace(/^([ \t]*(?:@[\w.]+(?:\([^)\n]*\))?[ \t]+)*)public[ \t]+(?=(?:(?:abstract|final|sealed|non-sealed|strictfp|static)[ \t]+)*(?:class|interface|enum|record|@interface)\b)/gm, '$1');
 const indent = (s, pad) => s.split('\n').map((l) => (l ? pad + l : l)).join('\n');
 
 /**
@@ -232,7 +241,9 @@ const indent = (s, pad) => s.split('\n').map((l) => (l ? pad + l : l)).join('\n'
  * `userFile` is line N - lineOffset of what you typed. The check class prints OK_MARK when every check holds,
  * or FAIL_MARK + the reason, and always exits (a forgotten thread pool must not hang the run).
  */
-export function buildCheck(drill, answer) {
+export function buildCheck(drill, answer, { nonce = Math.random().toString(36).slice(2, 10) } = {}) {
+  // The pass line carries a fresh token, so an answer that prints the marker itself cannot pass.
+  const okLine = `${OK_MARK} ${nonce}`;
   const typed = answer.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
   const user = drill.lib ? typed.replace(FRAMEWORK_IMPORT, '') : typed;
   const type = drill.scope === 'type';
@@ -245,7 +256,7 @@ export function buildCheck(drill, answer) {
   if (drill.scope === 'stmt') head.push(user);
   const tail = [
     indent(drill.post, '            '),
-    `            System.out.println("${OK_MARK}");`,
+    `            System.out.println("${okLine}");`,
     '            System.exit(0);',
     '        } catch (Throwable t) {',
     `            System.out.println("${FAIL_MARK}" + (t instanceof IllegalStateException ? t.getMessage() : String.valueOf(t)));`,
@@ -258,7 +269,7 @@ export function buildCheck(drill, answer) {
   ];
   const files = [{ name: CHECK_FILE, content: [...head, ...tail].join('\n') + '\n' }];
   if (type) files.push({ name: ANSWER_FILE, content: `${IMPORTS}\n${dropPublic(user)}\n` });
-  return { files, mainClass: 'DrillCheck', userFile: type ? ANSWER_FILE : CHECK_FILE, lineOffset: type ? 1 : drill.scope === 'method' ? methodOffset : stmtOffset };
+  return { files, mainClass: 'DrillCheck', okLine, userFile: type ? ANSWER_FILE : CHECK_FILE, lineOffset: type ? 1 : drill.scope === 'method' ? methodOffset : stmtOffset };
 }
 
 /** The idiom a drill is about is missing from the answer → what to use (the first one), else null. */
@@ -287,7 +298,9 @@ export function readCheck(res, built, answer) {
   if (!run) return { ok: false, kind: 'unavailable', lines: [res.error ?? 'It compiled, but could not be run.'] };
   if (run.timedOut) return { ok: false, kind: 'timeout', lines: ['It ran too long and was stopped: look for a loop that never ends.'] };
   const out = String(run.stdout ?? '');
-  if (out.includes(OK_MARK)) return { ok: true, kind: 'pass', lines: [] };
+  // The check's own line, and a clean exit (an answer can print anything, or exit early).
+  const passed = out.split('\n').some((l) => l.trim() === built.okLine) && (run.exitCode == null || run.exitCode === 0);
+  if (passed) return { ok: true, kind: 'pass', lines: [] };
   const why = out.split('\n').find((l) => l.startsWith(FAIL_MARK))?.slice(FAIL_MARK.length);
   return { ok: false, kind: 'fail', lines: [why ? `Not yet: ${why}` : 'It ran, but did not finish the check.'] };
 }
@@ -416,6 +429,8 @@ export function skeletonReviewPrompt(title, text, result) {
   ].join('\n');
 }
 
+const usableCustom = (d) => !!d && typeof d === 'object' && ['title', 'ask', 'scope', 'pre', 'support', 'post', 'answer'].every((k) => typeof (d[k] ?? '') === 'string') && !vet({ ...d, pre: d.pre ?? '', support: d.support ?? '' });
+
 /** Backup merge: per drill the more recently practised state wins; the log and skeleton rounds are unioned, newest first. */
 export function mergeDrills(current, incoming) {
   const cur = normalizeDrills(current);
@@ -423,8 +438,11 @@ export function mergeDrills(current, incoming) {
   const state = { ...cur.state };
   for (const [id, s] of Object.entries(inc.state)) if (!state[id] || (s?.lastAt ?? 0) >= (state[id]?.lastAt ?? 0)) state[id] = s;
   // A drill proven on either side stays proven.
+  // A drill proven here stays proven; one that arrives in a backup is proven again with your JDK before it counts
+  // (a backup file is only data), and one missing its parts is left out.
   const custom = { ...cur.custom };
-  for (const [id, d] of Object.entries(inc.custom)) custom[id] = { ...d, verified: !!(d?.verified || custom[id]?.verified) };
+  for (const [id, d] of Object.entries(inc.custom))
+    if (usableCustom(d)) custom[id] = { ...d, deck: MINE, kind: 'code', verified: !!(custom[id]?.verified && custom[id].answer === d.answer && custom[id].post === d.post) };
   const union = (a, b, key, cap) => {
     const seen = new Set();
     return [...a, ...b]
@@ -436,8 +454,8 @@ export function mergeDrills(current, incoming) {
       .slice(0, cap);
   };
   return {
-    ...cur,
     ...inc,
+    ...cur, // this browser's deck, pace and today's extra drills stay as they are
     state,
     custom: Object.fromEntries(Object.entries(custom).sort((a, b) => (b[1]?.addedAt ?? 0) - (a[1]?.addedAt ?? 0)).slice(0, MAX_CUSTOM)),
     log: union(inc.log, cur.log, (x) => `${x?.id}|${x?.at}`, MAX_LOG),

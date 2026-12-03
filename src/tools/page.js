@@ -42,9 +42,31 @@ export function listTurns() {
     }));
 }
 
-/** Claude is still answering: the message says so, or the composer shows its Stop button. */
+const STREAM_SEL = '[data-is-streaming="true"]';
+const STOP_SEL = 'button[aria-label="Stop response" i]';
+const ACTIONS_SEL = '[data-testid="message-actions"]';
+
+/**
+ * Why the page looks busy, for isStreaming() and the self-check.
+ * claude.ai shows a finished answer's action bar (Copy, Retry, time) only once the answer is complete, so a last
+ * answer that has one is finished even when another signal is stale (seen 30-Nov-2026: an answer with its action
+ * bar while the page still reported writing, which kept ⇣ Collect waiting forever).
+ */
+export function streamingSignals() {
+  const turns = listTurns();
+  const last = turns[turns.length - 1];
+  const finished = !!last && last.role === 'assistant' && !!last.el.querySelector(ACTIONS_SEL);
+  return {
+    attr: document.querySelectorAll(STREAM_SEL).length,
+    stop: !!document.querySelector(STOP_SEL),
+    finished,
+  };
+}
+
+/** Claude is still answering: the message says so, or the composer shows its Stop button, and the last answer has no action bar yet. */
 export function isStreaming() {
-  return !!document.querySelector('[data-is-streaming="true"], button[aria-label="Stop response" i]');
+  const s = streamingSignals();
+  return !s.finished && (s.attr > 0 || s.stop);
 }
 
 /** Headings inside an assistant turn, for the outline. */

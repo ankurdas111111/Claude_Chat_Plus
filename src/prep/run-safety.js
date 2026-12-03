@@ -4,21 +4,51 @@
 
 /** @type {[string, RegExp][]} */
 const RISKS = [
-  ['start other programs', /\bProcessBuilder\b|\bRuntime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*exec\s*\(|\bProcessHandle\b/],
-  ['write, move or delete files', /\bFiles\s*\.\s*(?:write\w*|delete\w*|move|copy|createFile|createDirector\w*|newOutputStream|newBufferedWriter)\s*\(|\bnew\s+(?:FileOutputStream|FileWriter|PrintWriter\s*\(\s*(?:new\s+File|"[^"]*"))|\bRandomAccessFile\b|\.\s*(?:delete|deleteOnExit)\s*\(\s*\)|\.\s*(?:renameTo|setExecutable|setWritable)\s*\(/],
-  ['use the network', /\bjava\.net\b|\bHttpClient\b|\bnew\s+(?:Socket|ServerSocket|DatagramSocket|URL)\s*\(|\bopenConnection\s*\(/],
-  ['load native or external code', /\bSystem\s*\.\s*(?:load|loadLibrary)\s*\(|\bURLClassLoader\b|\bMethodHandles\b.*\bprivateLookupIn\b/],
+  ['start other programs', /\bProcessBuilder\b|\bRuntime\b[\s\S]*\.exec\s*\(|\bProcessHandle\b/],
+  ['write, move or delete files', /\bFiles\.(?:write\w*|delete\w*|move|copy|create\w*|newOutputStream|newBufferedWriter|setPosixFilePermissions)\s*\(|\b(?:FileOutputStream|FileWriter|RandomAccessFile|FileHandler|FileChannel)\b|\bnew\s+(?:java\.io\.)?PrintWriter\s*\(\s*(?:new\s+(?:java\.io\.)?File\b|"[^"]*")|\.(?:delete|deleteOnExit|createNewFile|mkdirs?)\s*\(\s*\)|\.(?:renameTo|setExecutable|setWritable|setReadable)\s*\(/],
+  ['use the network', /\bjava\.net\b|\bHttpClient\b|\bnew\s+(?:java\.net\.)?(?:Socket|ServerSocket|DatagramSocket|URL)\s*\(|\bopenConnection\s*\(|\bURI\.create\b[\s\S]*\.toURL\s*\(/],
+  ['load native or external code', /\bSystem\.(?:load|loadLibrary)\s*\(|\bURLClassLoader\b|\bMethodHandles\b|\bjava\.lang\.invoke\b/],
+  ['reach other code by name (reflection)', /\bClass\.forName\s*\(|\bjava\.lang\.reflect\b|\.(?:getDeclared\w*|getConstructors?)\s*\(|\bsetAccessible\s*\(|\bnewInstance\s*\(/],
 ];
 
-// Comments and string contents do not run: strip them first, so `// never use ProcessBuilder` is not a risk.
-// (A string is kept as "" so `new PrintWriter("out.txt")`-style file writes are still recognised by shape.)
-function codeOnly(source) {
-  return String(source ?? '')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/\/\/[^\n]*/g, ' ')
-    .replace(/"""[\s\S]*?"""/g, '""')
-    .replace(/"(?:[^"\\\n]|\\.)*"/g, '""')
-    .replace(/'(?:[^'\\\n]|\\.)'/g, "' '");
+/** javac reads \uXXXX escapes before anything else, so `ProcessBuilder` is ProcessBuilder: decode them first. */
+const decodeEscapes = (src) => src.replace(/\\u+([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+
+/**
+ * Only the code that runs: comments removed, string and char contents blanked (a string stays "" so
+ * `new PrintWriter("out.txt")`-style writes are still recognised by shape), and `java . io` spacing closed up.
+ * One left-to-right pass, so a `//` inside a string does not hide the rest of the line, and a quote inside a
+ * comment does not start a string.
+ */
+export function codeOnly(source) {
+  const s = decodeEscapes(String(source ?? ''));
+  let out = '';
+  for (let i = 0; i < s.length; ) {
+    const c = s[i];
+    const two = s.slice(i, i + 2);
+    if (two === '//') {
+      const end = s.indexOf('\n', i);
+      i = end < 0 ? s.length : end;
+      out += ' ';
+    } else if (two === '/*') {
+      const end = s.indexOf('*/', i + 2);
+      i = end < 0 ? s.length : end + 2;
+      out += ' ';
+    } else if (s.startsWith('"""', i)) {
+      const end = s.indexOf('"""', i + 3);
+      i = end < 0 ? s.length : end + 3;
+      out += '""';
+    } else if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < s.length && s[j] !== c && s[j] !== '\n') j += s[j] === '\\' ? 2 : 1;
+      i = j + 1;
+      out += c === '"' ? '""' : "' '";
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out.replace(/\s*\.\s*/g, '.');
 }
 
 /** Plain-language list of what this Java code can do outside the program (empty = nothing found). */

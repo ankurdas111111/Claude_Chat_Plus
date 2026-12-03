@@ -1,11 +1,16 @@
 // Drills Claude wrote in the chat (a ```drills block, see prep/claude-drills.js): the block holds the answers,
 // so it is hidden as soon as it appears and replaced by one line with an "Add to my drills" button.
 import { DRILLS_LANG, looksLikeDrills, parseDrills } from '../prep/claude-drills.js';
+import { listTurns } from './page.js';
 
 const TAG = 'cx-drills';
 const HIDDEN = 'data-ccp-hidden'; // also keeps the block out of the workspace's "code in this chat" list
 const MARK = 'data-ccp-drills';
 let css = null;
+/** @type {WeakMap<Element, any>} */
+const markers = new WeakMap();
+/** @type {WeakMap<Element, Element>} */
+const frames = new WeakMap();
 
 function ensureStyle() {
   if (document.getElementById('ccp-drills-style')) return;
@@ -21,6 +26,15 @@ export function findDrillBlocks() {
   return [...document.querySelectorAll('pre code')]
     .filter((c) => !c.closest('#ccp-tools-host, #claude-java-ide-host') && (c.classList.contains(`language-${DRILLS_LANG}`) || looksLikeDrills(c.textContent)))
     .map((c) => ({ pre: /** @type {HTMLElement} */ (c.closest('pre')), text: c.textContent ?? '' }));
+}
+
+/** Drill blocks Claude has finished writing (one still being written is left out). */
+export function finishedDrillBlocks(streaming) {
+  const blocks = findDrillBlocks();
+  if (!streaming) return blocks;
+  const turns = listTurns();
+  const live = turns[turns.length - 1];
+  return blocks.filter(({ pre }) => !(live?.role === 'assistant' && live.el.contains(pre)));
 }
 
 /** claude.ai frames a code block (language label, copy button): hide the frame when it holds nothing but this block. */
@@ -79,17 +93,24 @@ export function markDrillBlocks(streaming, onAdd) {
   const blocks = findDrillBlocks();
   if (!blocks.length) return;
   ensureStyle();
-  blocks.forEach(({ pre, text }, i) => {
+  // Only a block in the answer Claude is writing now can still be growing (an older one keeps its Add button).
+  const turns = streaming ? listTurns() : [];
+  const live = turns[turns.length - 1];
+  blocks.forEach(({ pre, text }) => {
     const frame = frameOf(pre);
+    // claude.ai may wrap the block differently as it streams: one marker per block, moved to the current frame.
+    let m = markers.get(pre);
+    const old = frames.get(pre);
+    if (old && old !== frame) old.removeAttribute(MARK);
+    frames.set(pre, frame);
     if (!frame.hasAttribute(MARK)) frame.setAttribute(MARK, '');
     if (!pre.hasAttribute(HIDDEN)) pre.setAttribute(HIDDEN, '');
-    let m = /** @type {ReturnType<typeof marker>} */ (frame.nextElementSibling);
-    if (m?.tagName?.toLowerCase() !== TAG) {
-      m = marker();
-      frame.after(m);
-    }
-    // Only the newest block can still be growing.
-    const writing = streaming && i === blocks.length - 1;
+    const sibling = /** @type {ReturnType<typeof marker>} */ (frame.nextElementSibling);
+    if (!m?.isConnected && sibling?.tagName?.toLowerCase() === TAG) m = sibling;
+    if (!m) m = marker();
+    if (frame.nextElementSibling !== m) frame.after(m);
+    markers.set(pre, m);
+    const writing = !!live && live.role === 'assistant' && live.el.contains(pre);
     m.update({ count: writing ? 0 : parseDrills(text).drills.length, writing, onAdd: () => onAdd(text) });
   });
 }

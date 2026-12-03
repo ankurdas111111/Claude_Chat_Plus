@@ -226,6 +226,32 @@ await check('quick-reply pills hide while you read older messages, show at the b
   assert(top === false && bottom === true, JSON.stringify({ top, bottom }));
 });
 
+await check('a reply box that spans the window: floating buttons and chips sit above it, never on it', async () => {
+  const measure = () => page.evaluate(() => {
+    const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width }; };
+    const chips = [...(document.querySelector('cx-quick')?.shadowRoot.querySelectorAll('button') ?? [])].map(r);
+    return {
+      box: r(document.querySelector('fieldset')),
+      launch: r(document.getElementById('claude-java-ide-host').shadowRoot.querySelector('.launch')),
+      fab: r(document.getElementById('ccp-tools-host').shadowRoot.querySelector('.fab')),
+      chipsRight: Math.max(0, ...chips.map((c) => c.right)),
+      vh: innerHeight,
+    };
+  });
+  const home = await measure();
+  assert(home.launch.top > home.box.top && home.vh - home.launch.bottom < 20, `narrow reply box: buttons should stay in the corner ${JSON.stringify(home)}`);
+  await page.evaluate(() => { const f = document.querySelector('fieldset'); f.dataset.w = f.style.width; f.style.width = 'calc(100vw - 28px)'; const m = document.querySelector('main'); m.scrollTop = m.scrollHeight; });
+  await page.waitForTimeout(1500);
+  const m = await measure();
+  await page.evaluate(() => { const f = document.querySelector('fieldset'); f.style.width = f.dataset.w; });
+  await page.waitForTimeout(1300);
+  const back = await measure();
+  assert(m.launch.bottom <= m.box.top && m.fab.bottom <= m.box.top, `buttons overlap the reply box ${JSON.stringify(m)}`);
+  assert(m.fab.right <= m.launch.left, `menu button overlaps the workspace button ${JSON.stringify(m)}`);
+  assert(m.chipsRight > 0 && m.chipsRight <= m.fab.left, `chips run under the buttons ${JSON.stringify(m)}`);
+  assert(back.vh - back.launch.bottom < 20, `buttons did not return to the corner ${JSON.stringify(back)}`);
+});
+
 await check('inline answers: answer card for the quiz, choices and open answers are sent to Claude', async () => {
   const card = page.locator('cx-quiz');
   await card.first().waitFor({ timeout: 5000 });
@@ -482,8 +508,14 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
   await page.waitForTimeout(1200);
   await page.evaluate(() => window.__finishReply());
   await page.waitForTimeout(1200);
-  // ... and the end of the answer is only the streaming flag flipping: no node is added to the page.
-  await page.evaluate(() => window.__reply.setAttribute('data-is-streaming', 'false'));
+  // ... and the end of the answer is only its action bar appearing, while the page's streaming flag stays stale
+  // (claude.ai, 30-Nov-2026: ⇣ Collect waited forever on a finished answer).
+  await page.evaluate(() => {
+    const bar = document.createElement('div');
+    bar.setAttribute('data-testid', 'message-actions');
+    bar.setAttribute('role', 'toolbar');
+    window.__reply.append(bar);
+  });
   await page.waitForFunction(() => /Compiled|compiled|Compilation/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.chip')?.textContent ?? ''), null, { timeout: 30000 });
   const files = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
   const refs = (await ws.locator('.file-list.refs .file-name').allInnerTexts()).map((s) => s.trim());

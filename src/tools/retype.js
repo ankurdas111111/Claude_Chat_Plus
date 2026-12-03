@@ -83,11 +83,12 @@ export function retypeBlock(pre, code, deps = {}) {
     pre.removeAttribute(HIDE);
     host.remove();
   };
+  let peekTimer = 0;
   const check = () => {
     const c = compareCode(code, input.value);
     if (!recorded && input.value.trim()) {
       recorded = true;
-      deps.record?.(c.score === 1 && peeks === 0);
+      deps.record?.(c.score === 1 && !c.extra.length && peeks === 0);
     }
     res.replaceChildren();
     if (!input.value.trim()) return res.append(el('p', 'bad', 'Type something first.'));
@@ -114,6 +115,7 @@ export function retypeBlock(pre, code, deps = {}) {
     }
   };
   input.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') return e.preventDefault(), check();
     if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !host.dataset.tabOut) {
       e.preventDefault();
@@ -139,7 +141,8 @@ export function retypeBlock(pre, code, deps = {}) {
       peeks += 1;
       peeked.textContent = code;
       peeked.hidden = false;
-      setTimeout(() => (peeked.hidden = true), 3000);
+      clearTimeout(peekTimer);
+      peekTimer = setTimeout(() => (peeked.hidden = true), 3000);
     }),
     el('span', 'note', 'Tab indents (Esc, then Tab, leaves the box).'),
   );
