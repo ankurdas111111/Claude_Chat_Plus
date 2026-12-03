@@ -9,10 +9,10 @@
 // (or, before it has an address, a fresh /new page). A window you reused for another chat is never
 // written to. The address is recorded only from the tab that was just handed the first question
 // (helper:conv), never from a tab id alone, and never the lesson chat's own (src/prep/helper-rules.js).
-import { conversationPath, routeOf } from '../tools/route.js';
+import { conversationKey, conversationPath, routeOf } from '../tools/route.js';
 import { helperMessage } from '../prep/helper-message.js';
 import { acceptsDelivery, mayAdopt } from '../prep/helper-rules.js';
-import { sleep, linkStore, liveTab, waitForPage, listen, pathOf } from './common.js';
+import { sleep, linkStore, liveTab, waitForPage, listen, pathOf, openingSide, sidesSettled } from './common.js';
 
 // Every change to the links goes through one queue (linkStore.update) that re-reads the map.
 const { load, update } = linkStore('ccpHelperLinks');
@@ -67,14 +67,21 @@ async function ask(msg) {
       await clearIf(lesson, 'helperConv', lesson);
     }
     let tab = await liveTab(link.tabId);
+    // Without this, a lost address meant a new minimised window for every question.
+    if (tab && !link.helperConv && link.awaitingTab === tab.id) link.helperConv = await adoptFromTab(lesson, tab);
     if (tab && !onHelperChat(tab, link, lesson)) tab = null;
     let opened = false;
     if (!tab) {
       const url = `https://claude.ai${link.helperConv ? conversationPath(link.helperConv) : '/new'}`;
-      tab = (await openAside(url)).tabs?.[0];
+      tab = await openingSide(
+        (async () => {
+          const t = (await openAside(url)).tabs?.[0];
+          if (t) await update((all) => void ((all[lesson] ??= {}).tabId = t.id));
+          return t;
+        })(),
+      );
       if (!tab) return { ok: false, error: 'Could not open the helper chat window.' };
       opened = true;
-      await update((all) => void ((all[lesson] ??= {}).tabId = tab.id));
     }
     let ready = await waitForPage(tab.id);
     // A tab left over from before an extension reload has no content script until it reloads.
@@ -90,11 +97,20 @@ async function ask(msg) {
     // A first question: only this tab may report the new chat's address back (helper:conv).
     const fresh = !link.helperConv;
     if (fresh) await update((all) => void ((all[lesson] ??= {}).awaitingTab = tab.id));
-    let res;
-    try {
-      res = (await chrome.tabs.sendMessage(tab.id, { type: 'helper:deliver', id: msg.id, lesson, text, expectConv: link.helperConv ?? null })) ?? { ok: false, error: 'No answer from the helper chat.' };
-    } catch (e) {
-      res = { ok: false, error: e.message };
+    const deliver = async () => {
+      try {
+        return (await chrome.tabs.sendMessage(tab.id, { type: 'helper:deliver', id: msg.id, lesson, text, expectConv: link.helperConv ?? null })) ?? { ok: false, error: 'No answer from the helper chat.' };
+      } catch (e) {
+        return { ok: false, error: e.message };
+      }
+    };
+    let res = await deliver();
+    // Firefox can leave a minimised page without a usable message box: show the window (unfocused), try once more.
+    if (res.noComposer) {
+      await chrome.windows.update(tab.windowId, { state: 'normal', focused: false }).catch(() => {});
+      await sleep(800);
+      res = await deliver();
+      await keepAside(tab.windowId);
     }
     if (fresh && !res.ok) await clearIf(lesson, 'awaitingTab', tab.id);
     return { ...res, first: first || opened };
@@ -144,6 +160,28 @@ function adopt(msg, sender) {
   });
 }
 
+/** The address report from a throttled helper page can be lost: ask the tab that was handed the first question which chat it created. */
+async function adoptFromTab(lesson, tab) {
+  const conv = (await chrome.tabs.sendMessage(tab.id, { type: 'helper:created' }).catch(() => null))?.conv;
+  return conv && (await adopt({ lesson, conv }, { tab })).adopted ? conv : null;
+}
+
+/**
+ * Is the asking page a side chat (a code-helper or doubts chat)? Read-only. The workspace never opens itself
+ * there: it covered Claude's answer. By tab only while the page has no address yet.
+ */
+async function sideRole(_msg, sender) {
+  const tabId = sender.tab?.id;
+  // From the page's own address: the workspace's id for /new is "new", not "no address yet".
+  const conv = conversationKey(pathOf({ url: sender.url ?? sender.tab?.url }));
+  await sidesSettled();
+  /** @type {Record<string, any>} */
+  const got = await chrome.storage.local.get(['ccpHelperLinks', 'ccpDoubtLinks']).catch(() => ({}));
+  const hit = (map, convField, tabFields) =>
+    Object.entries(map ?? {}).some(([lesson, l]) => lesson !== conv && (conv ? l[convField] === conv : tabId != null && tabFields.some((f) => l[f] === tabId)));
+  return { side: hit(got.ccpHelperLinks, 'helperConv', ['tabId', 'awaitingTab']) || hit(got.ccpDoubtLinks, 'doubtConv', ['doubtTabId', 'awaitingTab']) };
+}
+
 /** Tab ids are reused after a restart: forget them so no other tab is mistaken for a helper chat. */
 function forgetTabs(closedId) {
   return update((all) => {
@@ -152,7 +190,7 @@ function forgetTabs(closedId) {
 }
 
 export function startHelper() {
-  listen({ 'helper:ask': ask, 'helper:show': show, 'helper:whoami': whoami, 'helper:conv': adopt });
+  listen({ 'helper:ask': ask, 'helper:show': show, 'helper:whoami': whoami, 'helper:conv': adopt, 'side:role': sideRole });
   chrome.runtime.onStartup?.addListener(() => forgetTabs(null));
   chrome.tabs.onRemoved?.addListener((id) => forgetTabs(id));
 }

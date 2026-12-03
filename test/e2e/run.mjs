@@ -313,7 +313,18 @@ await check('quiz grading from Claude updates the concept map and saves wrong an
   assert(/\+40 XP/.test(await card.innerText()), await card.innerText());
 });
 
-await check('doubts: select text, Explain opens one side chat, the doubt is sent there, windows link both ways', async () => {
+await check('doubts: select text, Explain opens the doubts chat in its own full-size window, the doubt is sent there, the pills switch both ways', async () => {
+  const sw = ctx.serviceWorkers()[0];
+  /** The lesson window and the doubts window as the browser reports them (doubts: null until it exists). */
+  const windows = () =>
+    sw.evaluate(async () => {
+      const link = Object.values((await chrome.storage.local.get('ccpDoubtLinks')).ccpDoubtLinks ?? {})[0];
+      const [lessonTab] = await chrome.tabs.query({ url: 'https://claude.ai/chat/e2e-conv-1' });
+      const doubtTab = link?.doubtTabId != null ? await chrome.tabs.get(link.doubtTabId).catch(() => null) : null;
+      return { lesson: await chrome.windows.get(lessonTab.windowId), doubts: doubtTab ? await chrome.windows.get(doubtTab.windowId) : null };
+    });
+  const frame = (w) => JSON.stringify([w.left, w.top, w.width, w.height, w.state]);
+  const lessonBefore = (await windows()).lesson;
   const para = page.locator('.font-claude-response p', { hasText: 'A sliding window keeps a range' });
   await para.scrollIntoViewIfNeeded();
   const box = await para.boundingBox();
@@ -327,20 +338,44 @@ await check('doubts: select text, Explain opens one side chat, the doubt is sent
   const sideLogs = [];
   side.on('console', (m) => sideLogs.push(`${m.type()}: ${m.text()}`));
   await side.waitForFunction(() => (window.__sent ?? []).length > 0, null, { timeout: 20000 }).catch(async () => {
-    const sw = ctx.serviceWorkers()[0];
     const links = await sw.evaluate(() => chrome.storage.local.get('ccpDoubtLinks'));
     const box = await side.evaluate(() => ({ url: location.href, box: document.querySelector('.ProseMirror')?.innerText, host: !!document.getElementById('claude-java-ide-host') }));
     const toast = await tools.locator('.toast').allInnerTexts().catch(() => []);
     throw new Error(`no doubt sent. side=${JSON.stringify(box)} links=${JSON.stringify(links)} toasts=${JSON.stringify(toast)} logs=${sideLogs.join(' | ')}`);
   });
   const sent = await side.evaluate(() => window.__sent[0]);
+  const wsOpen = await side.evaluate(() => {
+    const p = document.getElementById('claude-java-ide-host')?.shadowRoot?.getElementById('panel');
+    return !!p && !p.hidden;
+  });
+  assert(!wsOpen, 'the workspace opened itself in the doubts window and covers the answer');
   assert(/^This is my doubts chat/.test(sent) && /> A sliding window keeps a range/.test(sent) && /My doubt: Explain this simply/.test(sent), sent.slice(0, 300));
+  // No split screen: the lesson window is exactly as it was, and the doubts chat fills the screen in its own window.
+  const opened = await windows();
+  assert(frame(opened.lesson) === frame(lessonBefore), `the lesson window was moved or resized: ${frame(lessonBefore)} -> ${frame(opened.lesson)}`);
+  assert(opened.doubts && opened.doubts.id !== opened.lesson.id, 'the doubts chat is not in its own window');
+  assert(opened.doubts.type === 'normal' && ['maximized', 'fullscreen'].includes(opened.doubts.state), `doubts window: ${opened.doubts.type}, ${opened.doubts.state}, ${opened.doubts.width}x${opened.doubts.height}`);
   await side.waitForTimeout(2500);
   const pill = side.locator('#ccp-tools-host .switch');
   assert(/Back to lesson/.test(await pill.innerText()), await pill.innerText());
   await page.waitForTimeout(1500);
   const lessonPill = await tools.locator('.switch').innerText();
   assert(/Doubts chat\s*1/.test(lessonPill), lessonPill);
+  // The pills take you to and fro; a minimised or part-width window comes back full size.
+  const focusedWindow = () => sw.evaluate(async () => (await chrome.windows.getLastFocused()).id);
+  await sw.evaluate((id) => chrome.windows.update(id, { state: 'normal', width: 700, height: 600 }), opened.lesson.id);
+  await pill.click();
+  await page.waitForTimeout(1500);
+  const back = await windows();
+  assert(['maximized', 'fullscreen'].includes(back.lesson.state), `Back to lesson left the lesson window ${back.lesson.state} at ${back.lesson.width}x${back.lesson.height}`);
+  assert((await focusedWindow()) === back.lesson.id, 'Back to lesson did not bring the lesson window forward');
+  await sw.evaluate((id) => chrome.windows.update(id, { state: 'minimized' }), back.doubts.id);
+  await tools.locator('.switch').click();
+  await page.waitForTimeout(1500);
+  const again = await windows();
+  assert(['maximized', 'fullscreen'].includes(again.doubts.state), `the Doubts pill left the doubts window ${again.doubts.state}`);
+  assert((await focusedWindow()) === again.doubts.id, 'the Doubts pill did not bring the doubts window forward');
+  assert(['maximized', 'fullscreen'].includes(again.lesson.state), `the lesson window was changed while showing the doubts chat: ${again.lesson.state}`);
   // a second doubt goes to the same side chat
   await page.evaluate(() => window.getSelection().removeAllRanges());
   await para.dblclick();

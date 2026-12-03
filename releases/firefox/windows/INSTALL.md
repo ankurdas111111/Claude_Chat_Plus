@@ -1,8 +1,8 @@
-# Claude Chat Plus 1.6.3 for Firefox on Windows
+# Claude Chat Plus 1.7.2 for Firefox on Windows
 
 ## 1. Install the add-on
 
-1. Download `claude-chat-plus-firefox-1.6.3.xpi` from this folder.
+1. Download `claude-chat-plus-firefox-1.7.2.xpi` from this folder.
 2. Drag it onto any Firefox window and click **Add**,
    or open `about:addons` → ⚙ → **Install Add-on From File…** → choose the file.
 3. Refresh your claude.ai tab.
@@ -19,4 +19,4 @@ Needs a JDK 17 or newer (for example Temurin from adoptium.net, with "Set JAVA_H
 
 Remove it again with `uninstall-windows.bat`.
 
-SHA-256 of `claude-chat-plus-firefox-1.6.3.xpi`: `f09e529a44493352d947c6730f4ecd66d7b0926ece762b99963e714722b10584`
+SHA-256 of `claude-chat-plus-firefox-1.7.2.xpi`: `7cb9b71046c2812a9167d1fe0e6a031927be818c56b928d2124ebe44910994f3`

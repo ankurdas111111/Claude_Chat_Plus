@@ -76,6 +76,19 @@ export async function waitForPage(tabId) {
   return false;
 }
 
+// Side windows (helper, doubts) being opened: their page can ask who it is before its tab id is stored.
+const opening = new Set();
+/** @template T @param {Promise<T>} p resolves once the new tab's id is stored */
+export async function openingSide(p) {
+  opening.add(p);
+  try {
+    return await p;
+  } finally {
+    opening.delete(p);
+  }
+}
+export const sidesSettled = () => Promise.allSettled([...opening]);
+
 /** Route runtime messages to async handlers by type. */
 export function listen(handlers) {
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {

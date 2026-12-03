@@ -1,9 +1,10 @@
-// Doubts chat: select text in a lesson, ask about it in ONE side chat per lesson (a second claude.ai
-// window beside the lesson), switch between the two with one click. The background script keeps the
+// Doubts chat: select text in a lesson, ask about it in ONE doubts chat per lesson (its own claude.ai
+// window, full size like the lesson's), switch between the two with one click. The background script keeps the
 // lesson <-> doubts-chat link; this file is the page side.
 import { h } from './dom.js';
 import { recordDoubt } from './learn.js';
 import { conversationKey, routeOf } from './route.js';
+import { holdReadingPosition } from './page.js';
 import { acceptsDelivery } from '../prep/helper-rules.js';
 import { LENSES } from '../prep/study.js';
 
@@ -59,6 +60,16 @@ export class Doubts {
     document.addEventListener('keydown', (e) => e.key === 'Escape' && this.hidePop());
     window.addEventListener('scroll', () => this.hidePop(), true);
     chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+      if (msg?.type === 'doubt:created') {
+        reply({ conv: this.created ?? null });
+        return false;
+      }
+      // This window is about to be made full size: keep the message being read in place.
+      if (msg?.type === 'doubt:hold') {
+        holdReadingPosition();
+        reply({ ok: true });
+        return false;
+      }
       if (msg?.type === 'doubt:deliver') {
         this.deliver(msg.text, msg).then(reply, (e) => reply({ ok: false, error: e.message }));
         return true;
@@ -129,7 +140,7 @@ export class Doubts {
       h(
         'div',
         { class: 'row' },
-        h('button', { class: 'btn small primary', type: 'button', title: 'Ask in this lesson\'s doubts chat (a side window), not here', onClick: () => ((askRow.hidden = false), input.focus()) }, 'Ask in doubts chat'),
+        h('button', { class: 'btn small primary', type: 'button', title: 'Ask in this lesson\'s doubts chat (its own window), not here', onClick: () => ((askRow.hidden = false), input.focus()) }, 'Ask in doubts chat'),
         h('button', { class: 'btn small', type: 'button', title: 'Explain it in the doubts chat right away', onClick: () => (this.hidePop(), this.ask({ quote, question: '' })) }, 'Explain'),
         h('button', { class: 'btn small ghost', type: 'button', title: 'Quote it into this chat\'s message box', onClick: () => (this.hidePop(), this.quoteHere(quote)) }, 'Quote here'),
         this.save ? h('button', { class: 'btn small ghost', type: 'button', title: 'Keep this passage (with a note) in Saved; export it as study notes or Anki cards', onClick: () => (this.hidePop(), this.save(quote, node)) }, 'Save') : null,
@@ -189,7 +200,7 @@ export class Doubts {
     }
   }
 
-  /** Send a doubt to this lesson's doubts chat (opens it beside the lesson the first time). */
+  /** Send a doubt to this lesson's doubts chat (opens it in its own window the first time). */
   async ask({ quote = '', question = '' }) {
     const conv = conversation();
     if (!conv) {
@@ -197,6 +208,7 @@ export class Doubts {
       return;
     }
     recordDoubt(`${question}\n${quote}`);
+    holdReadingPosition();
     this.toast('Sending to your doubts chat…');
     let res;
     try {
@@ -214,21 +226,25 @@ export class Doubts {
    * @param {{ doubtConv?: string | null, lesson?: string }} [expect] which chat the background expects this tab to show
    */
   async deliver(text, expect = {}) {
-    for (let i = 0; i < 40 && !document.querySelector('div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"]'); i += 1) await new Promise((r) => {
+    // Wait for the same box insert() types into (a new window can take a while to load claude.ai).
+    const hasBox = () => this.api.findComposer?.() ?? document.querySelector('div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"]');
+    for (let i = 0; i < 120 && !hasBox(); i += 1) await new Promise((r) => {
         setTimeout(r, 250);
       });
     if (/^\/login/.test(location.pathname)) return { ok: false, error: 'The doubts window is asking you to sign in to claude.ai. Sign in there, then ask again.' };
+    if (!hasBox()) return { ok: false, error: 'The doubts chat\'s message box did not appear. Check the doubts window has loaded, then ask again.' };
     // Never type a doubt into some other chat this window was moved to while it loaded.
     if ('doubtConv' in expect && !acceptsDelivery(routeOf(location.pathname), { helperConv: expect.doubtConv ?? undefined }, expect.lesson ?? null))
       return { ok: false, error: 'The doubts window shows another chat now, so the doubt was not typed there. Ask again to open your doubts chat.' };
     await this.api.insert(text);
     const sent = await this.api.send();
-    if (sent) {
+    if (sent && !expect.doubtConv) {
       // Wait for the new chat's address, then hand it to the background so later doubts go to the same chat.
       for (let i = 0; i < 60 && !conversation(); i += 1) await new Promise((r) => {
           setTimeout(r, 500);
         });
-      if (conversation()) chrome.runtime.sendMessage({ type: 'doubt:conv', conv: conversation() }).catch(() => {});
+      this.created = conversation();
+      if (this.created) chrome.runtime.sendMessage({ type: 'doubt:conv', conv: this.created }).catch(() => {});
     }
     return { ok: sent, error: sent ? null : 'The doubt is in the message box, but Send was not available.' };
   }

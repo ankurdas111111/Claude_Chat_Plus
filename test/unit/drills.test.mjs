@@ -127,7 +127,7 @@ test('drills from Claude are a fourth deck: graded, queued and counted like the 
   assert.equal(sessionQueue({ ...d, pace: 5 }, [], T0)[3].drill.id, 'c-abc', 'fourth in the rotation');
   d = gradeDrill(d, 'c-abc', true, { now: T0 });
   assert.equal(drillState(d, 'c-abc').interval, 2);
-  assert.deepEqual(deckStats(d, MINE), { total: 1, started: 1, solid: 0, due: 0 });
+  assert.deepEqual(deckStats(d, MINE, T0), { total: 1, started: 1, solid: 0, due: 0 });
   assert.equal(normalizeDrills({ deck: MINE, custom: [] }).deck, MINE);
   assert.deepEqual(normalizeDrills({ custom: [], pace: 7 }).custom, {});
   assert.equal(normalizeDrills({ pace: 7 }).pace, 5);

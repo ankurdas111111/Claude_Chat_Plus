@@ -77,6 +77,39 @@ export function headings(el) {
     .filter((h) => h.text);
 }
 
+function scrollParent(el) {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const { overflowY } = getComputedStyle(p);
+    if (/auto|scroll/.test(overflowY) && p.scrollHeight > p.clientHeight) return p;
+  }
+  return document.scrollingElement ?? document.documentElement;
+}
+
+/**
+ * Keep the message you are reading where it is for `ms`: when its window is resized, claude.ai jumps to the
+ * last message. Lets go as soon as you scroll, click or type yourself.
+ */
+export function holdReadingPosition(ms = 5000) {
+  const anchor = listTurns().find((t) => t.el.getBoundingClientRect().bottom > 80)?.el;
+  if (!anchor) return () => {};
+  const top = anchor.getBoundingClientRect().top;
+  const scroller = scrollParent(anchor);
+  const restore = () => {
+    const d = anchor.isConnected ? anchor.getBoundingClientRect().top - top : 0;
+    if (Math.abs(d) > 4) scroller.scrollBy(0, d);
+  };
+  const ac = new AbortController();
+  const timers = [100, 300, 700, 1500, 3000].map((t) => setTimeout(restore, t));
+  const stop = () => {
+    ac.abort();
+    timers.forEach(clearTimeout);
+  };
+  addEventListener('resize', restore, { signal: ac.signal });
+  for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart']) addEventListener(type, stop, { capture: true, passive: true, signal: ac.signal });
+  setTimeout(stop, ms);
+  return stop;
+}
+
 /** Smoothly scroll a message into view and flash it so the eye finds it. */
 export function reveal(el) {
   el.scrollIntoView({ block: 'start', behavior: 'smooth' });

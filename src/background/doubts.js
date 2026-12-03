@@ -1,46 +1,48 @@
-// Background side of the doubts chat: one side chat per lesson, opened beside the lesson window,
-// remembered across restarts, with one-click switching both ways.
+// Background side of the doubts chat: one doubts chat per lesson, in its own full-size window (the lesson
+// window is never resized or minimised), remembered across restarts, with one-click switching both ways.
 //
 // ccpDoubtLinks: { [lessonConv]: { title, doubtConv, lessonTabId, doubtTabId, doubtWindowId, awaitingTab, count, updatedAt } }
 //
 // Safety rule (same as the code-helper chat): a doubt is only typed into a tab that shows this lesson's doubts
 // chat, or a fresh /new page before that chat has an address. A doubts window you have since used for another
-// chat is never written to; a new side window opens instead. The doubts chat's address is recorded only from the
+// chat is never written to; a new doubts window opens instead. The doubts chat's address is recorded only from the
 // tab that was just handed the first doubt (awaitingTab), never re-bound once known, and never another
 // lesson's or doubts chat's address (src/prep/helper-rules.js).
 import { doubtMessage } from '../prep/doubt-message.js';
+import { openState, showState } from '../prep/doubt-window.js';
 import { acceptsDelivery, mayAdopt } from '../prep/helper-rules.js';
 import { conversationPath, routeOf } from '../tools/route.js';
-import { linkStore, liveTab, waitForPage, listen, pathOf } from './common.js';
+import { linkStore, liveTab, waitForPage, listen, pathOf, openingSide } from './common.js';
 
 const KEY = 'ccpDoubtLinks';
-const SIDE_SHARE = 0.4; // doubts window: right 40% of the lesson window's area
-const MIN_SIDE = 420;
 
 const { load: links, update } = linkStore(KEY);
 
 /** Is the tab still showing this lesson's doubts chat? Before its address is known, only a /new page. */
 const onDoubtChat = (tab, link, lesson) => acceptsDelivery(routeOf(pathOf(tab)), { helperConv: link.doubtConv }, lesson);
 
-async function focusTab(tab) {
+/** A window's state, or undefined when the window is gone. */
+const windowState = async (id) => (id == null ? undefined : (await chrome.windows.get(id).catch(() => null))?.state);
+
+/** Bring a chat's window to the front, full size like the other chat's: never minimised or part-width. */
+async function show(tab, otherWindowId) {
+  const state = showState(await windowState(tab.windowId), await windowState(otherWindowId));
+  if (state) {
+    // A resize makes claude.ai jump to the last message: the page holds its reading position first.
+    await chrome.tabs.sendMessage(tab.id, { type: 'doubt:hold' }).catch(() => {});
+    await chrome.windows.update(tab.windowId, { state }).catch(() => {});
+  }
   await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
   await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
 }
 
-/** Open the doubts window to the right of the lesson window, shrinking the lesson to the left part. */
-async function openSide(lessonWindowId, url) {
-  let b = null;
-  try {
-    b = await chrome.windows.get(lessonWindowId);
-  } catch {}
-  if (!b || b.state === 'minimized') return chrome.windows.create({ url, type: 'popup', width: 520, height: 900, focused: true });
-  if (b.state === 'maximized' || b.state === 'fullscreen') {
-    await chrome.windows.update(lessonWindowId, { state: 'normal' }).catch(() => {});
-  }
-  const side = Math.max(MIN_SIDE, Math.round(b.width * SIDE_SHARE));
-  const main = Math.max(480, b.width - side);
-  await chrome.windows.update(lessonWindowId, { left: b.left, top: b.top, width: main, height: b.height }).catch(() => {});
-  return chrome.windows.create({ url, type: 'popup', left: b.left + main, top: b.top, width: side, height: b.height, focused: true });
+/** Open a chat full size in its own window. The window it was opened from is left exactly as it is. */
+async function openWindow(fromWindowId, url) {
+  const state = openState(await windowState(fromWindowId));
+  // A browser may refuse or ignore a state on create: the window is sized right after instead.
+  const win = await chrome.windows.create({ url, focused: true, state }).catch(() => chrome.windows.create({ url, focused: true }));
+  if (win.state !== state) await chrome.windows.update(win.id, { state }).catch(() => {});
+  return win;
 }
 
 
@@ -53,27 +55,38 @@ async function ask(msg, sender) {
     l.lessonTabId = sender.tab?.id ?? l.lessonTabId;
     return { ...l };
   });
-  const first = !link.doubtConv;
   let tab = await liveTab(link.doubtTabId);
+  // The page's address report can be lost: ask the tab that got the first doubt which chat it created, or every doubt opened a new window.
+  const conv = tab && !link.doubtConv && link.awaitingTab === tab.id ? (await chrome.tabs.sendMessage(tab.id, { type: 'doubt:created' }).catch(() => null))?.conv : null;
+  if (conv && (await setConv({ conv }, { tab })).ok) link.doubtConv = conv;
+  const first = !link.doubtConv;
   // A doubts window you have since used for another chat is left alone: a fresh one opens instead.
   if (tab && !onDoubtChat(tab, link, lesson)) tab = null;
   let windowId = link.doubtWindowId;
-  if (!tab) {
+  const remember = (t) =>
+    update((all) => {
+      const l = (all[lesson] ??= { count: 0 });
+      l.doubtTabId = t.id;
+      l.doubtWindowId = windowId;
+      l.updatedAt = Date.now();
+      if (!l.doubtConv) l.awaitingTab = t.id;
+    });
+  if (tab) await remember(tab);
+  else {
     const url = link.doubtConv ? `https://claude.ai${conversationPath(link.doubtConv)}` : 'https://claude.ai/new';
-    const win = await openSide(sender.tab.windowId, url);
-    tab = win.tabs?.[0];
-    windowId = win.id;
+    tab = await openingSide(
+      (async () => {
+        const win = await openWindow(sender.tab.windowId, url);
+        windowId = win.id;
+        const t = win.tabs?.[0];
+        if (t) await remember(t);
+        return t;
+      })(),
+    );
     if (!tab) return { ok: false, error: 'Could not open the doubts window.' };
   }
-  await update((all) => {
-    const l = (all[lesson] ??= { count: 0 });
-    l.doubtTabId = tab.id;
-    l.doubtWindowId = windowId;
-    l.updatedAt = Date.now();
-    if (!l.doubtConv) l.awaitingTab = tab.id;
-  });
   if (!(await waitForPage(tab.id))) return { ok: false, error: 'The doubts chat did not load. Is the extension allowed on claude.ai?' };
-  await focusTab(tab);
+  await show(tab, sender.tab.windowId);
   let res;
   try {
     const text = doubtMessage({ quote: msg.quote, question: msg.question, lessonTitle: link.title, first });
@@ -123,9 +136,9 @@ async function switchTo(msg, sender) {
     const link = (await links())[msg.conv];
     if (!link) return { ok: false };
     const tab = await liveTab(link.doubtTabId);
-    if (tab && onDoubtChat(tab, link, msg.conv)) return focusTab(tab).then(() => ({ ok: true }));
+    if (tab && onDoubtChat(tab, link, msg.conv)) return show(tab, sender.tab?.windowId).then(() => ({ ok: true }));
     if (!link.doubtConv) return { ok: false };
-    const win = await openSide(sender.tab.windowId, `https://claude.ai${conversationPath(link.doubtConv)}`);
+    const win = await openWindow(sender.tab.windowId, `https://claude.ai${conversationPath(link.doubtConv)}`);
     await update((all) => {
       if (!all[msg.conv]) return;
       all[msg.conv].doubtTabId = win.tabs?.[0]?.id;
@@ -137,9 +150,10 @@ async function switchTo(msg, sender) {
   if (!entry) return { ok: false };
   const [lesson, link] = entry;
   const tab = await liveTab(link.lessonTabId);
-  if (tab) return focusTab(tab).then(() => ({ ok: true }));
-  const t = await chrome.tabs.create({ url: `https://claude.ai${conversationPath(lesson)}` });
-  await update((all) => void (all[lesson] && (all[lesson].lessonTabId = t.id)));
+  if (tab) return show(tab, sender.tab?.windowId).then(() => ({ ok: true }));
+  // The lesson was closed: it comes back in its own window too, not as a tab of the doubts window.
+  const win = await openWindow(sender.tab?.windowId, `https://claude.ai${conversationPath(lesson)}`);
+  await update((all) => void (all[lesson] && (all[lesson].lessonTabId = win.tabs?.[0]?.id)));
   return { ok: true };
 }
 

@@ -29960,6 +29960,7 @@ ${this.contextFor(e.file, e.line)}`
       'div.ProseMirror[contenteditable="true"]',
       'div[contenteditable="true"][role="textbox"]',
       '[contenteditable="true"]',
+      '[contenteditable]:not([contenteditable="false"])',
       "textarea",
     ],
     dk = [
@@ -30095,13 +30096,22 @@ ${this.contextFor(e.file, e.line)}`
       c = (o) => /\bTODO\b|YOUR TASK|your code here|\/\/\s*\d+\.\s|throw new UnsupportedOperationException/i.test(o.text);
     return a.findLast(c) ?? a.findLast((o) => Fo(o.text).length) ?? r[r.length - 1];
   }
+  // A minimised or background window can lay the page out at 0x0 (Firefox): the box and Send still exist, so fall
+  // back to the last one in the DOM rather than reporting "no message box".
+  function sizeless(sel) {
+    let n = [...document.querySelectorAll(sel)].filter((s) => !xb(s));
+    return n[n.length - 1] ?? null;
+  }
   function Ms() {
-    return yb(hk, () => !0);
+    return yb(hk, () => !0) ?? sizeless('div.ProseMirror[contenteditable]:not([contenteditable="false"]), div[contenteditable]:not([contenteditable="false"])[role="textbox"]');
   }
   function pk() {
-    return yb(dk, () => !0);
+    return yb(dk, () => !0) ?? sizeless('button[aria-label="Send message"]');
   }
   var mk = (i) => new Promise((e) => setTimeout(e, i));
+  function sideChat() {
+    return chrome.runtime.sendMessage({ type: "side:role" }).then((r) => !!r?.side, () => !1);
+  }
   async function ei(i) {
     let e = Ms();
     if (!e)
@@ -30139,6 +30149,23 @@ ${this.contextFor(e.file, e.line)}`
           cancelable: !0,
         }),
       ) && document.execCommand("insertText", !1, r));
+    // A page that cannot take focus (minimised window) can drop both: write the lines, ProseMirror reads them back.
+    // Compare with whitespace folded: contenteditable turns runs of spaces into &nbsp;.
+    let fold = (s) => s.replace(/\s+/g, " "),
+      landed = () => fold(e.textContent).includes(probe),
+      probe = fold((i.split("\n").find((l) => l.trim()) ?? "").trim()).slice(0, 24);
+    if (!probe || landed()) return;
+    for (let line of r.split("\n")) {
+      let p = document.createElement("p");
+      line ? (p.textContent = line) : p.append(document.createElement("br"));
+      e.append(p);
+    }
+    e.dispatchEvent(new InputEvent("input", { bubbles: !0, inputType: "insertText" }));
+    await mk(50);
+    if (!landed())
+      throw new Error(
+        "Couldn't type into Claude's message box. Nothing was sent. Open that Claude window, then try again.",
+      );
   }
   async function aa() {
     for (let i = 0; i < 20; i += 1) {
@@ -33595,7 +33622,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             "resize",
             ni(() => this.updateDock(), 150),
           ),
-          this.prefs.panelOpen
+          // Not in a side chat (doubts, code helper): there it covered Claude's answer.
+          this.prefs.panelOpen && !(await sideChat())
             ? await this.openPanel({ focus: !1 })
             : (this.launch.hidden = !1),
           this.checkSuggestion());
@@ -36018,6 +36046,7 @@ ${u}
       startTools({
         insert: ei,
         send: aa,
+        findComposer: Ms,
         runner: cd,
         get workspace() {
           return i;

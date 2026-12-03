@@ -88,6 +88,13 @@ await check('inline ask: the question went to a separate, minimised helper chat 
     return w?.state;
   });
   assert(state === 'minimized', `helper window state ${state}`);
+  // The workspace is open in the lesson, and that choice is remembered, but it must not open itself in the helper chat.
+  const wsOpen = await helperPage.evaluate(() => {
+    const p = document.getElementById('claude-java-ide-host')?.shadowRoot?.getElementById('panel');
+    return { panel: !!p && !p.hidden, docked: document.documentElement.hasAttribute('data-cx-docked') };
+  });
+  assert(!wsOpen.panel && !wsOpen.docked, `workspace opened in the helper chat: ${JSON.stringify(wsOpen)}`);
+  assert(await ws.locator('#panel').isVisible(), 'workspace closed in the lesson');
 });
 
 await check('inline ask: a follow-up reuses the helper chat, no intro, answer appended in the same card', async () => {
@@ -102,6 +109,25 @@ await check('inline ask: a follow-up reuses the helper chat, no intro, answer ap
   assert(!(await page.evaluate(() => window.__sent ?? [])).length, 'lesson chat got the follow-up');
   const leftovers = await sw.evaluate(async () => Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith('ccpHelperReply:')));
   assert(!leftovers.length, `reply keys left behind: ${leftovers}`);
+});
+
+await check('inline ask: a zero-size message box (minimised Firefox window) still gets the question and Send', async () => {
+  const card = ws.locator('.ia-card');
+  // Firefox can lay a minimised page out at 0x0: the box and Send exist but have no size.
+  const hide = await helperPage.addStyleTag({ content: '.ProseMirror, [aria-label="Send message"] { flex: none !important; width: 0 !important; height: 0 !important; min-height: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important; }' });
+  try {
+    await card.locator('.ia-foot input').fill('Is the sum an int or a long?');
+    await card.locator('.ia-foot input').press('Enter');
+    const sentNow = () => helperPage.evaluate(() => window.__sent);
+    await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(2).waitFor({ timeout: 30000 }).catch(async (e) => {
+      throw new Error(`${e.message.split('\n')[0]}\n status: ${await card.locator('.ia-status').last().innerText()}\n sent: ${JSON.stringify(await sentNow())}`);
+    });
+    const sent = await sentNow();
+    assert(sent.length === 3 && /Question: Is the sum an int or a long\?\s*$/.test(sent[2]), JSON.stringify(sent));
+    assert(!/\bnull\b/.test(await card.locator('.ia-status').last().innerText()), 'status shows "null"');
+  } finally {
+    await hide.evaluate((el) => el.remove());
+  }
 });
 
 await check('inline ask: the card stays on screen as answers grow, drags by its header, and cannot be dragged off screen', async () => {
@@ -245,7 +271,7 @@ await check('selection popup: lenses and Save; passage shows in Saved; study exp
   assert(rows[0] === '#separator:comma' && rows.some((r) => /claude-chat-plus passage/.test(r)), rows.slice(0, 5).join('\n'));
 });
 
-await check('plan: Alt+Shift+L opens it, companion progress is adopted, search keeps focus, Learn fills the box without sending, a grade schedules and counts', async () => {
+await check('plan: Alt+Shift+L opens it, v1 progress is migrated, next lesson on Today, Roadmap search keeps focus, a session prompt is inserted not sent, recorded evidence schedules and counts', async () => {
   // progress left by the bolted-on companion script (same add-on, its own key)
   await sw.evaluate(async () => {
     await chrome.storage.local.remove('ccpPlan');
@@ -258,9 +284,14 @@ await check('plan: Alt+Shift+L opens it, companion progress is adopted, search k
   const planTab = tools.getByRole('tab', { name: 'Plan', exact: true });
   await planTab.waitFor({ timeout: 3000 });
   assert((await planTab.getAttribute('aria-selected')) === 'true', 'Plan tab not selected');
-  await tools.getByRole('tab', { name: 'Topics' }).click();
+  await tools.getByRole('tab', { name: 'Today', exact: true }).click();
+  const next = tools.locator('.pl-next');
+  await next.waitFor({ timeout: 3000 });
+  assert(/Java Essentials/.test(await next.innerText()) && (await next.getByRole('button', { name: 'Start with Claude' }).count()) === 1, `Today: ${await next.innerText()}`);
+  assert((await tools.locator('.pl-step').count()) === 4 && /Current/.test(await tools.locator('.pl-step.cur').innerText()), 'learning path missing');
+  await tools.getByRole('tab', { name: 'Roadmap' }).click();
   const row = tools.locator('.plan-topic[data-topic="classes"]');
-  assert(/Developing/.test(await row.innerText()), `companion progress not adopted: ${await row.innerText()}`);
+  assert(/Developing \(earlier\)/.test(await row.innerText()), `companion progress not adopted as an earlier self-grade: ${await row.innerText()}`);
   const search = tools.locator('input[aria-label="Find a topic"]');
   await search.click();
   await page.keyboard.type('inject', { delay: 40 });
@@ -270,18 +301,30 @@ await check('plan: Alt+Shift+L opens it, companion progress is adopted, search k
   await tools.locator('.plan-topic .pname').first().click();
   await page.screenshot({ path: path.join(shots, 'plan-topic.png') });
   const sentBefore = (await page.evaluate(() => window.__sent ?? [])).length;
-  await tools.getByRole('button', { name: 'Learn', exact: true }).click();
+  // a draft already in the message box is kept: the prompt goes after it
+  await page.evaluate(() => (document.querySelector('.ProseMirror').textContent = 'my draft'));
+  await tools.locator('button[data-mode="understand"]').click();
   await page.waitForTimeout(400);
   const box = await page.locator('.ProseMirror').innerText();
-  assert(/SESSION MODE: Focused micro-lesson/.test(box) && /Topic: Composition & constructor injection/.test(box), box.slice(0, 300));
+  assert(/^my draft/.test(box) && /<lesson>/.test(box) && /Topic: Composition & constructor injection/.test(box) && /Mode: Understand/.test(box) && /Begin with the first question only\./.test(box), box.slice(0, 400));
   assert((await page.evaluate(() => window.__sent ?? [])).length === sentBefore, 'the prompt was sent; it should only be inserted');
   await page.evaluate(() => (document.querySelector('.ProseMirror').textContent = ''));
-  await tools.getByRole('button', { name: 'Got it', exact: true }).click();
+  // the record form is open for the session just started
+  const record = tools.locator('.pl-record');
+  assert((await record.getAttribute('open')) !== null, 'record form did not open after starting a session');
+  await record.getByLabel('I wrote the code without looking').check();
+  await record.getByLabel('Mistake', { exact: true }).fill('injected a concrete class instead of the interface');
+  await record.getByRole('button', { name: 'Save session' }).click();
   await page.waitForTimeout(600);
   const { ccpPlan, ccpEvidence } = await sw.evaluate(() => chrome.storage.local.get(['ccpPlan', 'ccpEvidence']));
-  assert(ccpPlan?.topicState?.composition?.stage === 1 && ccpPlan.topicState.composition.dueAt > Date.now(), JSON.stringify(ccpPlan?.topicState?.composition));
-  assert(ccpPlan.topicState.classes?.stage === 2 && ccpPlan.dailyMinutes === 60, 'adopted companion progress was not kept when saving');
-  assert((ccpEvidence ?? []).some((e) => e.concept === 'composition' && e.kind === 'review-right'), 'grade did not reach the concept map');
+  const comp = ccpPlan?.topicState?.composition;
+  assert(comp?.mastery === 3 && comp.evidence?.reconstruct === true && comp.dueAt > Date.now() && comp.mistakes?.[0]?.cat === 'syntax' && /concrete class/.test(comp.mistakes[0].note), JSON.stringify(comp));
+  assert(ccpPlan.version === 2 && ccpPlan.topicState.classes?.stage === 2 && ccpPlan.topicState.classes.mastery === 0 && ccpPlan.dailyMinutes === 60, 'migrated v1 progress was not kept when saving');
+  assert((ccpEvidence ?? []).some((e) => e.concept === 'composition' && e.kind === 'review-right'), 'evidence did not reach the concept map');
+  assert(/Apply/.test(await tools.locator('.pl-ladder').innerText()) && (await tools.locator('.pl-rung.on').count()) === 3, 'mastery ladder not updated');
+  assert(/Saved: Apply · next review in 4 days/.test(await record.innerText()), 'saved summary missing');
+  const inPanel = await page.evaluate(() => !!document.querySelector('#ccp-tools-host').shadowRoot.activeElement);
+  assert(inPanel, 'focus fell out of the panel after saving');
   await page.keyboard.press('Escape');
 });
 
@@ -301,11 +344,11 @@ await check('keyboard: arrows move between panel tabs, focus stays on the presse
   assert((await planTab.getAttribute('tabindex')) === '-1', 'unselected tab is still in the Tab order');
   await page.keyboard.press('ArrowLeft');
   await page.waitForTimeout(300);
-  const topics = tools.getByRole('tab', { name: 'Topics' });
+  const topics = tools.getByRole('tab', { name: 'Roadmap' });
   await topics.focus();
   await page.keyboard.press('Enter');
   await page.waitForTimeout(400);
-  assert((await activeIn()) === 'Topics|true', `focus after pressing a chip: ${await activeIn()}`);
+  assert((await activeIn()) === 'Roadmap|true', `focus after pressing a chip: ${await activeIn()}`);
   await tools.locator('#ccp-tab-bookmarks').click();
   const items = tools.locator('.bm');
   await items.first().waitFor({ timeout: 3000 });

@@ -292,8 +292,9 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
         status.className = `ia-status${error ? ' err' : ''}`;
         if (error) status.setAttribute('role', 'alert');
         const note = h('span', {}, error ? `${error} ` : '');
+        // replaceChildren (unlike h) would print a null child as the text "null".
         status.replaceChildren(
-          error ? null : h('span', { class: 'ia-sr' }, 'Answer ready. '),
+          ...(error ? [] : [h('span', { class: 'ia-sr' }, 'Answer ready. ')]),
           note,
           h(
             'span',

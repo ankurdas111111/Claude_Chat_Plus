@@ -11,6 +11,7 @@ const MAX_MS = 5 * 60 * 1000;
 const BUSY_MS = 3 * 60 * 1000; // longest wait for the previous answer before a new question is typed
 const WRITE_EVERY_MS = 300; // streaming updates to the workspace, at most ~3 a second
 const COMPOSER = 'div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"]';
+const COMPOSER_MS = 30000;
 
 // The answer is kept per chat address: if this window is moved to another chat (the lesson, say), that
 // chat is asked about afresh instead of inheriting "helper". A page with no address yet (/new) is always
@@ -55,9 +56,6 @@ function whenTrue(test, ms, observeOptions) {
   });
 }
 
-/** Resolve with the element once `selector` matches (or null after `ms`). */
-const whenPresent = (selector, ms) => whenTrue(() => document.querySelector(selector), ms, { childList: true, subtree: true });
-
 /**
  * Resolve true once Claude is not writing an answer (or false after `ms`). Streaming ends when the flag flips
  * or its element goes away, so only attribute changes and removals are re-checked (not every added node).
@@ -75,6 +73,7 @@ const whenIdle = (ms) =>
  * questions reopen this chat. Only the first address seen after Send counts; the background also checks it.
  */
 let pendingFirst = null; // runs the check now (isHelperTab may ask before the observer has fired)
+let createdConv = null; // the chat this page created for a first question (helper:created)
 function reportNewChat(lesson, convAtSend) {
   let reported = null;
   const report = (conv) => chrome.runtime.sendMessage({ type: 'helper:conv', lesson, conv }).catch(() => {});
@@ -91,6 +90,7 @@ function reportNewChat(lesson, convAtSend) {
     if (!conv || conv === convAtSend) return;
     stop();
     reported = conv;
+    createdConv = conv;
     markHelper(conv);
     report(conv);
   };
@@ -109,7 +109,9 @@ function streamReply(id, before, onDone) {
   let lastWrite = 0;
   let quiet = null;
   const started = Date.now();
-  const root = document.querySelector('main') ?? document.body;
+  // The whole body: a first question moves /new to /chat/<id>, and claude.ai can swap <main> on the way,
+  // which left an observer on the old <main> waiting for an answer that never came.
+  const root = document.body;
   const finish = (value) => {
     obs.disconnect();
     clearTimeout(quiet);
@@ -149,11 +151,18 @@ function streamReply(id, before, onDone) {
 
 export function startHelperTab(api) {
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === 'helper:created') {
+      pendingFirst?.();
+      reply({ conv: createdConv });
+      return false;
+    }
     if (msg?.type !== 'helper:deliver') return false;
     (async () => {
       markHelper(conversationId());
-      await whenPresent(COMPOSER, 10000);
+      // A minimised window loads slowly (throttled): wait for the same box insert() will type into.
+      const box = await whenTrue(() => api.findComposer?.() ?? document.querySelector(COMPOSER), COMPOSER_MS, { childList: true, subtree: true });
       if (/^\/login/.test(location.pathname)) return { ok: false, error: 'The helper chat is asking you to sign in to claude.ai. Sign in there (Show helper chat), then ask again.' };
+      if (!box) return { ok: false, noComposer: true, error: 'The helper chat\'s message box did not appear. Show helper chat, check it has loaded, then ask again.' };
       // Typing while Claude still answers the previous question leaves the text stuck in the box (Send is
       // off), and the next question would be sent glued to it: wait for the answer to finish first.
       if (!(await whenIdle(BUSY_MS))) return { ok: false, error: 'Claude is still answering the previous question in the helper chat. Ask again when it finishes.' };
@@ -162,7 +171,11 @@ export function startHelperTab(api) {
       if (moved) return { ok: false, error: 'The helper window is showing a different chat now, so nothing was sent. Ask again to reopen the helper chat.' };
       const before = assistants().length;
       const conv = conversationId(); // before Send: a new chat gets its address when Send is pressed
-      await api.insert(msg.text);
+      try {
+        await api.insert(msg.text);
+      } catch (e) {
+        return { ok: false, noComposer: true, error: e?.message ?? String(e) };
+      }
       if (!(await api.send())) return { ok: false, error: 'The question is in the helper chat\'s message box, but Send was not available (Claude may still be answering an earlier question).' };
       // Only a first question (sent from /new, no known address) reports the chat it created.
       const onDone = msg.expectConv || conv ? null : reportNewChat(msg.lesson, conv);

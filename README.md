@@ -28,15 +28,18 @@ A Chrome extension (Manifest V3) that turns claude.ai into a place to learn Java
 - Levels (Novice → Principal), daily goal ring (50 XP), streak, accuracy today, 10 badges for real milestones, due-review nudge.
 
 **Doubts chat**
-- Select text in a lesson → **Ask in doubts chat** / **Explain** / **Quote here**. Each lesson gets ONE side chat (a second claude.ai window tiled beside it); every doubt from that lesson goes there with the quoted text. **Doubts → / ← Back to lesson** pill and <kbd>Alt+Shift+D</kbd> switch between them. Doubts count as evidence for the concept map.
+- Select text in a lesson → **Ask in doubts chat** / **Explain** / **Quote here**. Each lesson gets ONE doubts chat in its own window, full size like the lesson's (nothing is tiled, shrunk or minimised); every doubt from that lesson goes there with the quoted text. **Doubts → / ← Back to lesson** pill and <kbd>Alt+Shift+D</kbd> switch between the two windows. Doubts count as evidence for the concept map.
 
 **Study plan** (Plan tab, <kbd>Alt+Shift+L</kbd>)
-- 60 topics in four tracks: Java for LLD, Java for DSA (from C++), LLD foundations, Spring Boot (from Rails/Express), each with its prerequisites.
-- *Today* says what to do next: recall what is due first, otherwise the next topic that is not yet usable.
-- Each topic puts a tutor prompt in the message box (nothing is sent until you send it): *Learn* (one diagnostic question, then a stepwise lesson), *Recall* (one question from memory), *Apply* (a 10-15 minute task, no solution given), *Compare*, and *From C++* / *From Rails / Express*. The prompts tell Claude to wait for your attempt and not to give the answer first.
-- After Claude checks you, grade it honestly (*Forgot · Hard · Got it · Easy*): that schedules the next review (1, 2, 4, 8… days) and counts as review evidence on the concept map for the concepts the topic trains. A memory cue per topic is sent with the next prompt.
-- *Copy update for Claude Project* gives a Markdown snapshot for a Claude Project's learning-state file. Plan progress is part of the Progress backup.
-- Merged from the standalone *Claude Learning Companion* 1.0.0; progress saved by its script (`ccpLearningCompanionV1`) is picked up the first time the Plan tab opens.
+The extension is the learning coordinator (what to learn next, which prerequisite is missing, what to revise, when to progress); Claude is the teacher (how to explain, adapt, review and generate exercises). No API key, no server: prompts go into Claude's message box and nothing is sent until you send it.
+- **Path**: *1 Java Essentials* (12 topics: just enough Java for DSA and LLD) → *2 Java DSA* (15, from C++) → *3 LLD* (12) → *4 Spring Boot* (14, from plain Java). A track opens when 75% of the previous one is shown at Reproduce (or once you practise in it; any topic can still be opened). Streams, concurrency, static/final, comparators in depth and other Java topics are in *Later*: deferred, not deleted, and they appear as a prerequisite when an exercise first needs them.
+- **Today**: the next best session with the reason, filled to your daily minutes by a small, explainable rule order: missing prerequisite → overdue review → repeated mistake → next lesson → transfer exercise. *Start with Claude* inserts the session prompt.
+- **Learn** (one topic): seven modes (*Understand* runs the seven-step adaptive micro-lesson: diagnose, explain, demonstrate, trace, reconstruct, transfer, consolidate; *Diagnose*, *Trace*, *Reconstruct*, *Transfer*, *From C++* / *From Rails / Express*, *Design*), the C++ → Java table and differences for that topic, a syntax card (syntax · purpose · C++ · usage · common mistake), and the mistakes Claude will test.
+- **Prompts** are compact XML sections (role, learner, lesson, cpp_to_java, capstone, stage, method, rules): only the topic's goal, its *unmet* prerequisites and mistakes from *related* topics, never the whole curriculum. Rules: don't teach what I already know; one targeted hint, never the answer early; one question per message; code review is "reviewed, not compiled".
+- **Record a session** (learner-confirmed, nothing is scraped from Claude's replies): what you showed (explained · traced · reconstructed · transferred), hints (none · one · several), could not recall, and mistakes by category (syntax, language understanding, API selection, DSA reasoning, OOP design, framework). Mastery is *Understand → Reproduce → Apply → Transfer*, only from what you showed. Next review: forgot or several hints 1 day · one hint 2 · independent reconstruction 4 · independent transfer 8, then doubling (heuristics, tune them to your retention).
+- **Review**: due topics, repeated mistakes (same category twice in three weeks), weak topics. **Progress**: the path, mastery counts, mistakes by category, recent sessions, and the **Wallet & Payment Ledger** capstone (8 milestones from a Wallet class to a transactional Spring service; *Build with Claude*, *Mark built*).
+- *Copy update for Claude Project* gives a Markdown snapshot for a Claude Project's learning-state file. Plan progress is part of the Progress backup; old backups import.
+- Upgrading keeps every topic, note, attempt and review date (`ccpPlan` version 1 → 2, idempotent). Version-1 self-grades (*Introduced … Durable*) are shown as an earlier record, never as demonstrated mastery; one that was *Usable* counts as a met prerequisite and gets a quick *Diagnose* check instead of a full lesson. Progress saved by the standalone *Claude Learning Companion* script (`ccpLearningCompanionV1`) is picked up the first time the Plan tab opens.
 
 **Syntax drills** (Plan tab → *Drills*; today's set is also on *Today*)
 - You type Java from memory in a plain box (no completion). **Check** compiles your answer with the local Java runner and runs a hidden check: a compile error is shown on your own line number, a wrong result says what was expected.
@@ -113,6 +116,9 @@ Signed builds (rebuild with `node build.mjs --firefox --dev`, which must reprodu
 | 1.6.0 | `v1.6.0-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.6.0.xpi` | `63e65f868ae0dbdc6af1d50c7a3afaeb9d6a0b5bf99862fc047f08627c807100` |
 | 1.6.2 | `v1.6.2-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.6.2.xpi` | `00260062df6416910097fd7a5ccb30e84c42d54f8f80aee1ce1eaffcf162942d` |
 | 1.6.3 | `v1.6.3-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.6.3.xpi` | `f09e529a44493352d947c6730f4ecd66d7b0926ece762b99963e714722b10584` |
+| 1.7.0 | `v1.7.0-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.7.0.xpi` | `d148563c5e03304242177b9630eaced8524b120ed3e55ed7f9894b044c5566d6` |
+| 1.7.1 | `v1.7.1-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.7.1.xpi` | `ff69836039508a3de40982284be31272c9b2374ef847c771c50a8e5b63186589` |
+| 1.7.2 | `v1.7.2-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.7.2.xpi` | `7cb9b71046c2812a9167d1fe0e6a031927be818c56b928d2124ebe44910994f3` |
 
 ## Keyboard
 
