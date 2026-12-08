@@ -5,17 +5,19 @@ import { dockLayout } from '../../src/tools/dock.js';
 const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
 const launch = box(1774, 840, 210, 36);
 
-test('no reply box, or one that is hidden: buttons stay in the corner', () => {
+test('no reply box, or one that is hidden: buttons stay in the corner, in one row', () => {
   for (const composer of [null, box(0, 0, 0, 0)]) {
     const d = dockLayout({ composer, launch, vw: 2000, vh: 900 });
-    assert.deepEqual([d.lifted, d.dock, d.fabRight, d.fabBottom, d.rowLeft], [false, 16, 16, 62, 0]);
+    assert.deepEqual([d.lifted, d.dock, d.fabRight, d.fabBottom, d.rowLeft], [false, 16, 16 + 210 + 8, 16, 0]);
   }
+  const alone = dockLayout({ composer: null, launch: null, vw: 2000, vh: 900 });
+  assert.deepEqual([alone.fabRight, alone.fabBottom], [16, 16], 'workspace button hidden: the menu button takes the corner');
 });
 
 test('a narrow centred reply box does not reach the corner: nothing moves', () => {
   const d = dockLayout({ composer: box(640, 780, 720, 100), launch, vw: 2000, vh: 900 });
   assert.equal(d.lifted, false);
-  assert.equal(d.suggestBottom, 108);
+  assert.equal(d.suggestBottom, 62, 'a suggestion sits one line above the launcher row');
 });
 
 test('a full-width reply box: buttons sit on the line above it, side by side', () => {

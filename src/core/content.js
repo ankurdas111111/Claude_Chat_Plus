@@ -11,13 +11,15 @@ import { quizSubmitted, recordRunResult, recordReview, applyAssessment, recordCo
 import { parseAssessment, quizPrompt } from "../prep/concepts.js";
 import { createJavaView, javaViewSheet } from "../tools/java-view.js";
 import { createDesignView } from "../tools/design-view.js";
-import { listTurns, isStreaming } from "../tools/page.js";
+import { assistantTurns, isStreaming } from "../tools/page.js";
 import { conversationKey, isConversationPath } from "../tools/route.js";
-import { lookCss, paletteDark, normalizeLook, codeFontStack, READING_FONTS } from "../tools/look.js";
+import { lookWidthCss, lookCss, paletteDark, normalizeLook, codeFontStack, READING_FONTS } from "../tools/look.js";
 import { ensureFonts } from "../tools/fonts.js";
+import { syncWidth, widthStateNow } from "../tools/width.js";
 import { attachInlineAsk } from "../tools/inline-ask.js";
+import { explainCompileError, explainRuntimeError } from "../prep/java-errors.js";
 import { copyFor } from "../prep/browser-copy.js";
-import { mergeFromChat, applySnapshot, SNAPSHOT_PROMPT } from "../prep/collect.js";
+import { mergeFromChat, applySnapshot, snapshotPrompt, groupByExercise, pickExercise, matchSaved, splitTypes as collectTypes } from "../prep/collect.js";
 import { planBackups, addReference } from "../prep/collect-backup.js";
 import { LEARNING_KEY_PATTERN, isLearningKey, mergeLearningData, learningCount, validLearningValue, BACKUP_VERSION } from "../prep/backup.js";
   function m(i, e = {}, ...t) {
@@ -28028,27 +28030,33 @@ ${qe(s.code)}
 `)
     );
   }
+  // A ladder, least help first (Xiao et al., CHI 2024; Aleven et al. 2016): each step can be asked straight
+  // away, and the answer card offers the next one. `help`: it gives part of the answer away (counted as a hint).
   var qs = {
-    explain: {
-      label: "Explain simply",
-      ask: "Explain this error in simple terms.",
+    hint: {
+      label: "Hint",
+      ask: "Give me one small hint so I can fix it myself: where to look and what to think about. No code and no corrected line.",
+      help: !0,
     },
-    why: {
-      label: "Why it happens",
-      ask: "Explain why this error happens and what Java rule it comes from.",
+    explain: {
+      label: "Explain",
+      ask: "Explain in plain words what this error means here and why it happens: which Java rule it comes from. Don't show corrected code.",
+    },
+    example: {
+      label: "Example",
+      ask: "Show a tiny, different example (other names, not my code) with the same mistake and its correction, then say in one sentence how it maps to mine. Don't fix my code.",
+      help: !0,
     },
     fix: {
       label: "Smallest fix",
-      ask: "Show me the smallest possible correction, and explain it in one or two sentences.",
+      ask: "Show me the smallest possible correction to my code, and explain it in one or two sentences.",
+      help: !0,
     },
-    hint: {
-      label: "Just a hint",
-      ask: "Give me a hint so I can fix it myself. Don't show the corrected code.",
-    },
-    concept: {
-      label: "Teach the concept",
-      ask: "Teach me the Java concept behind this error with a tiny example.",
-    },
+  };
+  // Asked from the answer card once the ladder is done or skipped: the idea behind the error.
+  var hb0 = {
+    label: "Teach the concept",
+    ask: "Teach me the Java concept behind this error with a tiny example of my own to try.",
   };
   function hd(i, { diagnostic: e, file: t, contextLines: n }) {
     let s = qs[i] ?? qs.explain,
@@ -28428,11 +28436,7 @@ ${qe(s)}
           this.testBtn,
           this.inputBtn,
           m("span", { class: "sep" }),
-          j("\u21E3 Collect", {
-            class: "btn small ghost",
-            title: "Ask Claude for the complete code written so far; its reply loads here (one file per class) and compiles",
-            onClick: () => this.ctx.requestSnapshot(),
-          }),
+          this.buildCollectMenu(),
           this.buildMoreMenu(),
           m("span", { class: "spacer" }),
           m(
@@ -28575,12 +28579,45 @@ ${qe(s)}
             ),
           ));
       }
+      // ⇣ Collect = this exercise only; ▾ offers every exercise in the chat, each stored as its own exercise.
+      buildCollectMenu() {
+        let e = m("div", { class: "menu collect-menu", role: "menu", hidden: !0 }),
+          n = (o, a, l) =>
+            m("button", { type: "button", role: "menuitem", class: "menu-item", onClick: () => (this.hideMenu(e), l()) }, m("strong", {}, o), m("span", {}, a)),
+          t = m("button", {
+            type: "button",
+            class: "btn small ghost split",
+            title: "Collect this exercise, or every exercise in the chat",
+            "aria-label": "More ways to collect",
+            "aria-haspopup": "menu",
+            "aria-expanded": "false",
+            onClick: (o) => this.toggleMenu(e, o),
+          }, "▾");
+        (e.append(
+          n("This exercise", "Only the exercise you are working on; your own classes stay where they fit", () => this.ctx.requestSnapshot("current")),
+          n("All exercises, kept separate", "Every exercise in this chat, each saved as its own exercise with its own Main", () => this.ctx.requestSnapshot("all")),
+        ),
+          (this.collectMenu = e),
+          (e.cxToggle = t));
+        return m(
+          "div",
+          { class: "split-btn" },
+          j("⇣ Collect", {
+            class: "btn small ghost",
+            title: "Ask Claude for the complete code of this exercise; its reply loads here (one file per class) and compiles",
+            onClick: () => this.ctx.requestSnapshot("current"),
+          }),
+          t,
+          e,
+        );
+      }
       buildMoreMenu() {
         let e = m("div", { class: "menu more-menu", role: "menu", hidden: !0 }),
           t = m("button", {
             type: "button",
             class: "btn small ghost",
             title: "More: compare, snippets, format, wrap",
+            "aria-label": "More code actions",
             "aria-haspopup": "menu",
             "aria-expanded": "false",
             onClick: (o) => ((s.checked = this.ctx.prefs.wrapLines !== !1), (sg.checked = this.ctx.prefs.suggestTyping === !0), this.toggleMenu(e, o)),
@@ -28682,7 +28719,7 @@ ${qe(s)}
         this.hideMenu(this.submitMenu);
       }
       openMenu() {
-        return [this.submitMenu, this.moreMenu].find((e) => e && !e.hidden) ?? null;
+        return [this.submitMenu, this.moreMenu, this.collectMenu].find((e) => e && !e.hidden) ?? null;
       }
       toggleMenu(e, t) {
         if ((t?.stopPropagation(), !e.hidden)) return this.hideMenu(e);
@@ -28763,7 +28800,7 @@ ${qe(s)}
             ));
         }
         try {
-          attachInlineAsk({
+          this.inlineAsk = attachInlineAsk({
             host: this.editHost,
             output: this.bottomBody,
             editor: this.editor,
@@ -29376,9 +29413,16 @@ ${qe(s)}
               o = Object.entries(qs).map(([a, l]) =>
                 j(l.label, {
                   class: "btn tiny ghost",
-                  onClick: () => this.askAboutError(a, s),
+                  title: `${l.ask}${l.help ? " Counts as help." : ""} (Answered beside the error, not in the lesson chat.)`,
+                  onClick: (c) =>
+                    this.askAboutError(
+                      a,
+                      s,
+                      c.currentTarget.closest(".problem") ?? c.currentTarget,
+                    ),
                 }),
-              );
+              ),
+              p = explainCompileError(s.message);
             return m(
               "div",
               { class: `problem ${s.kind}` },
@@ -29394,10 +29438,15 @@ ${qe(s)}
                 ` ${r}`,
               ),
               m("pre", { class: "problem-msg" }, s.message),
+              p
+                ? m("p", { class: "problem-plain" }, m("b", {}, "In plain words: "), p)
+                : null,
               m(
                 "div",
-                { class: "problem-actions" },
+                { class: "problem-actions", role: "group", "aria-label": "Get help, least first" },
+                m("span", { class: "lbl", "aria-hidden": "true" }, "Help:"),
                 o,
+                m("span", { class: "sep", "aria-hidden": "true" }),
                 j("Save as mistake", {
                   class: "btn tiny ghost",
                   onClick: () => this.saveMistake(s),
@@ -29447,6 +29496,14 @@ ${qe(s)}
                 t.stderr,
               )
             : null,
+          t.stderr && explainRuntimeError(t.stderr)
+            ? m(
+                "p",
+                { class: "problem-plain" },
+                m("b", {}, "In plain words: "),
+                explainRuntimeError(t.stderr),
+              )
+            : null,
           s.length
             ? m(
                 "div",
@@ -29465,15 +29522,25 @@ ${qe(s)}
           t.exitCode !== 0 || t.timedOut
             ? m(
                 "div",
-                { class: "problem-actions" },
+                { class: "problem-actions", role: "group", "aria-label": "Get help, least first" },
+                m("span", { class: "lbl", "aria-hidden": "true" }, "Help:"),
                 Object.entries(qs)
-                  .slice(0, 4)
                   .map(([r, o]) =>
                     j(o.label, {
                       class: "btn tiny ghost",
-                      onClick: () => this.askAboutRuntime(r, t, s[0]),
+                      title: `${o.ask}${o.help ? " Counts as help." : ""} (Answered beside the output, not in the lesson chat.)`,
+                      onClick: (a) =>
+                        this.askAboutRuntime(
+                          r,
+                          t,
+                          s[0],
+                          a.currentTarget
+                            .closest(".output")
+                            ?.querySelector(".stderr") ?? a.currentTarget,
+                        ),
                     }),
                   ),
+                m("span", { class: "sep", "aria-hidden": "true" }),
                 j("Save as mistake", {
                   class: "btn tiny ghost",
                   onClick: () =>
@@ -29526,7 +29593,13 @@ ${qe(s)}
                     ? null
                     : j("Ask Claude why this fails", {
                         class: "btn tiny ghost",
-                        onClick: () => this.askAboutTest(t),
+                        title:
+                          "Answered beside the test, not in the lesson chat",
+                        onClick: (n) =>
+                          this.askAboutTest(
+                            t,
+                            n.currentTarget.closest(".test") ?? n.currentTarget,
+                          ),
                       }),
                 ),
               ),
@@ -29593,40 +29666,124 @@ ${qe(s)}
         let n = this.project.files.find((s) => s.name === e);
         return n && t ? hb(n.content, t, 3) : "";
       }
-      askAboutError(e, t) {
-        (this.ctx.countHint(e === "hint"),
-          this.ctx.submit(
-            hd(e, {
-              diagnostic: t,
-              file: t.file,
-              contextLines: this.contextFor(t.file, t.line),
-            }),
-            { kind: "error" },
-          ));
+      // Questions about an error go to the code-helper chat, answered in a card by the button (inline-ask.js);
+      // the lesson chat only if that card could not start.
+      askInCard(e, t, n) {
+        let k = Object.keys(qs),
+          step = (x) => ({
+            question: qs[x].ask,
+            label: qs[x].label,
+            help: !!qs[x].help,
+            // A hint or an explanation keeps any code Claude adds folded away (it would give the fix away).
+            hideCode: x === "hint" || x === "explain",
+          }),
+          s = step(qs[e] ? e : "explain");
+        return this.inlineAsk
+          ? (this.inlineAsk.askAbout(
+              { kind: "problem", ...t },
+              {
+                ...s,
+                more: [
+                  ...k.slice(k.indexOf(e) + 1).map(step),
+                  { question: hb0.ask, label: hb0.label, next: !0 },
+                ],
+                onHelp: () => this.ctx.countHint(!0),
+              },
+              n,
+            ),
+            !0)
+          : !1;
       }
-      askAboutRuntime(e, t, n) {
+      askAboutError(e, t, n) {
+        let s = this.contextFor(t.file, t.line);
+        (this.ctx.countHint(!!qs[e]?.help),
+          this.askInCard(
+            e,
+            {
+              tag: `${t.kind === "warning" ? "compiler warning" : "compiler error"}`,
+              lead: "The compiler reported this",
+              file: t.file ?? "",
+              line: t.line ?? 0,
+              problem: t.message,
+              code: s,
+            },
+            n,
+          ) ||
+            this.ctx.submit(
+              hd(e, { diagnostic: t, file: t.file, contextLines: s }),
+              { kind: "error" },
+            ));
+      }
+      askAboutRuntime(e, t, n, r) {
         let s = t.timedOut
-          ? `The program did not finish within ${this.ctx.prefs.runTimeoutSec ?? 10} seconds (possible infinite loop).`
-          : t.stderr
-              .split(
-                `
+            ? `The program did not finish within ${this.ctx.prefs.runTimeoutSec ?? 10} seconds (possible infinite loop).`
+            : t.stderr
+                .split(
+                  `
 `,
-              )
-              .slice(0, 8).join(`
-`);
-        (this.ctx.countHint(e === "hint"),
-          this.ctx.submit(
-            hd(e, {
-              diagnostic: { file: n?.file, line: n?.line, message: s },
-              file: n?.file,
-              contextLines: n ? this.contextFor(n.file, n.line) : "",
-            }),
-            { kind: "error" },
-          ));
+                )
+                .slice(0, 8).join(`
+`),
+          o = n ? this.contextFor(n.file, n.line) : "";
+        (this.ctx.countHint(!!qs[e]?.help),
+          this.askInCard(
+            e,
+            {
+              tag: t.timedOut ? "timed out" : "runtime error",
+              lead: t.timedOut ? "The runner reported this" : "My program failed with this",
+              file: n?.file ?? "",
+              line: n?.line ?? 0,
+              problem: s,
+              code: o,
+            },
+            r,
+          ) ||
+            this.ctx.submit(
+              hd(e, {
+                diagnostic: { file: n?.file, line: n?.line, message: s },
+                file: n?.file,
+                contextLines: o,
+              }),
+              { kind: "error" },
+            ));
       }
-      askAboutTest(e) {
-        let t = this.project.files.find((s) => ok(s, e.className)),
-          n = [
+      askAboutTest(e, r) {
+        let t = this.project.files.find((s) => ok(s, e.className));
+        if (
+          this.inlineAsk &&
+          (this.inlineAsk.askAbout(
+            {
+              kind: "problem",
+              tag: "failing test",
+              lead: `My test ${e.className} failed with this`,
+              file: t?.name ?? "",
+              line: 0,
+              problem: (e.stderr || e.stdout || "").trim().slice(0, 4e3),
+              files: [t, ...this.javaFiles().filter((s) => s !== t)]
+                .filter(Boolean)
+                .map((s) => ({ name: s.name, content: s.content.trim() })),
+            },
+            {
+              question:
+                "Help me understand why this test fails, without rewriting everything. Don't show corrected code.",
+              label: "Why this test fails",
+              hideCode: !0,
+              more: [
+                {
+                  question:
+                    "Show me the smallest change that makes this test pass, explained in one or two sentences.",
+                  label: "Smallest fix",
+                  help: !0,
+                },
+              ],
+              onHelp: () => this.ctx.countHint(!0),
+            },
+            r,
+          ),
+          !0)
+        )
+          return;
+        let n = [
             `My test ${e.className} fails. Help me understand why, without rewriting everything.`,
             `\`\`\`
 ${(e.stderr || e.stdout || "").trim()}
@@ -32962,8 +33119,8 @@ code, pre, kbd { font-family: var(--mono); }
 /* ---------- launcher and banner ---------- */
 .launch {
   position: fixed; right: 16px; bottom: var(--ccp-dock, 16px); pointer-events: auto;
-  display: inline-flex; align-items: center; gap: 8px;
-  padding: 9px 14px; border-radius: 999px; border: 1px solid var(--accent);
+  display: inline-flex; align-items: center; gap: 8px; height: 38px; box-sizing: border-box;
+  padding: 0 14px; border-radius: 999px; border: 1px solid var(--accent);
   background: var(--bg); color: #f2d7c9; font: 600 13px/1 var(--sans); cursor: pointer;
   box-shadow: 0 4px 16px rgba(0, 0, 0, .3);
 }
@@ -32990,6 +33147,7 @@ code, pre, kbd { font-family: var(--mono); }
 .hresize:hover, .hresize:focus-visible { background: var(--accent); opacity: .6; }
 .hdr { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 50px; padding: 6px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .titles { display: flex; flex-direction: column; min-width: 0; flex: 1 1 160px; }
+.titles .ex-pick { align-self: flex-start; max-width: 100%; margin: 2px 0; }
 .title { margin: 0; font-size: 14px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status.error { color: var(--error); }
@@ -33062,6 +33220,8 @@ code, pre, kbd { font-family: var(--mono); }
 .split-btn { position: relative; display: inline-flex; }
 .split-btn .btn.split { width: auto; height: auto; padding: 4px 7px; border-left: 1px solid rgba(255, 255, 255, .25); border-radius: 0 7px 7px 0; color: #fff; }
 .split-btn > .btn.primary:first-child { border-radius: 7px 0 0 7px; }
+.split-btn .btn.ghost.split { color: inherit; padding: 4px 6px; border-left: 1px solid rgba(127, 127, 127, .3); }
+.split-btn > .btn.ghost:first-child:not(:only-of-type) { border-radius: 7px 0 0 7px; }
 .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; width: 300px; padding: 6px; background: var(--bg-3); border: 1px solid var(--border-2); border-radius: 9px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
 .menu-item { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 7px 9px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; }
 .menu-item span { font-size: 11.5px; color: var(--muted); }
@@ -33114,7 +33274,11 @@ textarea.fallback { flex: 1; width: 100%; height: 100%; resize: none; border: 0;
 .kind.error { background: #5b2424; color: var(--error); }
 .kind.warning { background: #5b4a1d; color: var(--warn); }
 .problem-msg { margin: 4px 0; white-space: pre-wrap; font-size: 12px; color: var(--text); }
-.problem-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.problem-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.problem-actions .lbl { font-size: 11.5px; color: var(--muted); margin-right: 2px; }
+.problem-actions .sep { width: 1px; align-self: stretch; margin: 2px 4px; background: var(--border); }
+.problem-plain { margin: 2px 0 6px; padding-left: 8px; border-left: 2px solid var(--accent); font-size: 12.5px; line-height: 1.45; color: var(--text); max-width: 72ch; }
+.problem-plain b { font-weight: 600; color: var(--muted); }
 .run-status { margin: 0 0 6px; font: 12px var(--mono); }
 .run-status.ok { color: var(--ok); }
 .run-status.error { color: var(--error); }
@@ -33366,6 +33530,14 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             }),
           )),
           (this.title = m("h2", { class: "title", id: "title" }, "Workspace")),
+          (this.exerciseSelect = m("select", {
+            class: "select small ex-pick",
+            id: "exercisePick",
+            hidden: !0,
+            "aria-label": "Exercise in this chat",
+            title: "Exercises in this chat: each keeps its own files and Main",
+            onChange: () => this.openExercise(this.exerciseSelect.value),
+          })),
           (this.status = m("span", {
             class: "status",
             id: "status",
@@ -33458,7 +33630,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             m(
               "header",
               { class: "hdr" },
-              m("div", { class: "titles" }, this.title, this.status),
+              m("div", { class: "titles" }, this.title, this.exerciseSelect, this.status),
               m(
                 "div",
                 { class: "hdr-ctrls" },
@@ -33569,7 +33741,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           updateTitle: () => e.updateTitle(),
           importBlock: (t, n) => e.importBlock(t, n),
           collectFromChat: (t) => e.collectFromChat(t),
-          requestSnapshot: () => e.requestSnapshot(),
+          requestSnapshot: (t) => e.requestSnapshot(t),
           importFiles: (t) => e.importFiles(t),
           mistakes: () => e.views.review.mistakes,
           projectKey: () => e.key,
@@ -33636,8 +33808,12 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
       }
       async loadProject(e, { detect: t = !0 } = {}) {
         (await this.saveNow(!1), (this.conversationId = ji()));
-        let n = _b(this.conversationId, Xn(e || "(empty)")),
-          s = await Wb(n);
+        let n = _b(this.conversationId, Xn(e || "(empty)"));
+        await this.useProject(n, await Wb(n), e, { detect: t });
+      }
+      // Show the project stored under key n (s = its stored value or null for a new one from starter text e).
+      async useProject(n, s, e, { detect: t = !0 } = {}) {
+        (await this.saveNow(!1), (this.conversationId = ji()));
         ((this.project = ea(s, e, { language: this.prefs.language || "java" })),
           (this.project.runConfig = this.project.runConfig ?? {}),
           (this.key = n),
@@ -33652,31 +33828,41 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.updateTitle(),
           this.setStatus(s ? "Draft restored" : "New exercise"),
           this.watchSnapshot(),
-          this.prefs.autoCollect === !0 && this.collectFromChat(),
           s ||
             (t && (await this.views.exercise.detect({ interactive: !1 })),
             await this.saveNow(!1)));
+        (await this.refreshExercises(), this.prefs.autoCollect === !0 && this.collectFromChat());
       }
-      async requestSnapshot() {
+      // Files Claude has not seen: never taken from the chat (and not the untouched starter), or changed since.
+      ownFiles(e) {
+        let s = e.synced ?? {},
+          st = Object.fromEntries((e.starter ?? []).map((a) => [a.name, a.content]));
+        return planBackups({ files: e.files.filter((a) => a.name.endsWith(".java")), synced: s, incoming: e.files.map((a) => a.name) })
+          .filter((a) => s[a.name] != null || st[a.name] == null || st[a.name].trim() !== a.content.trim());
+      }
+      async requestSnapshot(scope = "current") {
         let e = this.project;
         if (!e) return;
+        let types = (e.starter ?? []).flatMap((a) => (a.name.endsWith(".java") ? collectTypes(a.content).map((l) => l.name) : []));
         try {
-          await ei(SNAPSHOT_PROMPT);
+          await ei(snapshotPrompt({ scope, title: e.meta?.title ?? "", types, own: this.ownFiles(e) }));
         } catch (n) {
           this.toast(n.message, "error", 7e3);
           return;
         }
         ((e.pendingSnapshot = {
           at: Date.now(),
-          assistants: listTurns().filter((n) => n.role === "assistant").length,
+          assistants: assistantTurns().length,
+          scope,
         }),
           this.changed("snapshot"),
           await this.saveNow(!1),
           this.watchSnapshot());
-        let t = await aa();
+        let t = await aa(),
+          what = scope === "all" ? "every exercise. Each one is saved as its own exercise" : "this exercise's full code. It loads here and compiles";
         this.toast(
           t
-            ? "Asked Claude for the full code. It loads here and compiles when the answer finishes."
+            ? `Asked Claude for ${what} when the answer finishes.`
             : "The request is in Claude's message box: press Send. The code loads here when Claude answers.",
           "ok",
           7e3,
@@ -33703,7 +33889,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
         }
         this.watchSnapshot();
         if (isStreaming()) return this.setStatus("Waiting for Claude to finish the full code\u2026");
-        let n = listTurns().filter((a) => a.role === "assistant");
+        let n = assistantTurns();
         if (n.length <= t.assistants) return this.setStatus("Waiting for Claude's full code\u2026");
         // Read the reply's own code blocks: Mi() drops blocks whose text appeared earlier in the chat,
         // and an unchanged class repeated in the full-code reply must still be loaded.
@@ -33720,34 +33906,43 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             text: (a.textContent ?? "").replace(/\s+$/, ""),
             language: [...a.classList].find((l) => l.startsWith("language-"))?.slice(9) ?? "",
           }));
+        let scope = t.scope ?? "current";
         if (((e.pendingSnapshot = null), !r.length)) {
           (this.changed("snapshot"), this.toast("Claude's reply had no code blocks. Press \u21E3 Collect to ask again.", "warn", 7e3));
           return;
         }
-        let o = applySnapshot(
-          r.map((a) => ({ text: a.text, language: a.language })),
-          e.files,
-        );
+        // Switching exercise while this runs would merge it into the other one: the picker waits (openExercise).
+        this.collecting = !0;
+        try {
+          await this.applyCollected(e, s, r, scope);
+        } finally {
+          this.collecting = !1;
+        }
+      }
+      async applyCollected(e, s, r, scope) {
+        let blocks = r.map((a) => ({ text: a.text, language: a.language })),
+          groups = scope === "all" ? groupByExercise(blocks) : [],
+          mine = groups.length ? pickExercise(groups, { title: e.meta?.title ?? "", files: e.files }) : -1,
+          others = groups.length ? await this.storeExercises(groups.filter((a, l) => l !== mine)) : null;
+        mine !== -1 && ((blocks = groups[mine].blocks), e.meta.title || (e.meta.title = groups[mine].title));
         let xm = [...s.querySelectorAll("pre code")].find((a) => /language-(mastery|json)/.test(a.className) || /"level"\s*:/.test(a.textContent ?? "")),
           xa = xm ? parseAssessment(xm.textContent) : [],
           xr = xa.length ? await applyAssessment(xa) : null,
-          xt = xr ? `Topics rated: ${xr.strong} strong, ${xr.ok} ok, ${xr.weak} weak (see the Java and LLD tabs)` : "";
-        if (!o.total) {
-          (this.changed("snapshot"), this.toast(xt || "No Java classes found in Claude's reply.", xt ? "ok" : "warn", 7e3));
+          xt = xr ? `Topics rated: ${xr.strong} strong, ${xr.ok} ok, ${xr.weak} weak (see the Java and LLD tabs)` : "",
+          xs = others ? `${others} ${mine === -1 ? "" : "other "}exercise${others === 1 ? "" : "s"} saved separately (pick one under the title)` : scope === "all" && !groups.length ? "Claude did not name the exercises, so everything loaded here" : "";
+        if (groups.length && mine === -1) {
+          // None of Claude's exercises is the one open here: it is left exactly as it was.
+          (this.changed("snapshot"), this.refreshExercises());
+          this.toast([xs || "Nothing was saved", "this exercise was left as it is", xt].filter(Boolean).join(" \xB7 "), "ok", 9e3);
           return;
         }
-        let kept = [],
-          synced = e.synced ?? {},
-          saveRef = (a, why) => {
-            let k = keepReference(e, a.name, why, a.content);
-            k && kept.push(k);
-          };
-        for (let a of planBackups({ files: e.files, synced, incoming: o.replaced })) saveRef(a, "before Collect");
-        for (let a of planBackups({ files: o.backups, synced, incoming: o.backups.map((h) => h.name).filter((h) => !o.replaced.includes(h)) })) saveRef(a, "before Collect");
-        for (let a of planBackups({ files: o.retired, synced, incoming: o.retired.map((h) => h.name) })) saveRef(a, "not in Claude's latest");
-        ((e.files = o.files),
-          (e.synced = Object.fromEntries(o.files.map((a) => [a.name, a.content]))),
-          this.changed("files"),
+        let { o, kept } = this.mergeCollected(e, blocks);
+        groups.length && this.refreshExercises();
+        if (!o.total) {
+          (this.changed("snapshot"), this.toast([xs, xt].filter(Boolean).join(" \xB7 ") || "No Java classes found in Claude's reply.", xs || xt ? "ok" : "warn", 7e3));
+          return;
+        }
+        (this.changed("files"),
           this.panel.hidden && (await this.openPanel({ focus: !1 })),
           this.openTab("code"),
           this.views.code.load(),
@@ -33758,7 +33953,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
               o.added.length ? `${o.added.length} new` : "",
               o.replaced.length ? `${o.replaced.length} updated` : "",
               o.trimmed.length ? `duplicate classes removed from ${o.trimmed.length}` : "",
-              o.retired.length ? `${o.retired.length} no longer used` : "",
+              o.retired.length ? `${o.retired.length} not used by this exercise (under References)` : "",
+              xs,
               xt,
             ].filter(Boolean).join(" \xB7 ") + (kept.length ? ` (your edits kept under References)` : ""),
             "ok",
@@ -33766,13 +33962,97 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           ),
           await this.views.code.run("compile"));
       }
+      // Load Claude's full code for one exercise into project e; whatever leaves the build is kept under References.
+      mergeCollected(e, blocks) {
+        let o = applySnapshot(blocks, e.files),
+          kept = [];
+        if (!o.total) return { o, kept };
+        let synced = e.synced ?? {},
+          saveRef = (a, why) => {
+            let k = keepReference(e, a.name, why, a.content);
+            k && kept.push(k);
+          };
+        for (let a of planBackups({ files: e.files, synced, incoming: o.replaced })) saveRef(a, "before Collect");
+        for (let a of planBackups({ files: o.backups, synced, incoming: o.backups.map((h) => h.name).filter((h) => !o.replaced.includes(h)) })) saveRef(a, "before Collect");
+        for (let a of planBackups({ files: o.retired, synced, incoming: o.retired.map((h) => h.name) })) saveRef(a, "not in Claude's latest");
+        ((e.files = o.files),
+          e.files.some((a) => a.name === e.active) || (e.active = e.files.find((a) => /\bstatic\s+void\s+main\s*\(/.test(a.content))?.name ?? e.files[0]?.name),
+          (e.synced = Object.fromEntries(o.files.map((a) => [a.name, a.content]))));
+        return { o, kept };
+      }
+      // This chat's saved exercises: [{ key, project }], oldest first.
+      async chatExercises() {
+        let e = `draft:${ji()}:`;
+        return (await Ub())
+          .filter((t) => t.key.startsWith(e))
+          .map(({ key: t, value: n }) => ({ key: t, project: ea(n, "") }))
+          .sort((t, n) => (t.project.createdAt ?? 0) - (n.project.createdAt ?? 0));
+      }
+      // Save each exercise of an all-exercises reply as its own project: the saved exercise whose title matches
+      // is updated (your edits go under References as usual), otherwise a new one is made.
+      async storeExercises(groups) {
+        let list = (await this.chatExercises()).filter((a) => a.key !== this.key),
+          now = Date.now(),
+          n = 0;
+        for (let [idx, g] of groups.entries()) {
+          let c = g.title.trim().toLowerCase(),
+            i = matchSaved(g, list.map((a) => ({ title: a.project.meta.title ?? "", files: a.project.files }))),
+            hit = i === -1 ? null : list.splice(i, 1)[0],
+            key = hit?.key ?? _b(ji(), Xn(`exercise:${c}`)),
+            p = hit?.project ?? { ...ea(null, "", { now: now + idx }), files: [], starter: [] },
+            { o } = this.mergeCollected(p, g.blocks);
+          if (!o.total) continue;
+          (p.meta.title || (p.meta.title = g.title),
+            p.starter.some((a) => a.content.trim()) || (p.starter = p.files.map((a) => ({ ...a }))),
+            hit || (p.collected = !0),
+            (await ua(key, p)) && (n += 1));
+        }
+        return n;
+      }
+      // Header picker for the exercises of this chat (hidden while there is only one).
+      async refreshExercises() {
+        let e = this.exerciseSelect;
+        if (!e || !this.project) return;
+        let t = await this.chatExercises();
+        this.otherStarters = new Set(t.filter((a) => a.key !== this.key).flatMap((a) => a.project.starter.map((l) => l.content.trim()).filter(Boolean)));
+        t.some((a) => a.key === this.key) || t.unshift({ key: this.key, project: this.project });
+        e.replaceChildren(
+          ...t.map((a) => new Option((a.key === this.key ? this.project : a.project).meta.title || a.project.files[0]?.name || "Untitled exercise", a.key)),
+        );
+        ((e.value = this.key), (e.hidden = t.length < 2));
+      }
+      async openExercise(e) {
+        if (!e || e === this.key) return;
+        // A compile or run still going would report into the other exercise: switch once it is done.
+        if (this.views.code.busy || this.collecting)
+          return (this.toast(`Wait for the ${this.collecting ? "collected code to load" : "compile or run to finish"}, then switch exercise.`, "warn"), this.refreshExercises());
+        let t = await Wb(e);
+        if (!t) return (this.toast("That exercise is no longer saved.", "warn"), this.refreshExercises());
+        await this.useProject(e, t, "", { detect: !1 });
+        this.toast(`Opened ${this.project.meta.title || "the exercise"}. Run uses its own Main.`, "ok");
+      }
+      // Blocks of the exercise open in the workspace: from the message that gave its starter code up to the
+      // message that starts another saved exercise of this chat. Null for an exercise that came from Collect all
+      // (its code is not in the visible chat).
+      exerciseBlocks() {
+        let e = Mi(),
+          t = (this.project?.starter ?? []).map((a) => a.content.trim()).filter(Boolean),
+          n = e.findIndex((a) => t.includes(a.text.trim()));
+        if (n === -1) return this.project?.collected ? null : e;
+        let first = (i) => (e[i].message ? e.findIndex((a) => a.message === e[i].message) : i),
+          o = this.otherStarters ?? new Set(),
+          next = e.findIndex((a, i) => i > n && !t.includes(a.text.trim()) && o.has(a.text.trim()));
+        return e.slice(first(n), next === -1 ? e.length : Math.max(first(next), n + 1));
+      }
       collectFromChat({ silent: e = !0 } = {}) {
         let t = this.project;
         if (!t || (t.language ?? "java") !== "java") return;
         if (document.querySelector('[data-is-streaming="true"]')) return;
+        let blocks = this.exerciseBlocks();
+        if (!blocks) return e || this.toast("This exercise came from Collect all exercises: press ⇣ Collect to refresh it.", "ok");
         let n = Object.fromEntries((t.starter ?? []).map((a) => [a.name, a.content])),
           s = mergeFromChat(
-            Mi().map((a) => ({ text: a.text, language: a.language })),
+            blocks.map((a) => ({ text: a.text, language: a.language })),
             t.files,
             t.synced ?? {},
             n,
@@ -34858,6 +35138,7 @@ ${t} [data-cx-sidebar] {
   display: none !important;
 }
 ${lookCss(i)}
+${lookWidthCss(i)}
 `;
   }
   var ya = "cx-code-toolbar",
@@ -35093,8 +35374,8 @@ button.primary { border-color: #c15f3c; color: #b4532f; font-weight: 600; }
       turns = document.querySelectorAll(nP),
       live = turns[turns.length - 1] ?? null;
     (Vk(),
-      (document.querySelector("main") ?? document.body)
-        .querySelectorAll("pre")
+      document
+        .querySelectorAll(document.querySelector("main") ? "main pre" : "pre")
         .forEach((n) => {
           try {
             let bar = n.previousElementSibling,
@@ -35624,7 +35905,7 @@ ${r}`
         try {
           if (
             (await ei(gP(i, t)),
-            quizSubmitted(i, t, listTurns().filter((xa) => xa.role === "assistant").length),
+            quizSubmitted(i, t, assistantTurns().length),
             x)
           ) {
             let w = await aa();
@@ -35699,31 +35980,31 @@ ${r}`
     wP = [
       {
         label: "Hint",
-        prompt: "Give me a hint for this, without revealing the full answer.",
+        prompt: "Give me one small hint, no code and not the answer. Then wait for me to try.",
       },
       {
         label: "Explain simpler",
-        prompt: "Explain that again more simply, with a small example.",
+        prompt: "Explain only that idea again, more simply, with a tiny example. Then ask me one question to check it and wait.",
       },
       {
         label: "Show example",
         prompt:
-          "Show me a short, complete Java example of this and walk through it line by line.",
+          "Show me one short Java example of the next idea, a few lines only. Then ask me to predict its output and wait.",
       },
       {
         label: "Quiz me",
         prompt:
-          "Quiz me on this topic with 5 questions. Number them 1 to 5. Mix multiple-choice questions (each option on its own line as A), B), C), D)) with one or two short coding questions. Don't reveal the answers until I reply.",
+          "Quiz me on this topic with one multiple-choice question. Number it 1 and put each option on its own line as A), B), C), D). Don't reveal the answer until I reply, then wait.",
       },
       {
         label: "Review my code",
         prompt:
-          "Review my last solution: point out bugs, style issues and missed edge cases, then show an improved version and explain the changes.",
+          "Review my last solution: name the first bug or missed edge case and why it matters. Do not write the fix; I will fix it myself. Then wait.",
       },
       {
         label: "Next exercise",
         prompt:
-          "Give me the next exercise, slightly harder, with starter code and clear requirements.",
+          "Give me one next exercise, slightly harder, with clear requirements. No starter code and no solution. Then wait for my attempt.",
       },
     ],
     vP = `
@@ -35952,7 +36233,8 @@ ${u}
         ($0(t.enabled && t.quizzes),
           k0(t.enabled && t.quickReplies, n, s),
           t.enabled && (b0(), O0(t, r), t.focusMode && m0(), cxGutter(t.focusMode || t.fullWidth), Ys()),
-          t.enabled || cxGutter(!1));
+          t.enabled || cxGutter(!1),
+          syncWidth(t));
       },
       c = (f) => {
         (e.replaceSync(f0(t)),
@@ -36032,6 +36314,7 @@ ${u}
             !0
           );
         (e?.type === "toggle-workspace" && i?.togglePanel(),
+          e?.type === "width-state" && n({ ok: !0, state: widthStateNow() }),
           e?.type === "ping" &&
             n({
               ok: !0,

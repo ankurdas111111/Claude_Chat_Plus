@@ -15,7 +15,7 @@ export const ASK_CHIPS = [
   { label: 'Why error?', question: 'Why does this fail or print this, and what is the smallest fix?' },
   { label: 'Improve', question: 'How would a senior Java engineer improve this? Name the change and why.' },
   { label: 'Complexity', question: 'What is the time and space complexity, and why?' },
-  { label: 'Hint only', question: 'Give me only a hint toward the problem. Do not give the fixed code.' },
+  { label: 'Hint only', question: 'Give me only a hint toward the problem. Do not give the fixed code.', hideCode: true },
 ];
 
 const fence = (text, lang = '') => {
@@ -23,13 +23,22 @@ const fence = (text, lang = '') => {
   return `${f}${lang}\n${text.replace(/\n+$/, '')}\n${f}`;
 };
 
-export function helperMessage({ first, title = 'my lesson', file = '', from, to, code = '', output = '', fileCode = '', question = '', language = 'java' }) {
+/**
+ * problem (a compiler error, a crash, a failing test's output) comes with `lead` ("The compiler reported this"),
+ * `line`, `code` (the lines around it, the line marked >) and `files` (whole files, for a failing test).
+ */
+export function helperMessage({ first, title = 'my lesson', file = '', from, to, code = '', output = '', fileCode = '', problem = '', lead = '', line = 0, files = [], question = '', language = 'java' }) {
   const parts = [HELPER_MARK];
   if (first)
     parts.push(
-      `This is my code-helper chat for my lesson "${title}". I will send code from my editor (or my program's output) with a question. Answer briefly and only about what I send, in ${language === 'java' ? 'Java' : language}. Don't rewrite my whole program unless I ask.`,
+      `This is my code-helper chat for my lesson "${title}". I will send code from my editor, my program's output or a compiler error, with a question. Answer briefly and only about what I send, in ${language === 'java' ? 'Java' : language}. Don't rewrite my whole program unless I ask.`,
     );
-  if (output) {
+  if (problem) {
+    const at = file ? ` (${file}${line ? `, line ${line}` : ''})` : '';
+    parts.push(`${lead || 'The compiler reported this'}${at}:\n${fence(problem)}`);
+    if (code) parts.push(`The code around it (> marks the line):\n${fence(code, language)}`);
+    for (const f of files) parts.push(`${f.name}:\n${fence(f.content, language)}`);
+  } else if (output) {
     parts.push(`My program printed this:\n${fence(output)}`);
     if (fileCode) parts.push(`The open file (${file}):\n${fence(fileCode, language)}`);
   } else if (code) {
@@ -57,7 +66,7 @@ function inline(s) {
 export function mdToHtml(md) {
   const lines = String(md ?? '').replace(/\r/g, '').split('\n');
   const out = [];
-  /** @type {{ tag: string, items: string[] } | null} */
+  /** @type {{ tag: string, items: string[], start: number } | null} */
   let list = null;
   let para = [];
   const flushPara = () => {
@@ -65,23 +74,25 @@ export function mdToHtml(md) {
     para = [];
   };
   const flushList = () => {
-    if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(esc(i))}</li>`).join('')}</${list.tag}>`);
+    if (list) out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ''}>${list.items.map((i) => `<li>${inline(esc(i))}</li>`).join('')}</${list.tag}>`);
     list = null;
   };
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    const f = /^(`{3,})\s*([\w+#-]*)\s*$/.exec(line);
+    // A fence may be indented: a code block inside a list item ("1. Change this:" then the code).
+    const f = /^([ \t]*)(`{3,}|~{3,})\s*([\w+#-]*)\s*$/.exec(line);
     if (f) {
       flushPara();
       flushList();
       const body = [];
-      for (i += 1; i < lines.length && lines[i].trimEnd() !== f[1]; i += 1) body.push(lines[i]);
-      out.push(`<pre${f[2] ? ` data-lang="${esc(f[2])}"` : ''}><code>${esc(body.join('\n'))}</code></pre>`);
+      const cut = new RegExp(`^[ \\t]{0,${f[1].length}}`);
+      for (i += 1; i < lines.length && lines[i].trim() !== f[2]; i += 1) body.push(lines[i].replace(cut, ''));
+      out.push(`<pre${f[3] ? ` data-lang="${esc(f[3])}"` : ''}><code>${esc(body.join('\n'))}</code></pre>`);
       continue;
     }
     const hd = /^#{1,6}\s+(.*)$/.exec(line);
     const ul = /^\s*[-*]\s+(.*)$/.exec(line);
-    const ol = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    const ol = /^\s*(\d+)[.)]\s+(.*)$/.exec(line);
     if (hd) {
       flushPara();
       flushList();
@@ -90,8 +101,9 @@ export function mdToHtml(md) {
       flushPara();
       const tag = ul ? 'ul' : 'ol';
       if (list?.tag !== tag) flushList();
-      list ??= { tag, items: [] };
-      list.items.push((ul ?? ol)[1]);
+      // A numbered list cut by a code block carries on from its own number, not from 1.
+      list ??= { tag, items: [], start: ol ? Number(ol[1]) : 1 };
+      list.items.push(ul ? ul[1] : ol[2]);
     } else if (!line.trim()) {
       flushPara();
       flushList();

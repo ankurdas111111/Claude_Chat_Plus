@@ -4,6 +4,8 @@ import { toMarkdown } from './markdown.js';
 import { listTurns, isStreaming, streamingSignals, headings, download } from './page.js';
 import { routeOf, isAgentKind, redactPath } from './route.js';
 import { PALETTES, rgbCss } from './look.js';
+import { lastWidthState, measureNow, widthRow } from './width.js';
+import { inPalette } from './surface.js';
 import { neededFamilies } from '../prep/font-files.js';
 
 const visible = (el) => {
@@ -91,9 +93,14 @@ export async function selfCheck(api, { save = true } = {}) {
   let md = '';
   if (lastClaude) {
     md = toMarkdown(lastClaude.el);
-    const pres = lastClaude.el.querySelectorAll('pre').length;
-    const fences = (md.match(/^```/gm) ?? []).length / 2;
-    add('Markdown export keeps code blocks', pres ? fences === pres : true, `${pres} code block(s) on the page, ${fences} in the export`);
+    // Empty blocks are not exported; a block inside a list is exported indented, after the list marker.
+    const preEls = [...lastClaude.el.querySelectorAll('pre')].filter((p) => (p.textContent ?? '').trim());
+    const pres = preEls.length;
+    const fences = (md.match(/^[ \t>]*(?:(?:[-*]|\d+\.)[ \t]+)?`{3,}/gm) ?? []).length / 2;
+    // Which block is missing, by its place in the page (no code text): what wraps it tells why it was skipped.
+    const firstLine = (p) => (p.querySelector('code') ?? p).textContent.split('\n').find((l) => l.trim())?.trim() ?? '';
+    const lost = fences === pres ? [] : preEls.filter((p) => !md.includes(firstLine(p))).map((p) => chain(p, 6).join(' < '));
+    add('Markdown export keeps code blocks', pres ? fences === pres : true, `${pres} code block(s) on the page, ${fences} in the export${lost.length ? `. Not exported: ${lost.slice(0, 2).join(' | ')}` : ''}`);
     const stray = md.match(/^\s*(copy|copied|java|python|javascript|text|plaintext|claude responded:.*)\s*$/gim) ?? [];
     add('No toolbar text leaks into export', stray.length === 0, stray.length ? `stray lines: ${stray.slice(0, 4).join(', ')}` : '');
     add('Headings for the outline', null, `${headings(lastClaude.el).length} in the last answer`);
@@ -109,7 +116,12 @@ export async function selfCheck(api, { save = true } = {}) {
   const cols = document.querySelectorAll('[data-cx-col]').length;
   const para = lastClaude?.el.querySelector('p');
   const inCol = !!para?.closest('[data-cx-col]');
-  add('Column width control finds the chat column', onChat ? cols > 0 && (!para || inCol) : null, `${cols} width container(s); last answer ${para ? (inCol ? 'inside' : 'NOT inside') : 'n/a'}`);
+  // Width: how wide the column really is, and why when Full width did not take.
+  const widthState = prefs.enabled === false || !onChat ? null : (lastWidthState() ?? measureNow({ fullWidth: prefs.fullWidth ?? true, lineWidth: prefs.lineWidth ?? 900 }));
+  const wr = widthRow(widthState);
+  // The older class-name markers: for information only, the measured row below is what decides.
+  add('Column width markers (older method)', null, `${cols} width container(s); last answer ${para ? (inCol ? 'inside' : 'not inside') : 'n/a'}`);
+  add('Column width', wr.ok, wr.detail);
   if (para) {
     const cs = getComputedStyle(para);
     const want = Number(prefs.fontSize ?? 17);
@@ -120,8 +132,8 @@ export async function selfCheck(api, { save = true } = {}) {
   const pal = html.getAttribute('data-cx-palette');
   if (pal) {
     const c = PALETTES[pal].c;
-    const surface = opaqueBackground(para ?? document.querySelector('main'));
-    const ok = [c.bg0, c.bg1, c.bg2, c.side, c.code].map(rgbCss).includes(surface);
+    const surface = opaqueBackground(para ?? lastClaude?.el ?? document.querySelector('main'));
+    const ok = !!surface && inPalette(surface, pal);
     add('Page colours applied', ok, `${pal}: reading area background ${surface || 'none'}${ok ? '' : ` (palette page colour ${rgbCss(c.bg0)}): claude.ai may have renamed its colour variables`}`);
   }
   // Bundled fonts are registered from the content script (src/tools/fonts.js); this shows whether the browser
@@ -131,8 +143,10 @@ export async function selfCheck(api, { save = true } = {}) {
     const missing = families.filter((f) => !document.fonts.check(`16px "${f}"`));
     add('Bundled fonts loaded', !missing.length, missing.length ? `not loaded: ${missing.join(', ')} (the fallback font is shown; see the console warning)` : families.join(', '));
   }
-  const pres = document.querySelectorAll('pre').length;
-  const cxPres = document.querySelectorAll('pre.cx-pre').length;
+  // The same blocks the enhancer works on: inside a <main>, with some code in them.
+  const pagePres = [...document.querySelectorAll(document.querySelector('main') ? 'main pre' : 'pre')].filter((p) => (p.textContent ?? '').trim());
+  const pres = pagePres.length;
+  const cxPres = pagePres.filter((p) => p.classList.contains('cx-pre')).length;
   add('Code blocks enhanced (line numbers, wrap, toolbar)', pres ? cxPres === pres : null, `${cxPres}/${pres} code blocks, ${document.querySelectorAll('cx-code-toolbar').length} toolbars`);
 
   // Inline answers: questions Claude asked in the last answer, and the answer cards placed under them.
@@ -186,6 +200,16 @@ export async function selfCheck(api, { save = true } = {}) {
       selectorCounts: Object.fromEntries(
         ['[data-testid="user-message"]', '[data-testid="assistant-message"]', '.font-claude-response', '.font-claude-message', '[data-is-streaming]', 'pre code', 'div.ProseMirror[contenteditable="true"]', 'button[aria-label="Send message"]', '[data-cx-col]', 'pre.cx-pre', 'cx-code-toolbar', 'cx-quiz', 'main'].map((s) => [s, document.querySelectorAll(s).length]),
       ),
+      // Colour variables claude.ai defines (Firefox lists them): shows what a palette has to re-point.
+      colourVars: (() => {
+        const cs = getComputedStyle(document.body);
+        const out = {};
+        for (let i = 0; i < cs.length && Object.keys(out).length < 80; i++) {
+          const n = cs[i];
+          if (n.startsWith('--') && /bg|background|surface|text|border|accent|fill|fg/i.test(n)) out[n] = cs.getPropertyValue(n).trim().slice(0, 60);
+        }
+        return out;
+      })(),
       lastAnswerPath: lastClaude ? chain(lastClaude.el) : null,
       codeBlockPath: firstPre ? chain(firstPre) : null,
       lastParagraphPath: para ? chain(para, 8) : null,
@@ -203,6 +227,7 @@ export async function selfCheck(api, { save = true } = {}) {
         return sb ? `${chain(sb, 1)[0]} display=${getComputedStyle(sb).display}` : 'not marked';
       })(),
       viewportWidth: innerWidth,
+      width: widthState ? { ...widthState } : 'not measured',
       widthContainers: [...document.querySelectorAll('[data-cx-col]')].slice(0, 4).map((e) => `${e.getAttribute('data-cx-col')} ${chain(e, 1)[0]} max-width=${getComputedStyle(e).maxWidth}`),
       // The last answer's element tree (tags, test ids, roles; no text), so a new claude.ai layout such as
       // Cowork's tool rows can be told apart from prose without guessing.

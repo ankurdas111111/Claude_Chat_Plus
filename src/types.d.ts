@@ -9,6 +9,6 @@ declare const browser: { runtime?: { getBrowserInfo?: () => Promise<unknown> } }
 interface ShadowRoot {
   /** Chromium exposes the selection inside an open shadow root; Firefox does not (callers fall back to document). */
   getSelection?(): Selection | null;
-  /** Inline ask is attached once per workspace shadow root. */
-  __ccpInlineAsk?: boolean;
+  /** Inline ask is attached once per workspace shadow root; this is what attachInlineAsk returned. */
+  __ccpInlineAsk?: { askAbout(what: any, q: { question: string, label?: string }, anchor?: Element): void };
 }

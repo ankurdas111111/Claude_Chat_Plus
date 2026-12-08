@@ -17,9 +17,11 @@ const STEP = 46; // one button row: 38px button + 8px gap
  *   dock: bottom offset of the "Open Code Workspace" button; rowLeft: left edge of the lifted buttons (0 = not lifted).
  */
 export function dockLayout({ composer, launch, vw, vh }) {
-  const home = { lifted: false, dock: EDGE, fabRight: EDGE, fabBottom: EDGE + STEP, suggestBottom: EDGE + 2 * STEP, rowLeft: 0 };
-  if (!composer || !composer.height || !composer.width) return home;
   const launchW = launch?.width ? Math.ceil(launch.width) : 0;
+  // One launcher row, never a stack: the menu button sits left of the workspace button (one floating control,
+  // not two; Material 3 FAB guidance), and a suggestion goes on the line above it.
+  const home = { lifted: false, dock: EDGE, fabRight: EDGE + (launchW ? launchW + GAP : 0), fabBottom: EDGE, suggestBottom: EDGE + STEP, rowLeft: 0 };
+  if (!composer || !composer.height || !composer.width) return home;
   const rowW = launchW ? launchW + GAP + FAB : FAB;
   const atBottom = vh - composer.bottom < 120 && composer.top > vh * 0.4; // a reply box docked to the bottom, not the centred one of a new chat
   const reachesCorner = composer.right > vw - EDGE - rowW - GAP;

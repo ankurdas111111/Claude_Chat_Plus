@@ -1,8 +1,9 @@
-// Background side of inline code questions: one "code helper" claude.ai chat per lesson, kept in a
-// minimised window so the lesson chat never sees the question. This script only opens / reuses that
-// chat and hands the question over; the helper tab streams Claude's reply into chrome.storage
-// (replyKey(id)) where the workspace that asked is listening. Nothing waits here for minutes, so the
-// service worker being stopped mid-answer loses nothing.
+// Background side of inline code questions: one "code helper" claude.ai chat per lesson, in a background tab
+// next to the lesson, so the lesson chat never sees the question. (It used to be a minimised window, which
+// Firefox could lay out at 0x0 and had to pop open; such a tab is moved next to the lesson.) This script only
+// opens / reuses that chat and hands the question over; the helper tab streams Claude's reply into
+// chrome.storage (replyKey(id)) where the workspace that asked is listening, so the background being stopped
+// mid-answer loses nothing. The asking page keeps it awake while the handover runs (side:keepalive).
 //
 // ccpHelperLinks: { [lessonConv]: { helperConv, tabId, awaitingTab } }
 // Safety rule: a question is only ever delivered to a tab that is showing that lesson's helper chat
@@ -12,7 +13,8 @@
 import { conversationKey, conversationPath, routeOf } from '../tools/route.js';
 import { helperMessage } from '../prep/helper-message.js';
 import { acceptsDelivery, mayAdopt } from '../prep/helper-rules.js';
-import { sleep, linkStore, liveTab, waitForPage, listen, pathOf, openingSide, sidesSettled } from './common.js';
+import { plainError } from '../prep/side-transport.js';
+import { linkStore, liveTab, waitForPage, reloadAndWait, serialQueue, forgetTabs, sendToPage, listen, pathOf, openingSide, sidesSettled } from './common.js';
 
 // Every change to the links goes through one queue (linkStore.update) that re-reads the map.
 const { load, update } = linkStore('ccpHelperLinks');
@@ -26,39 +28,50 @@ function onHelperChat(tab, link, lesson) {
   return acceptsDelivery(routeOf(pathOf(tab)), link, lesson);
 }
 
-/** A helper window kept out of the way. Firefox may reject state:'minimized' on create; keepAside minimises then. */
-async function openAside(url) {
+/**
+ * The helper chat in a background tab right after the lesson tab; it never takes the lesson's place on screen.
+ * Created blank, then sent to claude.ai: `remember` stores its id before its page can ask who it is.
+ */
+async function openBeside(url, lessonTab, remember) {
+  const tab = await chrome.tabs.create({ url: 'about:blank', active: false, windowId: lessonTab?.windowId, index: lessonTab ? lessonTab.index + 1 : undefined });
+  await remember(tab);
+  keepLoaded(tab.id);
   try {
-    return await chrome.windows.create({ url, focused: false, state: 'minimized' });
-  } catch {
-    const win = await chrome.windows.create({ url, focused: false });
-    keepAside(win.id).catch(() => {});
-    return win;
+    return (await chrome.tabs.update(tab.id, { url })) ?? tab;
+  } catch (e) {
+    await chrome.tabs.remove(tab.id).catch(() => {}); // no blank tab left behind ("could not open" is reported)
+    throw e;
   }
 }
 
-// macOS drops a minimise sent while a new window is still opening, so it is repeated once the page loads.
-async function keepAside(windowId) {
-  for (let i = 0; i < 5; i += 1) {
-    const w = await chrome.windows.get(windowId).catch(() => null);
-    if (!w || w.state === 'minimized') return;
-    await chrome.windows.update(windowId, { state: 'minimized' }).catch(() => {});
-    await sleep(300);
-  }
+/** Ask the browser not to unload the helper tab to save memory (best effort: not every version supports it). */
+const keepLoaded = (tabId) => chrome.tabs.update(tabId, /** @type {any} */ ({ autoDiscardable: false })).catch(() => {});
+
+/**
+ * A helper tab alone in a window of its own (older versions kept it in a minimised window, which Firefox could pop
+ * open) moves next to the lesson, and that window closes. A helper tab you put among other tabs stays there. The
+ * lesson tab stays the one on screen.
+ */
+async function bringBeside(tab, lessonTab) {
+  if (!lessonTab || tab.windowId === lessonTab.windowId) return tab;
+  const win = await chrome.windows.get(tab.windowId, { populate: true }).catch(() => null);
+  if (win?.tabs?.length !== 1) return tab;
+  const moved = await chrome.tabs.move(tab.id, { windowId: lessonTab.windowId, index: lessonTab.index + 1 }).catch(() => null);
+  const t = Array.isArray(moved) ? moved[0] : moved;
+  if (!t) return tab;
+  if (lessonTab.active) await chrome.tabs.update(lessonTab.id, { active: true }).catch(() => {});
+  keepLoaded(t.id);
+  return { ...tab, ...t };
 }
 
 // One question at a time per helper chat: a second one waits for the first to be handed over.
-const queues = new Map();
-function serial(key, fn) {
-  const run = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
-  queues.set(key, run.catch(() => {}));
-  return run;
-}
+const serial = serialQueue();
 
 /** msg: { id, lesson, title, language, parts } — parts as for helperMessage (code or output + question). */
-async function ask(msg) {
+async function ask(msg, sender) {
   const { lesson } = msg;
   if (!lesson) return { ok: false, error: 'Send your first message in the lesson chat, then ask about your code.' };
+  const lessonTab = sender?.tab;
   return serial(lesson, async () => {
     const link = { ...((await load())[lesson] ?? {}) };
     // An older version could record the lesson chat itself as its helper chat: forget that address.
@@ -67,64 +80,56 @@ async function ask(msg) {
       await clearIf(lesson, 'helperConv', lesson);
     }
     let tab = await liveTab(link.tabId);
-    // Without this, a lost address meant a new minimised window for every question.
+    // Without this, a lost address meant a new helper tab for every question.
     if (tab && !link.helperConv && link.awaitingTab === tab.id) link.helperConv = await adoptFromTab(lesson, tab);
     if (tab && !onHelperChat(tab, link, lesson)) tab = null;
     let opened = false;
-    if (!tab) {
+    if (tab) {
+      const before = tab.id;
+      tab = await bringBeside(tab, lessonTab);
+      if (tab.id !== before) await update((all) => void ((all[lesson] ??= {}).tabId = tab.id));
+    } else {
       const url = `https://claude.ai${link.helperConv ? conversationPath(link.helperConv) : '/new'}`;
-      tab = await openingSide(
-        (async () => {
-          const t = (await openAside(url)).tabs?.[0];
-          if (t) await update((all) => void ((all[lesson] ??= {}).tabId = t.id));
-          return t;
-        })(),
-      );
-      if (!tab) return { ok: false, error: 'Could not open the helper chat window.' };
+      tab = await openingSide(openBeside(url, lessonTab, (t) => update((all) => void ((all[lesson] ??= {}).tabId = t.id))).catch(() => null));
+      if (!tab) return { ok: false, error: 'Could not open the code-helper chat tab.' };
       opened = true;
     }
-    let ready = await waitForPage(tab.id);
-    // A tab left over from before an extension reload has no content script until it reloads.
-    if (!ready && !opened) {
-      await chrome.tabs.reload(tab.id).catch(() => {});
-      ready = await waitForPage(tab.id);
-    }
-    if (!ready) return { ok: false, error: 'The helper chat did not load. Is the extension allowed on claude.ai, and are you signed in?' };
-    await keepAside(tab.windowId);
+    // A tab left over from before an extension update has no content script until it reloads.
+    const ready = (await waitForPage(tab.id)) || (!opened && (await reloadAndWait(tab.id)));
+    if (!ready) return { ok: false, error: 'The code-helper chat did not load. Is the extension allowed on claude.ai, and are you signed in? (Show helper chat to check.)' };
     // The setup line goes into a chat that has none yet: no known address and not past /new.
     const first = !link.helperConv && routeOf(pathOf(await chrome.tabs.get(tab.id).catch(() => tab))).kind !== 'chat';
     const text = helperMessage({ ...msg.parts, first, title: msg.title, language: msg.language });
     // A first question: only this tab may report the new chat's address back (helper:conv).
     const fresh = !link.helperConv;
     if (fresh) await update((all) => void ((all[lesson] ??= {}).awaitingTab = tab.id));
-    const deliver = async () => {
-      try {
-        return (await chrome.tabs.sendMessage(tab.id, { type: 'helper:deliver', id: msg.id, lesson, text, expectConv: link.helperConv ?? null })) ?? { ok: false, error: 'No answer from the helper chat.' };
-      } catch (e) {
-        return { ok: false, error: e.message };
-      }
-    };
+    const deliver = () =>
+      sendToPage(tab.id, { type: 'helper:deliver', id: msg.id, lesson, text, expectConv: link.helperConv ?? null }).then(
+        (r) => r ?? { ok: false, error: 'No answer from the code-helper chat.' },
+        (e) => ({ ok: false, error: plainError(e, 'code-helper chat') }),
+      );
     let res = await deliver();
-    // Firefox can leave a minimised page without a usable message box: show the window (unfocused), try once more.
-    if (res.noComposer) {
-      await chrome.windows.update(tab.windowId, { state: 'normal', focused: false }).catch(() => {});
-      await sleep(800);
-      res = await deliver();
-      await keepAside(tab.windowId);
-    }
+    // The page loaded without a usable message box (claude.ai still starting, or unloaded meanwhile): reload once.
+    if (res.noComposer && (await reloadAndWait(tab.id))) res = await deliver();
     if (fresh && !res.ok) await clearIf(lesson, 'awaitingTab', tab.id);
     return { ...res, first: first || opened };
   });
 }
 
 /** Show the helper chat (the full conversation, for long answers or follow-ups by hand). */
-async function show(msg) {
+async function show(msg, sender) {
   const link = (await load())[msg.lesson];
   let tab = await liveTab(link?.tabId);
   if (tab && link && !onHelperChat(tab, link, msg.lesson)) tab = null;
-  if (!tab && link?.helperConv) tab = (await chrome.windows.create({ url: `https://claude.ai${conversationPath(link.helperConv)}`, focused: true })).tabs?.[0];
+  if (!tab && link?.helperConv) {
+    const lessonTab = sender?.tab;
+    tab = await chrome.tabs.create({ url: `https://claude.ai${conversationPath(link.helperConv)}`, active: true, windowId: lessonTab?.windowId, index: lessonTab ? lessonTab.index + 1 : undefined }).catch(() => null);
+    if (tab) await update((all) => void ((all[msg.lesson] ??= {}).tabId = tab.id));
+  }
   if (!tab) return { ok: false, error: 'No helper chat yet for this lesson. Ask a question first.' };
-  await chrome.windows.update(tab.windowId, { state: 'normal', focused: true }).catch(() => {});
+  const win = await chrome.windows.get(tab.windowId).catch(() => null);
+  if (win?.state === 'minimized') await chrome.windows.update(tab.windowId, { state: 'normal' }).catch(() => {});
+  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
   await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
   return { ok: true };
 }
@@ -182,15 +187,8 @@ async function sideRole(_msg, sender) {
   return { side: hit(got.ccpHelperLinks, 'helperConv', ['tabId', 'awaitingTab']) || hit(got.ccpDoubtLinks, 'doubtConv', ['doubtTabId', 'awaitingTab']) };
 }
 
-/** Tab ids are reused after a restart: forget them so no other tab is mistaken for a helper chat. */
-function forgetTabs(closedId) {
-  return update((all) => {
-    for (const l of Object.values(all)) for (const f of ['tabId', 'awaitingTab']) if (closedId == null || l[f] === closedId) delete l[f];
-  });
-}
-
 export function startHelper() {
-  listen({ 'helper:ask': ask, 'helper:show': show, 'helper:whoami': whoami, 'helper:conv': adopt, 'side:role': sideRole });
-  chrome.runtime.onStartup?.addListener(() => forgetTabs(null));
-  chrome.tabs.onRemoved?.addListener((id) => forgetTabs(id));
+  // side:keepalive: a page waiting on a handover pings every few seconds; each message keeps Firefox's background awake.
+  listen({ 'helper:ask': ask, 'helper:show': show, 'helper:whoami': whoami, 'helper:conv': adopt, 'side:role': sideRole, 'side:keepalive': async () => ({ ok: true }) });
+  forgetTabs(update, ['tabId', 'awaitingTab']);
 }

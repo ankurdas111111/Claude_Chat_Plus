@@ -12,7 +12,8 @@ import { doubtMessage } from '../prep/doubt-message.js';
 import { openState, showState } from '../prep/doubt-window.js';
 import { acceptsDelivery, mayAdopt } from '../prep/helper-rules.js';
 import { conversationPath, routeOf } from '../tools/route.js';
-import { linkStore, liveTab, waitForPage, listen, pathOf, openingSide } from './common.js';
+import { plainError } from '../prep/side-transport.js';
+import { linkStore, liveTab, waitForPage, reloadAndWait, serialQueue, forgetTabs, sendToPage, listen, pathOf, openingSide } from './common.js';
 
 const KEY = 'ccpDoubtLinks';
 
@@ -45,10 +46,16 @@ async function openWindow(fromWindowId, url) {
   return win;
 }
 
+// One doubt at a time per lesson: two quick clicks would otherwise both find no doubts tab and open two windows.
+const serial = serialQueue();
 
-async function ask(msg, sender) {
+function ask(msg, sender) {
   const lesson = msg.primary?.conv;
-  if (!lesson) return { ok: false, error: 'Send your first message in this chat, then ask doubts about it.' };
+  if (!lesson) return Promise.resolve({ ok: false, error: 'Send your first message in this chat, then ask doubts about it.' });
+  return serial(lesson, () => askNow(msg, sender, lesson));
+}
+
+async function askNow(msg, sender, lesson) {
   const link = await update((all) => {
     const l = (all[lesson] ??= { count: 0 });
     l.title = msg.primary.title;
@@ -71,8 +78,10 @@ async function ask(msg, sender) {
       l.updatedAt = Date.now();
       if (!l.doubtConv) l.awaitingTab = t.id;
     });
+  let opened = false;
   if (tab) await remember(tab);
   else {
+    opened = true;
     const url = link.doubtConv ? `https://claude.ai${conversationPath(link.doubtConv)}` : 'https://claude.ai/new';
     tab = await openingSide(
       (async () => {
@@ -85,16 +94,14 @@ async function ask(msg, sender) {
     );
     if (!tab) return { ok: false, error: 'Could not open the doubts window.' };
   }
-  if (!(await waitForPage(tab.id))) return { ok: false, error: 'The doubts chat did not load. Is the extension allowed on claude.ai?' };
+  // A doubts tab left over from before an extension update has no content script until it reloads.
+  const ready = (await waitForPage(tab.id)) || (!opened && (await reloadAndWait(tab.id)));
+  if (!ready) return { ok: false, error: 'The doubts chat did not load. Is the extension allowed on claude.ai, and are you signed in?' };
   await show(tab, sender.tab.windowId);
-  let res;
-  try {
-    const text = doubtMessage({ quote: msg.quote, question: msg.question, lessonTitle: link.title, first });
-    res = await chrome.tabs.sendMessage(tab.id, { type: 'doubt:deliver', text, doubtConv: link.doubtConv ?? null, lesson });
-  } catch (e) {
-    res = { ok: false, error: e.message };
-  }
-  if (res?.ok) await update((all) => void (all[lesson] && (all[lesson].count = (all[lesson].count ?? 0) + 1)));
+  const text = doubtMessage({ quote: msg.quote, question: msg.question, lessonTitle: link.title, first });
+  // The id lets the doubts page ignore a repeat, so a handover whose reply was lost is safely sent again.
+  const res = await sendToPage(tab.id, { type: 'doubt:deliver', id: msg.id, text, doubtConv: link.doubtConv ?? null, lesson }).catch((e) => ({ ok: false, error: plainError(e, 'doubts chat') }));
+  if (res?.ok && !res.duplicate) await update((all) => void (all[lesson] && (all[lesson].count = (all[lesson].count ?? 0) + 1)));
   return res ?? { ok: false, error: 'No answer from the doubts chat.' };
 }
 
@@ -161,6 +168,7 @@ const HANDLERS = { 'doubt:ask': ask, 'doubt:whoami': whoami, 'doubt:conv': setCo
 
 export function startDoubts() {
   listen(HANDLERS);
+  forgetTabs(update, ['doubtTabId', 'awaitingTab', 'lessonTabId'], ['doubtWindowId']);
   chrome.commands?.onCommand.addListener(async (cmd) => {
     if (cmd !== 'switch-doubts') return;
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });

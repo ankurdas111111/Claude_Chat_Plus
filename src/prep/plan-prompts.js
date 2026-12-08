@@ -3,7 +3,7 @@
 // mistakes from related topics, never the whole curriculum or every historical mistake. The extension inserts
 // it into Claude's message box; nothing is sent until you send it.
 import { STAGE_BEHAVIOUR } from './plan-curriculum.js';
-import { TOPIC_BY_ID, stateOf, masteryLabel, stageLabel, missingPrereqs, relatedMistakes, currentMilestone, MISTAKE_LABEL, MISTAKE_CATS } from './plan.js';
+import { TOPIC_BY_ID, stateOf, masteryLabel, stageLabel, missingPrereqs, relatedMistakes, lastOutcome, currentMilestone, MISTAKE_LABEL, MISTAKE_CATS } from './plan.js';
 
 /** Stable facts about the learner that change how to teach (sent with every prompt). */
 export const PROFILE = [
@@ -79,6 +79,8 @@ export function planPrompt(plan, id, mode, now = Date.now()) {
   const m = MODES[mode] ? mode : LEGACY_MODES[mode];
   if (!t || !m) return '';
   const s = stateOf(plan, id);
+  const last = lastOutcome(plan, id);
+  const shaky = !!last && (last.forgot || last.hints >= 2);
   const missing = missingPrereqs(plan, id).slice(0, 3);
   const mistakes = relatedMistakes(plan, id, now);
   const shown = ['explain', 'trace', 'reconstruct', 'transfer'].filter((k) => s.evidence[k]);
@@ -95,7 +97,8 @@ export function planPrompt(plan, id, mode, now = Date.now()) {
       `Topic: ${t.title}`,
       `Goal: ${t.why}`,
       `Required outcome: ${t.apply}`,
-      `Shown so far: ${s.mastery ? `${masteryLabel(s.mastery)} (${shown.join(', ') || 'no single step recorded'})` : 'nothing yet'}${s.stage ? `; earlier self-grade "${stageLabel(s.stage)}", not verified` : ''}.`,
+      `Shown so far: ${last?.forgot ? 'nothing current' : s.mastery ? `${masteryLabel(s.mastery)} (${shown.join(', ') || 'no single step recorded'})` : 'nothing yet'}${s.stage ? `; earlier self-grade "${stageLabel(s.stage)}", not verified` : ''}.`,
+      shaky ? `Last session: ${last.forgot ? 'I could not recall this at all' : 'I needed several hints'}. Do not assume I know the basics.` : null,
       missing.length ? `Missing prerequisites: ${missing.map((p) => p.title).join(', ')}. Check only these, briefly, before relying on them.` : 'Prerequisites: met. Do not re-teach them.',
       mistakes.length ? `Known gaps from related work (test them deliberately):\n${mistakes.map((x) => `- [${MISTAKE_LABEL[x.cat]}] ${x.note || `in ${TOPIC_BY_ID[x.topic]?.title ?? x.topic}`}`).join('\n')}` : null,
       s.note ? `My memory cue: ${s.note}` : null,
@@ -117,7 +120,7 @@ export function planPrompt(plan, id, mode, now = Date.now()) {
     section('method', lines([`Mode: ${MODES[m]}`, ...METHOD[m](t)])),
     '',
     section('rules', lines([
-      '- Rule A: do not teach what I already know. If I answer a diagnostic question well, move to application.',
+      shaky ? `- Rule A does not apply to this topic: ${last.forgot ? 'I could not recall it' : 'I needed several hints'} last time. Check the basics first, one small piece at a time.` : '- Rule A: do not teach what I already know. If I answer a diagnostic question well, move to application.',
       '- Rule B: do not reveal the answer early. After a mistake give ONE targeted hint, then let me try again.',
       '- One question per message. Wait for my answer. No syllabus, no motivation, no summary dumps.',
       '- Correct misconceptions directly and say why the wrong mental model fails.',

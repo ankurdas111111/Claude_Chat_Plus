@@ -1,10 +1,10 @@
 // Drills (inside the Plan tab): type Java from memory and have it checked by the local Java runner (Spring too,
 // against stand-in annotations); fill-in and multiple choice; drills Claude writes for you, proven before they
 // count; timed LLD skeleton rounds. Logic and data: prep/drills.js, prep/drill-decks.js, prep/claude-drills.js.
-import { drillState, gradeDrill, sessionQueue, attemptsToday, deckStats, buildCheck, missingIdiom, readCheck, BLANK, gradeBlanks, optionOrder, mistakeDrills, SKELETONS, SKELETON_MINUTES, skeletonFiles, scoreSkeleton, recordSkeleton, skeletonReviewPrompt, SKELETON_FILE, decksFor, findDrill, fadeAnswer, targetSeconds, weakDrills, newAllowance, moreToday, PACES, BONUS_DRILLS, MINE } from '../prep/drills.js';
+import { drillState, gradeDrill, sessionQueue, attemptsToday, deckStats, buildCheck, missingIdiom, readCheck, BLANK, gradeBlanks, optionOrder, mistakeDrills, SKELETONS, SKELETON_MINUTES, skeletonFiles, scoreSkeleton, recordSkeleton, skeletonReviewPrompt, SKELETON_FILE, decksFor, findDrill, fadeAnswer, targetSeconds, weakDrills, newAllowance, moreToday, PACES, BONUS_DRILLS, MINE, nextDue, dueWords } from '../prep/drills.js';
 import { drillRequest, dropDrill, markVerified } from '../prep/claude-drills.js';
 import { LLD_PROBLEMS } from '../prep/kit.js';
-import { h, onTablistKey } from './dom.js';
+import { h, onTablistKey, insertFailed } from './dom.js';
 
 const WHY = { mistake: 'from your own errors', due: 'due for review', new: 'new', again: 'again, from memory this time' };
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -21,8 +21,11 @@ const summary = (queue) => {
   return [n('mistake') ? `${n('mistake')} from your own errors` : '', n('due') ? `${n('due')} due` : '', n('new') ? `${n('new')} new` : ''].filter(Boolean).join(' · ');
 };
 
+/** The state of a fresh run over `items` ([{ drill, why }]); also used to start drills just added from Claude. */
+export const newRun = (items) => ({ view: 'run', queue: items.map((q) => q.drill.id), why: Object.fromEntries(items.map((q) => [q.drill.id, q])), pos: 0, tally: { right: 0, missed: 0, relearned: 0 }, again: {} });
+
 function start(ctx, items) {
-  ctx.state.drill = { view: 'run', queue: items.map((q) => q.drill.id), why: Object.fromEntries(items.map((q) => [q.drill.id, q])), pos: 0, tally: { right: 0, missed: 0, relearned: 0 }, again: {} };
+  ctx.state.drill = newRun(items);
   ctx.state.section = 'drills';
   ctx.rerender();
 }
@@ -72,7 +75,7 @@ function home(ctx) {
   pace.value = String(data.pace);
   return h(
     'div',
-    { class: 'stack', style: 'flex:1 1 auto;min-height:0' },
+    { class: 'stack fill' },
     h(
       'div',
       { class: 'focus' },
@@ -116,8 +119,9 @@ function home(ctx) {
                   'div',
                   { class: 'concept-row' },
                   h('span', { class: 'st-icon', 'aria-hidden': 'true' }, s ? (s.interval >= 8 ? '●' : '◐') : '○'),
+                  h('span', { class: 'sr-only' }, s ? (s.interval >= 8 ? 'Solid: ' : 'Learning: ') : 'New: '),
                   h('button', { type: 'button', class: 'jump pname', 'data-k': `drill-${x.id}`, onClick: () => start(ctx, [{ drill: x, why: flagged.has(x.id) ? 'mistake' : due ? 'due' : s ? 'practice' : 'new', times: flagged.get(x.id)?.times }]) }, x.title),
-                  flagged.has(x.id) ? h('span', { class: 'badge-rev' }, 'your errors') : due ? h('span', { class: 'badge-rev' }, 'due') : null,
+                  flagged.has(x.id) ? h('span', { class: 'badge-rev' }, 'your errors') : due ? h('span', { class: 'badge-rev' }, 'due', h('span', { class: 'sr-only' }, ' for review')) : null,
                   x.deck === MINE && !x.verified ? h('span', { class: 'lvl-chip', title: 'Proven with your JDK the first time you check an answer' }, 'not proven yet') : null,
                   s ? h('span', { class: 'lvl-chip' }, `${s.right}✓ ${s.wrong}✗${s.bestSec ? ` · ${s.bestSec}s` : ''}`) : null,
                   x.deck === MINE ? h('button', { type: 'button', class: 'icon', 'aria-label': `Remove the drill ${x.title}`, title: 'Remove this drill', onClick: () => ctx.saveDrills(dropDrill(data, x.id)) }, '✕') : null,
@@ -136,16 +140,16 @@ function askClaude(ctx) {
   const weak = weakDrills(data).map((w) => w.drill.title);
   const errors = [...new Set(mistakeDrills(ctx.evidence, data).map((m) => m.sample))].slice(0, 3);
   const avoid = decksFor(data).find((x) => x.id === MINE).drills.map((x) => x.title);
-  const ask = (about) => ctx.actions.ask(drillRequest({ count: 5, avoid, ...about }), 'Asked Claude for drills. When the answer is finished, press "Add to my drills" under it.');
+  const ask = (about) => ctx.actions.ask(drillRequest({ count: 5, avoid, ...about }));
   const waiting = ctx.actions.chatDrills();
-  const topic = h('input', { class: 'search', style: 'flex:1 1 160px;width:auto', type: 'text', placeholder: 'A topic, e.g. Comparator chains, or Spring validation', 'aria-label': 'Topic for new drills', value: state.drillTopic ?? '', onInput: (e) => (state.drillTopic = e.target.value) });
+  const topic = h('input', { class: 'search grow', type: 'text', placeholder: 'A topic, e.g. Comparator chains, or Spring validation', 'aria-label': 'Topic for new drills', value: state.drillTopic ?? '', onInput: (e) => (state.drillTopic = e.target.value) });
   const go = () => (state.drillTopic ?? '').trim() && ask({ topic: state.drillTopic.trim() });
   topic.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), go()));
   return h(
     'div',
     { class: 'focus' },
     waiting ? h('div', { class: 'bar' }, h('strong', {}, `Claude wrote ${plural(waiting, 'drill block')} in this chat.`), h('button', { type: 'button', class: 'btn small primary', 'data-k': 'drills-add', onClick: () => ctx.actions.addChatDrills() }, 'Add to my drills')) : null,
-    h('span', { class: 'meta' }, 'Ask Claude for 5 new drills (sent to this chat; the answers stay hidden):'),
+    h('span', { class: 'meta' }, 'Ask Claude for 5 new drills (added to the message box for you to send; the answers stay hidden):'),
     h(
       'div',
       { class: 'bar' },
@@ -159,6 +163,7 @@ function askClaude(ctx) {
 function sessionDone(ctx) {
   const d = ctx.state.drill;
   const left = sessionQueue(ctx.drills, ctx.evidence);
+  const upcoming = nextDue(ctx.drills);
   const more = async () => {
     const next = moreToday(ctx.drills);
     const queue = sessionQueue(next, ctx.evidence);
@@ -171,6 +176,7 @@ function sessionDone(ctx) {
     h('strong', { class: 'plan-title', role: 'status' }, d.queue.length > 1 ? 'Session done' : 'Done'),
     h('p', { class: 'pat' }, d.tally.right + d.tally.relearned + d.tally.missed ? [`${d.tally.right} right first time`, d.tally.relearned ? `${d.tally.relearned} missed, then typed from memory` : '', d.tally.missed ? `${d.tally.missed} to see again tomorrow` : ''].filter(Boolean).join(' · ') + '.' : 'Nothing was recorded.'),
     left.length ? h('p', { class: 'meta' }, `${plural(left.length, 'drill')} still waiting today.`) : h('p', { class: 'meta' }, 'Nothing else is waiting today.'),
+    h('p', { class: 'meta', 'data-k': 'next-due' }, upcoming ? `Next drills are due ${dueWords(upcoming.at)} (${plural(upcoming.count, 'drill')}).` : 'No later drills are scheduled yet.'),
     h(
       'div',
       { class: 'bar' },
@@ -244,7 +250,7 @@ async function grade(ctx, drill, ok, { peek = false, base = ctx.drills } = {}) {
 function next(ctx) {
   const d = ctx.state.drill;
   // A new visit: a check still running for the previous drill must not land on this one.
-  Object.assign(d, { visit: (d.visit ?? 0) + 1, pos: d.pos + 1, input: '', caret: null, result: null, peeked: false, hinted: false, missed: false, wasMissed: false, done: false, blanks: null, choice: null, busy: false, selfGrade: false, tabOut: false, shownAt: 0, seconds: 0 });
+  Object.assign(d, { visit: (d.visit ?? 0) + 1, pos: d.pos + 1, input: '', caret: null, result: null, peeked: false, hinted: false, missed: false, wasMissed: false, done: false, blanks: null, choice: null, busy: false, proving: false, selfGrade: false, tabOut: false, shownAt: 0, seconds: 0 });
   ctx.rerender();
 }
 
@@ -277,7 +283,7 @@ function resultBox(ctx, drill) {
   const when = `${timed} ${fast ? 'Fast and clean, so it skips a step: next' : 'Next'} review in ${plural(s.interval, 'day')}.`.trim();
   const answer = drill.kind === 'code' ? [h('p', { class: 'meta' }, d.done ? 'One way to write it:' : 'The answer (type it yourself now, then Check):'), h('pre', { class: 'code' }, drill.answer)] : null;
   const body = [];
-  if (r?.ok) body.push(h('p', { class: 'ok' }, d.peeked || d.missed ? `Correct now. It comes back ${d.again[drill.id] && !secondTry(d, drill.id) ? 'at the end of this session and ' : ''}tomorrow, because you needed help today.` : secondTry(d, drill.id) ? 'Correct, from memory this time. It still comes back tomorrow.' : d.hinted ? `Correct, with the hint. It counts, but stays at ${plural(s.interval, 'day')} until you do it without one.` : `Correct, from memory. ${when}`));
+  if (r?.ok) body.push(h('p', { class: 'ok' }, d.peeked || d.missed ? `Got it. Back ${d.again[drill.id] && !secondTry(d, drill.id) ? 'at the end of this session and ' : ''}tomorrow, to make it stick.` : secondTry(d, drill.id) ? 'Correct, from memory this time. It still comes back tomorrow.' : d.hinted ? `Correct, with the hint. It counts, but stays at ${plural(s.interval, 'day')} until you do it without one.` : `Correct, from memory. ${when}`));
   else if (r) body.push(h('p', { class: 'bad' }, r.kind === 'unavailable' ? 'Could not check it with Java.' : r.kind === 'compile' ? 'It does not compile yet:' : 'Not yet.'), h('ul', { class: 'drill-errs' }, r.lines.map((l) => h('li', {}, l))));
   if (d.peeked && !r?.ok) body.push(h('p', { class: 'warn' }, d.selfGrade ? 'Marked as missed: this drill comes back tomorrow.' : 'Peeked: this drill comes back tomorrow.'));
   if (d.hinted && !d.peeked && !r?.ok && drill.kind === 'code') body.push(h('p', { class: 'meta' }, 'Hint: the shape of one answer (first letters only).'), h('pre', { class: 'code' }, fadeAnswer(drill.answer)));
@@ -285,7 +291,7 @@ function resultBox(ctx, drill) {
   if (r?.ok && drill.why) body.push(h('p', { class: 'pat' }, drill.why));
   if (d.selfGrade && !d.done)
     body.push(
-      h('p', { class: 'meta' }, 'The Java runner is not available, so compare with the answer and grade yourself honestly. Set the runner up from the extension popup for automatic checks.'),
+      h('p', { class: 'meta' }, 'Java drills need the native runner, which is not available; fill-in and choice drills still work. Compare with the answer and grade yourself honestly, or set the runner up from the extension popup.'),
       h(
         'div',
         { class: 'bar' },
@@ -386,6 +392,7 @@ function runDrill(ctx, drill) {
     const visit = d.visit;
     const gone = () => ctx.state.drill !== d || d.visit !== visit;
     d.busy = true;
+    d.proving = false;
     ctx.rerender();
     const built = buildCheck(drill, answer);
     const res = await ctx.actions.run({ action: 'run', files: built.files, mainClass: built.mainClass, stdin: '', timeoutMs: 10000 }).catch((e) => ({ ok: false, error: e?.message ?? String(e) }));
@@ -400,10 +407,12 @@ function runDrill(ctx, drill) {
     let base = ctx.drills;
     if (drill.deck === MINE && !drill.verified) {
       d.busy = true;
+      d.proving = true;
       ctx.rerender();
       const proof = await prove(ctx, drill);
       if (gone()) return;
       d.busy = false;
+      d.proving = false;
       if (proof === 'later') {
         d.result = { ok: false, kind: 'unavailable', lines: ['This drill is new and still has to be proven with your JDK. Press Check again.'] };
         return ctx.rerender();
@@ -451,6 +460,7 @@ function runDrill(ctx, drill) {
       nextBtn,
       skip,
     ),
+    d.busy ? h('p', { class: 'meta', role: 'status', 'aria-live': 'polite', 'data-k': 'drill-status' }, d.proving ? 'First use: proving this drill with your JDK (it compiles Claude\'s answer and an empty one)…' : 'Checking your answer with the Java runner…') : null,
     resultBox(ctx, drill),
   );
 }
@@ -489,7 +499,7 @@ function skeletonRound(ctx) {
   const title = problemTitle(d.problem);
   const focus = LLD_PROBLEMS.find((p) => p.id === d.problem)?.focus;
   const left = () => SKELETON_MINUTES * 60 - Math.round(((d.endedAt ?? Date.now()) - d.startedAt) / 1000);
-  const timer = h('span', { class: 'meta drill-timer', role: 'timer', 'aria-label': 'Time left' }, clock(left()));
+  const timer = h('span', { class: 'meta drill-timer', role: 'timer', 'aria-label': 'Time left in this skeleton round' }, clock(left()));
   if (!d.endedAt) {
     const tick = setInterval(() => {
       if (!timer.isConnected) return clearInterval(tick);
@@ -528,11 +538,12 @@ function skeletonRound(ctx) {
       { class: 'bar' },
       h('button', { type: 'button', class: 'btn small primary', 'data-k': 'skel-score', disabled: d.busy, onClick: score }, d.busy ? 'Scoring…' : r ? 'Score again' : 'Score it'),
       r ? h('button', { type: 'button', class: 'btn small', 'data-k': 'skel-review', title: 'Puts a review request with your skeleton into the message box', onClick: async () => {
+        const text = skeletonReviewPrompt(title, d.input ?? '', r);
         try {
-          await ctx.actions.insert(skeletonReviewPrompt(title, d.input ?? '', r));
+          await ctx.actions.insert(text);
           ctx.actions.toast('Added to the message box. Send it when ready.');
-        } catch (e) {
-          ctx.actions.toast(e.message, 'error');
+        } catch {
+          insertFailed(ctx.actions, text);
         }
       } }, 'Ask Claude to review') : null,
     ),

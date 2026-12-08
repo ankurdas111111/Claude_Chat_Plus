@@ -21,10 +21,24 @@ test('levelFor: 100, 300, 600 … thresholds', () => {
 });
 
 test('streak counts consecutive days, today not required yet', () => {
-  assert.deepEqual(streakFor([act('answer-right', 10, 1), act('answer-right', 10, 2)], now), { days: 2, activeToday: false });
-  assert.deepEqual(streakFor([act('answer-right', 10, 0), act('answer-right', 10, 1), act('doubt', 2, 3)], now), { days: 2, activeToday: true });
-  assert.equal(streakFor([act('answer-right', 10, 2)], now).days, 0);
+  assert.deepEqual(streakFor([act('answer-right', 10, 1), act('answer-right', 10, 2)], now), { days: 2, activeToday: false, rest: false });
+  assert.equal(streakFor([act('answer-right', 10, 2)], now).days, 0, 'a gap right before today is not a rest day yet');
   assert.equal(streakFor([act('answer-right', 0, 0)], now).days, 0, 'zero-XP activity does not count');
+});
+
+test('streak: one missed day in a week is a rest day; a second one in the same week, or two in a row, ends it', () => {
+  const study = (...ago) => ago.map((d) => act('answer-right', 10, d));
+  assert.deepEqual(streakFor([...study(0, 1), act('doubt', 2, 3)], now), { days: 3, activeToday: true, rest: true });
+  assert.equal(streakFor(study(0, 2, 4), now).days, 2, 'two rest days within 7 days: the second one ends it');
+  assert.equal(streakFor(study(0, 3), now).days, 1, 'two missed days in a row end it');
+  assert.deepEqual(streakFor(study(0, 1, 2, 3, 4, 5, 6, 8, 9), now), { days: 9, activeToday: true, rest: false }, 'a rest day more than a week ago is not "this week"');
+  assert.equal(streakFor(study(0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 16), now).days, 15, 'one rest day per 7 days, again and again');
+});
+
+test('badges: the longest streak uses the same rest-day rule', () => {
+  const activity = [0, 1, 3].map((d) => act('answer-right', 10, d + 20));
+  assert.ok(earnedBadges({ activity }, now).includes('streak-3'));
+  assert.ok(!earnedBadges({ activity: [0, 2, 4].map((d) => act('answer-right', 10, d + 20)) }, now).includes('streak-3'));
 });
 
 test('badges come from real milestones', () => {

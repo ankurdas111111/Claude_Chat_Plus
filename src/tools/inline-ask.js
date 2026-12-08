@@ -4,6 +4,8 @@
 import { ASK_CHIPS, mdToHtml, replyKey, lineRange } from '../prep/helper-message.js';
 import { conversationId, conversationTitle, copyText, isDarkPage } from './page.js';
 import { h } from './dom.js';
+import { plainError } from '../prep/side-transport.js';
+import { askBackground } from './side-ask.js';
 
 const NO_REPLY_MS = 120000;
 
@@ -25,6 +27,7 @@ const CSS = `
 .ia-x { border: 0; background: none; color: var(--ia-muted); font-size: 15px; line-height: 1; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
 .ia-x:hover { background: var(--ia-bg2); color: var(--ia-text); }
 .ia-body { overflow: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 10px; }
+.ia-sep { padding-top: 8px; border-top: 1px dashed var(--ia-border); color: var(--ia-muted); font-size: 11.5px; }
 .ia-q { align-self: flex-end; max-width: 85%; padding: 6px 10px; border-radius: 10px 10px 2px 10px; background: var(--ia-bg2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ia-a { overflow-wrap: anywhere; }
 .ia-a p, .ia-a ul, .ia-a ol { margin: 0 0 8px; }
@@ -46,16 +49,21 @@ const CSS = `
 .ia-send { border: 0; border-radius: 8px; padding: 6px 12px; background: var(--ia-send); color: #fff; font: 600 12.5px/1 inherit; font-family: inherit; cursor: pointer; }
 .ia-send:disabled { opacity: .5; cursor: default; }
 .ia-tools { display: flex; gap: 6px; flex-wrap: wrap; }
+.ia-more { border-color: var(--ia-accent); color: var(--ia-accent); }
+.ia-fold { margin: 0 0 8px; border: 1px dashed var(--ia-border); border-radius: 8px; padding: 4px 8px; }
+.ia-fold > summary { cursor: pointer; color: var(--ia-muted); font-size: 12px; }
+.ia-fold[open] > summary { margin-bottom: 6px; }
 :host { --ia-bg: #ffffff; --ia-bg2: #f2f2f4; --ia-code: #f6f6f8; --ia-text: #1d1d1f; --ia-muted: #5f6066; --ia-border: #d6d6db; --ia-accent: #c2552f; --ia-send: var(--ia-accent); --ia-err: #b42318; }
 :host([data-ia-theme="dark"]) { --ia-bg: #232428; --ia-bg2: #2d2f34; --ia-code: #1a1b1e; --ia-text: #ececee; --ia-muted: #a1a3a9; --ia-border: #3a3c42; --ia-accent: #e08a6a; --ia-send: #b04a28; --ia-err: #ff8a80; }
 `;
 
-/** Put a floating element below the anchor rect, or above it when there is no room; always on screen. */
+/** Put a floating element below the anchor rect, or above it when there is no room; always on screen. Returns below. */
 function place(node, rect, gap = 8) {
   const { width, height } = node.getBoundingClientRect();
   const below = rect.bottom + gap + height <= innerHeight;
   node.style.left = `${Math.max(12, Math.min(rect.left, innerWidth - width - 12))}px`;
   node.style.top = `${Math.min(Math.max(12, below ? rect.bottom + gap : rect.top - height - gap), Math.max(12, innerHeight - height - 12))}px`;
+  return below;
 }
 
 /**
@@ -67,12 +75,21 @@ function keepOnScreen(node) {
   node.style.top = `${Math.max(12, Math.min(parseFloat(node.style.top), innerHeight - node.offsetHeight - 12))}px`;
 }
 
+/**
+ * A hint stays a hint: code blocks in the answer are folded behind "Show code" (the model adds code even when
+ * asked not to: CS50 duck, CodeHelp). `html` comes from mdToHtml, so every <pre> in it is one of its own.
+ */
+const foldCode = (html) => html.replace(/<pre/g, '<details class="ia-fold"><summary>Show code (gives part of the answer away)</summary><pre').replace(/<\/pre>/g, '</pre></details>');
+
 // Where you last dragged a card to (this page only): the next card opens there instead of at the selection.
 let dragged = null;
 
 /** Drag `card` by `handle` (buttons in the handle still click); Alt+arrow keys move it 24px. */
 function makeDraggable(card, handle) {
-  const remember = () => (dragged = { left: card.style.left, top: card.style.top });
+  const remember = () => {
+    dragged = { left: card.style.left, top: card.style.top };
+    card.__moved?.();
+  };
   handle.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || e.target.closest('button')) return;
     e.preventDefault();
@@ -115,11 +132,12 @@ function makeDraggable(card, handle) {
  * host: the editor's container; output: the Output panel body; editor: the workspace editor API
  * ({ view, selection() }); file(): the open file { name, content }; language: 'java' by default;
  * dark: always use the dark card (the workspace is dark whatever the page is).
+ * Returns { askAbout } for the workspace's own buttons (compiler errors, crashes, failing tests), or null.
  */
 export function attachInlineAsk({ host, output, editor, file, language = 'java', dark = false }) {
   const root = host.getRootNode();
-  if (!(root instanceof ShadowRoot) || root.__ccpInlineAsk) return;
-  root.__ccpInlineAsk = true;
+  if (!(root instanceof ShadowRoot)) return null;
+  if (root.__ccpInlineAsk) return root.__ccpInlineAsk;
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(CSS);
   root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
@@ -183,33 +201,90 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
     true,
   );
 
-  function openCard(what, rect) {
-    syncTheme();
-    root.querySelector('.ia-card')?.__close?.();
-    const where = what.kind === 'code' ? what.file || 'Code' : 'Output';
+  /** "Main.java" + " lines 1–5" for code, "Output" + ", 3 lines" for program output, "Dog.java" + " line 6 · compiler error". */
+  const label = (what) => {
+    if (what.kind === 'problem') return { where: what.file || 'Your program', range: `${what.line ? ` line ${what.line}` : ''} · ${what.tag || 'error'}` };
     const lines = what.kind === 'output' ? what.output.split('\n').length : 0;
-    const range = what.kind === 'code' ? ` ${lineRange(what.from, what.to)}` : `, ${lines} line${lines === 1 ? '' : 's'}`;
+    return { where: what.kind === 'code' ? what.file || 'Code' : 'Output', range: what.kind === 'code' ? ` ${lineRange(what.from, what.to)}` : `, ${lines} line${lines === 1 ? '' : 's'}` };
+  };
+
+  const placeholder = (what) => (what.kind === 'problem' ? 'Ask about this error… (Enter)' : 'Ask about this code… (Enter)');
+
+  /**
+   * Open the card (or point the open one at `what`); returns it. anchored: opened from what it is about (an
+   * error row), so it goes beside that even when you dragged an earlier card elsewhere.
+   */
+  function openCard(what, rect, anchored = false) {
+    syncTheme();
+    // A card is already open: it takes the new selection and keeps its questions and answers (one still being
+    // written goes on), instead of being replaced by an empty card.
+    const open = root.querySelector('.ia-card');
+    if (open?.__retarget) {
+      open.__retarget(what);
+      return open;
+    }
+    const { where, range } = label(what);
     const body = h('div', { class: 'ia-body' });
-    const input = h('input', { type: 'text', placeholder: 'Ask about this code… (Enter)', 'aria-label': 'Your question about the selected code' });
+    const input = h('input', { type: 'text', placeholder: placeholder(what), 'aria-label': 'Your question about the selected code' });
     const send = h('button', { type: 'button', class: 'ia-send' }, 'Ask');
     const chips = h(
       'div',
       { class: 'ia-chips', role: 'group', 'aria-label': 'Quick questions' },
-      ASK_CHIPS.map((c) => h('button', { type: 'button', class: 'ia-chip', title: c.question, onClick: () => ask(c.question, c.label) }, c.label)),
+      ASK_CHIPS.map((c) => h('button', { type: 'button', class: 'ia-chip', title: c.question, onClick: () => ask(c.question, c.label, { hideCode: !!c.hideCode }) }, c.label)),
     );
+    const whereParts = (l) => [`✦ ${l.where}`, h('small', {}, l.range), h('small', {}, ' · answered here, not in your chat')];
+    const whereEl = h('span', { class: 'where' }, ...whereParts({ where, range }));
     const card = h(
       'section',
       { class: 'ia-card', role: 'dialog', 'aria-label': `Ask Claude about ${where}` },
-      h('div', { class: 'ia-head', title: 'Drag to move (or Alt+arrow keys)' }, h('span', { class: 'where' }, `✦ ${where}`, h('small', {}, range), h('small', {}, ' · answered here, not in your chat')), h('button', { type: 'button', class: 'ia-x', title: 'Close (Esc)', 'aria-label': 'Close', onClick: () => close() }, '✕')),
+      h('div', { class: 'ia-head', title: 'Drag to move (or Alt+arrow keys)' }, whereEl, h('button', { type: 'button', class: 'ia-x', title: 'Close (Esc)', 'aria-label': 'Close', onClick: () => close() }, '✕')),
       chips,
       body,
       h('div', { class: 'ia-foot' }, input, send),
     );
     let asked = 0;
+    let contextSent = false; // the selected code (or output) went with a question already
     let active = null; // the question being answered: { cancel }
+    let queued = null; // [question, label, note, opts] asked from a workspace button while an answer was still coming
+    card.__retarget = (next) => {
+      // The same error or code again (a second chip on one compiler error): the helper chat already has it.
+      if (JSON.stringify(next) === JSON.stringify(what)) return;
+      what = next;
+      contextSent = false;
+      // The help ladder offered under an earlier answer was about the old error or code: it would ask about this one.
+      body.querySelectorAll('.ia-more').forEach((b) => b.remove());
+      const l = label(next);
+      whereEl.replaceChildren(...whereParts(l));
+      card.setAttribute('aria-label', `Ask Claude about ${l.where}`);
+      if (asked) {
+        body.append(h('div', { class: 'ia-sep', role: 'note' }, `Now about ${l.where}${l.range}`));
+        body.scrollTop = body.scrollHeight;
+      }
+      chips.hidden = !!active;
+      input.placeholder = placeholder(next);
+      fit();
+      input.focus();
+    };
+    // A workspace button's question: asked now, or right after the answer being written (the helper chat
+    // answers one at a time). A newer one replaces a question still waiting.
+    card.__ask = (question, label, opts) => {
+      if (!active) return ask(question, label, opts);
+      queued?.[2].remove();
+      const note = h('div', { class: 'ia-sep', role: 'note' }, `Next: ${label ?? question} (asked when this answer is done)`);
+      body.append(note);
+      body.scrollTop = body.scrollHeight;
+      queued = [question, label, note, opts];
+      return undefined;
+    };
     // The card opens small and grows as the answer streams in: keep it inside the window as it grows
-    // (and when the window shrinks), so its bottom never runs off screen.
-    const fit = () => keepOnScreen(card);
+    // (and when the window shrinks), so its bottom never runs off screen. A card opened above what it is about
+    // (an error in the bottom panel, code near the window's foot) grows upward, so it never covers it.
+    let bottomAt = null;
+    card.__moved = () => (bottomAt = null);
+    const fit = () => {
+      if (bottomAt != null) card.style.top = `${bottomAt - card.offsetHeight}px`;
+      keepOnScreen(card);
+    };
     const grow = new ResizeObserver(fit);
     const close = () => {
       active?.cancel();
@@ -231,29 +306,38 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
     });
     send.addEventListener('click', () => ask(input.value));
     root.append(card);
-    if (dragged) {
+    if (dragged && !anchored) {
       card.style.left = dragged.left;
       card.style.top = dragged.top;
       fit();
-    } else place(card, rect);
+    } else if (!place(card, rect)) bottomAt = parseFloat(card.style.top) + card.offsetHeight;
     makeDraggable(card, card.querySelector('.ia-head'));
     grow.observe(card);
     addEventListener('resize', fit);
     input.focus();
 
-    async function ask(question, label) {
+    /**
+     * opts.hideCode folds code in the answer; opts.more: the next steps of a help ladder ({ question, label,
+     * help, hideCode, next }: next = a follow-up rather than more help), offered one at a time after the
+     * answer; opts.onHelp: called when a step that gives part
+     * of the answer away is asked from here.
+     */
+    async function ask(question, label, opts = {}) {
       const q = String(question ?? '').trim();
-      // One question at a time (Enter as well as the button): the helper chat answers in order.
-      if (active || (!q && asked)) return;
+      // One question at a time (Enter as well as the button): the helper chat answers in order. An empty
+      // question means "explain this", which needs the selection to go with it.
+      if (active || (!q && contextSent)) return;
       input.value = '';
       send.disabled = true;
       chips.hidden = true;
       const lesson = conversationId();
       const fileNow = file();
-      const parts = asked
+      const parts = contextSent
         ? { question: q }
         : { ...what, question: q, fileCode: what.kind === 'output' ? (fileNow?.content ?? '').slice(0, 6000) : '' };
       asked += 1;
+      contextSent = true;
+      if (opts.countHelp) opts.onHelp?.();
       body.append(h('div', { class: 'ia-q' }, label ?? (q || 'Explain this.')));
       const answer = h('div', { class: 'ia-a', 'aria-busy': 'true' });
       const status = h('div', { class: 'ia-status', role: 'status' }, h('span', { class: 'ia-dot', 'aria-hidden': 'true' }), 'Asking Claude in your code-helper chat…');
@@ -280,7 +364,11 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
         const r = changes[key].newValue;
         if (r.error) return finish(r.error);
         arm();
-        answer.innerHTML = mdToHtml(r.markdown ?? ''); // escaped by mdToHtml: only its own tags reach the DOM
+        const html = mdToHtml(r.markdown ?? ''); // escaped by mdToHtml: only its own tags reach the DOM
+        // A "Show code" fold opened while the answer streams stays open when the answer is redrawn.
+        const open = [...answer.querySelectorAll('details.ia-fold')].map((d) => /** @type {HTMLDetailsElement} */ (d).open);
+        answer.innerHTML = opts.hideCode ? foldCode(html) : html;
+        answer.querySelectorAll('details.ia-fold').forEach((d, i) => open[i] && (/** @type {HTMLDetailsElement} */ (d).open = true));
         body.scrollTop = body.scrollHeight;
         if (r.done) finish();
       };
@@ -299,35 +387,69 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
           h(
             'span',
             { class: 'ia-tools' },
+            // The next step of a help ladder: one button, so going further is a choice and not the default.
+            !error &&
+              (opts.more?.length ?? 0) > 0 &&
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'ia-btn ia-more',
+                  title: opts.more[0].question,
+                  onClick: (e) => {
+                    const [step, ...rest] = opts.more;
+                    e.currentTarget.remove();
+                    // Counted when it is actually asked: a step still waiting can be replaced by a newer question.
+                    card.__ask(step.question, step.label, { hideCode: step.hideCode, more: rest, onHelp: opts.onHelp, countHelp: !!step.help });
+                  },
+                },
+                `${opts.more[0].next ? 'Next' : 'More help'}: ${opts.more[0].label} →`,
+              ),
             !error && h('button', { type: 'button', class: 'ia-btn', onClick: async () => (note.textContent = (await copyText(answer.innerText)) ? 'Copied. ' : 'Copy failed. ') }, 'Copy answer'),
             h('button', { type: 'button', class: 'ia-btn', title: 'Open the full helper conversation', onClick: () => chrome.runtime.sendMessage({ type: 'helper:show', lesson }).catch(() => {}) }, 'Show helper chat'),
           ),
         );
         if (!error) input.placeholder = 'Follow-up question… (Enter)';
         input.focus();
+        if (queued) {
+          const [q, l, n, o] = queued;
+          queued = null;
+          n.remove();
+          ask(q, l, o);
+        }
       };
       chrome.storage.onChanged.addListener(onChange);
       active = { id, cancel: stop };
       let res;
       try {
-        res = await chrome.runtime.sendMessage({
-          type: 'helper:ask',
-          id,
-          lesson,
-          title: conversationTitle(),
-          language,
-          parts,
-        });
+        res = await askBackground({ type: 'helper:ask', id, lesson, title: conversationTitle(), language, parts });
       } catch (e) {
-        res = { ok: false, error: e.message };
+        res = { ok: false, error: plainError(e, 'code-helper chat') };
       }
-      if (!res?.ok) return finish(res?.error ?? 'Could not reach the helper chat.');
+      if (!res?.ok) return finish(plainError(res?.error ?? 'Could not reach the code-helper chat.', 'code-helper chat'));
       if (done) return;
-      status.lastChild.textContent = res.first ? 'Opened your code-helper chat (minimised window). Claude is answering…' : 'Claude is answering…';
+      status.lastChild.textContent = res.first ? 'Opened your code-helper chat in a background tab. Claude is answering…' : 'Claude is answering…';
       arm();
     }
+    return card;
   }
 
+  const api = {
+    /**
+     * A workspace button (Explain simply, Smallest fix… on a compiler error, a crash or a failing test): ask in
+     * the code-helper chat, answer in the card by the button, never in the lesson chat.
+     * @param {{ kind: 'problem', tag?: string, lead?: string, file?: string, line?: number, problem: string, code?: string, files?: { name: string, content: string }[] }} what
+     * @param {{ question: string, label?: string, hideCode?: boolean, more?: any[], onHelp?: () => void }} q
+     * @param {Element} [anchor] what it is about (the error row): the card opens beside it
+     */
+    askAbout(what, { question, label: chip, ...opts }, anchor) {
+      hideFab();
+      const r = (anchor ?? host).getBoundingClientRect();
+      openCard(what, { left: r.left, top: r.top, bottom: r.bottom }, true).__ask(question, chip, opts);
+    },
+  };
+  root.__ccpInlineAsk = api;
+  return api;
 }
 
 /** Reply entries nobody is reading any more (card closed, tab gone, answer finished after a timeout). */

@@ -42,6 +42,13 @@ export function listTurns() {
     }));
 }
 
+/** Claude's replies, in page order. */
+export const assistantTurns = () => listTurns().filter((t) => t.role === 'assistant');
+
+const COMPOSER_SEL = 'div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"]';
+/** Claude's message box: the page adapter's finder when it has one. @param {{ findComposer?: () => Element | null }} api */
+export const composerBox = (api) => api.findComposer?.() ?? document.querySelector(COMPOSER_SEL);
+
 const STREAM_SEL = '[data-is-streaming="true"]';
 const STOP_SEL = 'button[aria-label="Stop response" i]';
 const ACTIONS_SEL = '[data-testid="message-actions"]';

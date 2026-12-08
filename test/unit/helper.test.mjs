@@ -26,6 +26,20 @@ test('output selection carries the output and the open file for context', () => 
   assert.match(m, /Question: Explain this/);
 });
 
+test('a compiler error carries the message, where it is, the lines around it, and the question', () => {
+  const m = helperMessage({ first: false, lead: 'The compiler reported this', file: 'Dog.java', line: 6, problem: 'method does not override or implement a method from a supertype', code: '5    @Override\n6 >  public void speak() {}', question: 'Give me a hint.' });
+  assert.match(m, /The compiler reported this \(Dog\.java, line 6\):\n```\nmethod does not override/);
+  assert.match(m, /The code around it \(> marks the line\):\n```java\n5 {4}@Override\n6 > {2}public void speak\(\) \{\}\n```/);
+  assert.match(m, /Question: Give me a hint\.$/);
+  assert.ok(!/My program printed this/.test(m));
+});
+
+test('a failing test sends its output and the whole files', () => {
+  const m = helperMessage({ first: false, lead: 'My test DogTest failed with this', file: 'DogTest.java', problem: 'AssertionError: FAILED: bark', files: [{ name: 'DogTest.java', content: 'class DogTest {}' }, { name: 'Dog.java', content: 'class Dog {}' }], question: 'Why?' });
+  assert.match(m, /My test DogTest failed with this \(DogTest\.java\):\n```\nAssertionError/);
+  assert.match(m, /DogTest\.java:\n```java\nclass DogTest \{\}\n```\n\nDog\.java:\n```java\nclass Dog \{\}\n```/);
+});
+
 test('a fence inside the code gets a longer fence', () => {
   const m = helperMessage({ first: false, file: 'A.java', from: 1, to: 1, code: 'String s = "```";', question: 'x' });
   assert.match(m, /````java\nString s = "```";\n````/);
@@ -50,4 +64,10 @@ test('mdToHtml escapes HTML from the reply and renders the common markdown', () 
 test('mdToHtml: numbered lists and an unfinished fence while streaming', () => {
   assert.match(mdToHtml('1. a\n2. b'), /<ol><li>a<\/li><li>b<\/li><\/ol>/);
   assert.match(mdToHtml('text\n\n```java\nint x'), /<pre data-lang="java"><code>int x<\/code><\/pre>/);
+});
+
+test('mdToHtml: code inside a numbered step is a code block (so a hint can fold it), and the numbering carries on', () => {
+  const html = mdToHtml('1. Add this:\n   ```java\n   class A {\n       int x;\n\n   }\n   ```\n2. Run it.');
+  assert.ok(html.includes('<ol><li>Add this:</li></ol><pre data-lang="java"><code>class A {\n    int x;\n\n}</code></pre><ol start="2"><li>Run it.</li></ol>'), html);
+  assert.match(mdToHtml('~~~\nx\n~~~'), /<pre><code>x<\/code><\/pre>/);
 });

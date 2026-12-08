@@ -43,17 +43,31 @@ export function levelFor(xp) {
   return { level: n + 1, name: LEVEL_NAMES[Math.min(n, LEVEL_NAMES.length - 1)], into: xp - floor, span: next - floor, next };
 }
 
-/** Consecutive days with XP, ending today (or yesterday: today is not over yet). */
+const dayBefore = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
+
+/**
+ * Days with XP in a row, ending today (or yesterday: today is not over yet). Forgiving: one missed day in any 7,
+ * between two study days, is a rest day and keeps the streak (a broken streak discourages; a repairable one much
+ * less: Silverman & Barasch 2023). Rest days are not counted as study days. rest: one was used in the last 7 days.
+ */
 export function streakFor(activity, now = Date.now()) {
   const days = new Set(activity.filter((a) => a.xp > 0).map((a) => dayKey(a.at)));
   let d = new Date(now);
-  if (!days.has(dayKey(d))) d = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
+  if (!days.has(dayKey(d))) d = dayBefore(d);
   let n = 0;
-  while (days.has(dayKey(d))) {
-    n += 1;
-    d = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
+  let rest = false;
+  let lastRest = -Infinity;
+  for (let i = 0; ; i += 1) {
+    if (days.has(dayKey(d))) {
+      n += 1;
+      d = dayBefore(d);
+    } else if (n > 0 && i - lastRest >= 7 && days.has(dayKey(dayBefore(d)))) {
+      if (i < 7) rest = true;
+      lastRest = i;
+      d = dayBefore(d);
+    } else break;
   }
-  return { days: n, activeToday: days.has(dayKey(now)) };
+  return { days: n, activeToday: days.has(dayKey(now)), rest };
 }
 
 export const BADGES = [
@@ -91,14 +105,24 @@ export function earnedBadges({ activity, quizzes = [], learned = 0, comebacks = 
   return BADGES.filter((b) => has[b.id]).map((b) => b.id);
 }
 
+/** The longest streak ever, with the same rest-day rule as streakFor. */
 function longestStreak(activity) {
   const days = [...new Set(activity.filter((a) => a.xp > 0).map((a) => dayKey(a.at)))].sort();
   let best = 0;
   let run = 0;
   let prev = 0;
+  let lastRest = -Infinity;
   for (const d of days) {
     const t = new Date(`${d}T12:00:00`).getTime();
-    run = prev && Math.round((t - prev) / 86400000) === 1 ? run + 1 : 1;
+    const gap = prev ? Math.round((t - prev) / 86400000) : 0;
+    if (gap === 1) run += 1;
+    else if (gap === 2 && t - lastRest >= 7 * 86400000) {
+      run += 1;
+      lastRest = t;
+    } else {
+      run = 1;
+      lastRest = -Infinity;
+    }
     best = Math.max(best, run);
     prev = t;
   }

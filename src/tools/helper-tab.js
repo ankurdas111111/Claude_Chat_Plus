@@ -2,15 +2,15 @@
 // Claude's box, press Send, then stream Claude's reply into chrome.storage (replyKey(id)) for the
 // workspace that asked. Driven by DOM mutations, not polling timers: the helper window is minimised, and
 // Chrome throttles timers in hidden pages to as little as once a minute.
-import { listTurns, isStreaming, conversationId } from './page.js';
+import { assistantTurns as assistants, composerBox, isStreaming, conversationId } from './page.js';
 import { toMarkdown } from './markdown.js';
 import { replyKey } from '../prep/helper-message.js';
 import { routeOf } from './route.js';
+import { claimQuestion, releaseQuestion, onceFor, markSent, repeatResult } from './side-seen.js';
 
 const MAX_MS = 5 * 60 * 1000;
 const BUSY_MS = 3 * 60 * 1000; // longest wait for the previous answer before a new question is typed
 const WRITE_EVERY_MS = 300; // streaming updates to the workspace, at most ~3 a second
-const COMPOSER = 'div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"]';
 const COMPOSER_MS = 30000;
 
 // The answer is kept per chat address: if this window is moved to another chat (the lesson, say), that
@@ -31,7 +31,6 @@ export function isHelperTab() {
   return p;
 }
 
-const assistants = () => listTurns().filter((t) => t.role === 'assistant');
 const put = (id, value) => chrome.storage.local.set({ [replyKey(id)]: { ...value, at: Date.now() } }).catch(() => {});
 
 /**
@@ -149,6 +148,7 @@ function streamReply(id, before, onDone) {
   check();
 }
 
+/** Registered before anything in the page is awaited (src/tools/index.js), so side:ready means this can answer. */
 export function startHelperTab(api) {
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (msg?.type === 'helper:created') {
@@ -157,10 +157,11 @@ export function startHelperTab(api) {
       return false;
     }
     if (msg?.type !== 'helper:deliver') return false;
-    (async () => {
+    // A repeat while the first handover is still being handled here waits for, and shares, its result.
+    onceFor(msg.id, async () => {
       markHelper(conversationId());
-      // A minimised window loads slowly (throttled): wait for the same box insert() will type into.
-      const box = await whenTrue(() => api.findComposer?.() ?? document.querySelector(COMPOSER), COMPOSER_MS, { childList: true, subtree: true });
+      // A background page loads slowly (throttled): wait for the same box insert() will type into.
+      const box = await whenTrue(() => composerBox(api), COMPOSER_MS, { childList: true, subtree: true });
       if (/^\/login/.test(location.pathname)) return { ok: false, error: 'The helper chat is asking you to sign in to claude.ai. Sign in there (Show helper chat), then ask again.' };
       if (!box) return { ok: false, noComposer: true, error: 'The helper chat\'s message box did not appear. Show helper chat, check it has loaded, then ask again.' };
       // Typing while Claude still answers the previous question leaves the text stuck in the box (Send is
@@ -168,20 +169,24 @@ export function startHelperTab(api) {
       if (!(await whenIdle(BUSY_MS))) return { ok: false, error: 'Claude is still answering the previous question in the helper chat. Ask again when it finishes.' };
       // Known helper chat: only that address. No address yet: only a fresh /new page, never an existing chat.
       const moved = msg.expectConv ? conversationId() !== msg.expectConv : routeOf(location.pathname).kind !== 'new';
-      if (moved) return { ok: false, error: 'The helper window is showing a different chat now, so nothing was sent. Ask again to reopen the helper chat.' };
+      if (moved) return { ok: false, error: 'The code-helper tab is showing a different chat now, so nothing was sent. Ask again to reopen the helper chat.' };
+      // A handover sent again (its reply was lost on the way back) is answered, never typed a second time.
+      if (!(await claimQuestion(msg.id))) return repeatResult(msg.id, 'helper chat');
       const before = assistants().length;
       const conv = conversationId(); // before Send: a new chat gets its address when Send is pressed
       try {
         await api.insert(msg.text);
       } catch (e) {
+        await releaseQuestion(msg.id);
         return { ok: false, noComposer: true, error: e?.message ?? String(e) };
       }
       if (!(await api.send())) return { ok: false, error: 'The question is in the helper chat\'s message box, but Send was not available (Claude may still be answering an earlier question).' };
+      await markSent(msg.id);
       // Only a first question (sent from /new, no known address) reports the chat it created.
       const onDone = msg.expectConv || conv ? null : reportNewChat(msg.lesson, conv);
       streamReply(msg.id, before, onDone);
       return { ok: true };
-    })().then(reply, (e) => reply({ ok: false, error: e?.message ?? String(e) }));
+    }).then(reply, (e) => reply({ ok: false, error: e?.message ?? String(e) }));
     return true;
   });
 }

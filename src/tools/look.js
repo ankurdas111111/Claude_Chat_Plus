@@ -94,6 +94,49 @@ export const READING_FONTS = {
 /** Size limits for the reading prefs, used by the popup and the unit tests (the page keeps its own copy in content.js). */
 export const READING_CLAMPS = { fontSize: [14, 32], codeFontSize: [12, 24], lineWidth: [560, 1600], lineSpacing: [1.3, 2.2] };
 
+/** Line width as named steps (popup control and the Alt+Shift+[ / ] shortcuts). Full uses the whole free width. */
+export const WIDTH_STEPS = [
+  { id: 'narrow', label: 'Narrow', lineWidth: 760 },
+  { id: 'medium', label: 'Medium', lineWidth: 900 },
+  { id: 'wide', label: 'Wide', lineWidth: 1100 },
+  { id: 'full', label: 'Full', fullWidth: true },
+];
+
+/** The step the prefs sit on; 'custom' for a width between steps. Unset prefs mean Full (the default). */
+export function widthStep(p = {}) {
+  if (p.fullWidth ?? true) return 'full';
+  return WIDTH_STEPS.find((s) => s.lineWidth === Number(p.lineWidth ?? 900))?.id ?? 'custom';
+}
+
+/** The prefs a step stands for; an unknown id (custom) only turns Full width off. */
+export function widthPrefs(id) {
+  const s = WIDTH_STEPS.find((x) => x.id === id);
+  if (!s) return { fullWidth: false };
+  return s.fullWidth ? { fullWidth: true } : { fullWidth: false, lineWidth: s.lineWidth };
+}
+
+/**
+ * One step wider (dir 1) or narrower (dir -1), stopping at Full and Narrow; from a custom width, the nearest step
+ * in that direction.
+ */
+export function widthStepBy(p = {}, dir = 1) {
+  const now = widthStep(p);
+  const last = WIDTH_STEPS.length - 1;
+  if (now === 'custom') {
+    const w = Number(p.lineWidth);
+    const pick = dir > 0 ? WIDTH_STEPS.find((s) => !(s.lineWidth <= w)) : [...WIDTH_STEPS].reverse().find((s) => s.lineWidth < w);
+    return (pick ?? WIDTH_STEPS[dir > 0 ? last : 0]).id;
+  }
+  const i = WIDTH_STEPS.findIndex((s) => s.id === now);
+  return WIDTH_STEPS[Math.min(last, Math.max(0, i + (dir > 0 ? 1 : -1)))].id;
+}
+
+/** Text size moved by `delta` px, kept inside the allowed range. */
+export function stepFontSize(p = {}, delta = 1) {
+  const [min, max] = READING_CLAMPS.fontSize;
+  return Math.min(max, Math.max(min, Math.round(Number(p.fontSize ?? 17) || 17) + delta));
+}
+
 export const CODE_FONTS = {
   system: { label: 'System monospace', stack: MONO },
   jetbrains: { label: 'JetBrains Mono', stack: `"CCP JetBrains Mono", "JetBrains Mono", ${MONO}` },
@@ -205,6 +248,7 @@ ${t}, ${t} body, ${t} .dark, ${t} [data-theme] {
 }
 ${t} { color-scheme: ${dark ? 'dark' : 'light'}; }
 ${t} body { background-color: ${c.bg0} !important; color: ${c.text0}; }
+${t} [data-cx-surface] { background-color: ${c.bg0} !important; color: ${c.text0}; }
 ${t} ${PROSE} { color: ${c.text0} !important; }
 ${t} ${HEADS} { color: ${c.text0} !important; }
 ${t} main a:not(pre *) { color: ${accent} !important; text-underline-offset: 2px; }
@@ -216,6 +260,23 @@ ${t} pre.cx-pre > cx-gutter { color: ${c.text2} !important; border-right-color: 
 ${t} ::selection { background: color-mix(in srgb, ${accent} 32%, transparent); }
 ${t} * { scrollbar-color: ${c.border} transparent; }
 ${t} :focus-visible { outline-color: ${accent}; }`;
+}
+
+/**
+ * Rules for the wrappers src/tools/width.js marks: data-cx-wide (Full width) or data-cx-line (Line width).
+ * Tokens: row = flex item in a row, fill = drop side margins, pad = drop gutter padding.
+ */
+export function lookWidthCss({ fullWidth, lineWidth }, root = 'html[data-cx-on]') {
+  const attr = fullWidth ? 'data-cx-wide' : 'data-cx-line';
+  const cap = fullWidth ? 'none' : `${Math.round(Number(lineWidth) || 900)}px`;
+  const side = fullWidth ? '0' : 'auto';
+  const a = `${root} [${attr}]`;
+  return `
+/* ---------- measured width (src/tools/width.js) ---------- */
+${a} { max-width: ${cap} !important; width: auto !important; min-width: 0 !important; grid-column: 1 / -1 !important; }
+${a}[${attr}~="row"] { flex: 1 1 auto !important; }
+${a}[${attr}~="fill"], ${a}[${attr}~="pad"] { margin-left: ${side} !important; margin-right: ${side} !important; }
+${a}[${attr}~="pad"] { padding-left: 0 !important; padding-right: 0 !important; }`;
 }
 
 /** CSS appended to the reading stylesheet. Empty when nothing differs from claude.ai's own look. */

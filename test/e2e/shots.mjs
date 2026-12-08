@@ -36,7 +36,7 @@ await page.keyboard.insertText('\n// a deliberately long line to check soft wrap
 await page.screenshot({ path: path.join(out, 'code-chat-1440.png') });
 console.log('lines', JSON.stringify(await page.evaluate(() => [...document.querySelector('#claude-java-ide-host').shadowRoot.querySelectorAll('.cm-line')].slice(11, 14).map((l) => l.getAttribute('style') + ' | ' + getComputedStyle(l).textIndent + ' ' + getComputedStyle(l).paddingLeft))));
 console.log('errors', JSON.stringify(errs));
-await ws.locator('button[aria-haspopup="menu"]').first().click();
+await ws.getByRole('button', { name: 'More code actions' }).click();
 await page.waitForTimeout(300);
 await page.screenshot({ path: path.join(out, 'code-menu-1440.png') });
 await page.keyboard.press('Escape');

@@ -108,12 +108,26 @@ function render(node, ctx) {
       for (const li of node.childNodes ?? []) {
         if (li.nodeType !== ELEMENT || li.tagName.toUpperCase() !== 'LI') continue;
         const marker = ordered ? `${i++}.` : '-';
-        const body = children(li, { ...ctx, listDepth: ctx.listDepth + 1 })
-          .replace(/\n{2,}/g, '\n')
-          .trim()
-          .split('\n');
-        s += `${indent}${marker} ${body[0] ?? ''}\n`;
-        for (const line of body.slice(1)) s += line.startsWith(' ') || /^\s*([-*]|\d+\.)\s/.test(line) ? `${line}\n` : `${indent}   ${line}\n`;
+        const body = children(li, { ...ctx, listDepth: ctx.listDepth + 1 }).trim().split('\n');
+        // Blank lines between an item's blocks are dropped; a code block inside the item keeps all its lines
+        // and their own indentation, every line moved in by the same amount (a nested list's block already is).
+        let first = true;
+        let fence = null;
+        for (const line of body) {
+          const f = /^(\s*)(`{3,}|~{3,})/.exec(line);
+          if (fence) {
+            s += `${fence.keep || !line ? line : `${indent}   ${line}`}\n`;
+            if (f && line.trim() === fence.mark) fence = null;
+            continue;
+          }
+          if (!line.trim()) continue;
+          if (f) fence = { mark: f[2], keep: f[1].length > 0 };
+          if (first) s += `${indent}${marker} ${line}\n`;
+          else if (f) s += `${fence.keep ? line : `${indent}   ${line}`}\n`;
+          else s += line.startsWith(' ') || /^\s*([-*]|\d+\.)\s/.test(line) ? `${line}\n` : `${indent}   ${line}\n`;
+          first = false;
+        }
+        if (first) s += `${indent}${marker} \n`;
       }
       return ctx.listDepth ? `\n${s}` : `\n\n${s}\n`;
     }

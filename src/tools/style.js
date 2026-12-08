@@ -221,6 +221,17 @@ pre.blanks { white-space: pre-wrap; max-height: none; line-height: 2; }
 .pl-fs legend { padding: 0; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
 .pl-check { font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; }
 .pl-ms .pname { flex: 1 1 auto; min-width: 0; }
+.search.grow { flex: 1 1 160px; width: auto; }
+.jump.inline { display: inline; padding: 0; }
+.stack.fill { flex: 1 1 auto; min-height: 0; }
+.pl-bar { grid-column: 1 / -1; width: 100%; height: 6px; border: 0; border-radius: 3px; background: var(--bg-3); overflow: hidden; appearance: none; }
+.pl-bar::-webkit-progress-bar { background: var(--bg-3); }
+.pl-bar::-webkit-progress-value { background: var(--accent); }
+.pl-bar::-moz-progress-bar { background: var(--accent); }
+.pl-counts { grid-column: 1 / -1; font-variant-numeric: tabular-nums; }
+.pl-fs .err { flex: 1 0 100%; }
+.pl-foot { justify-content: space-between; }
+.pl-preview { flex: 1 1 160px; font-variant-numeric: tabular-nums; }
 
 .palette-wrap { position: fixed; inset: 0; z-index: 2147483001; background: rgba(20, 16, 8, .28); display: flex; justify-content: center; align-items: flex-start; padding: 14vh 16px 16px; }
 .palette { width: min(620px, 100%); background: var(--bg); color: var(--text); font: 13px/1.45 var(--sans); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; }
@@ -231,6 +242,7 @@ pre.blanks { white-space: pre-wrap; max-height: none; line-height: 2; }
 .pal-item span { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pal-item.sel, .pal-item:hover { background: var(--bg-2); }
 .pal-item.sel { box-shadow: inset 2px 0 0 var(--accent); }
+.pal-act span kbd { padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; font: 11px ui-monospace, Menlo, Consolas, monospace; }
 .pal-empty, .pal-preview { padding: 10px; color: var(--muted); white-space: pre-wrap; }
 .pal-hint { margin: 0; padding: 7px 14px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
 

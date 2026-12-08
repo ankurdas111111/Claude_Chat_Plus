@@ -379,7 +379,7 @@ await check('doubts: select text, Explain opens the doubts chat in its own full-
   // a second doubt goes to the same side chat
   await page.evaluate(() => window.getSelection().removeAllRanges());
   await para.dblclick();
-  await tools.locator('.sel-pop').getByRole('button', { name: 'Ask in doubts chat' }).click();
+  await tools.locator('.sel-pop input').click();
   await tools.locator('.sel-pop input').fill('is it O(n)?');
   await page.keyboard.press('Enter');
   await side.waitForFunction(() => (window.__sent ?? []).length > 1, null, { timeout: 20000 });
@@ -445,7 +445,7 @@ await check('editor: Format re-indents the file, toolbar fits on one row, design
   await ws.locator('.cm-content').first().click();
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.insertText('public class Main {\npublic static void main(String[] args) {\nint x = 1;\nSystem.out.println(x);\n}\n}');
-  await ws.locator('button[aria-haspopup="menu"]').first().click();
+  await ws.getByRole('button', { name: 'More code actions' }).click();
   await ws.getByRole('menuitem', { name: /Format code/ }).click();
   await page.waitForTimeout(300);
   const code = await ws.locator('.cm-content').first().innerText();
@@ -460,11 +460,11 @@ await check('editor: Format re-indents the file, toolbar fits on one row, design
   const more = ws.locator('.more-menu');
   const layout = () => ws.locator('#panel').getAttribute('data-layout');
   const before = await layout();
-  await ws.locator('button[aria-haspopup="menu"]').first().click();
+  await ws.getByRole('button', { name: 'More code actions' }).click();
   assert(await more.isVisible(), 'menu did not open');
   await page.keyboard.press('Escape');
   assert(!(await more.isVisible()) && (await layout()) === before, `Escape: menu ${await more.isVisible()}, layout ${await layout()}`);
-  await ws.locator('button[aria-haspopup="menu"]').first().click();
+  await ws.getByRole('button', { name: 'More code actions' }).click();
   await page.waitForTimeout(150); // the outside-click listener starts one tick after opening
   await page.mouse.click(200, 300);
   await page.waitForTimeout(200);
@@ -497,7 +497,7 @@ await check('editor: no suggestions while typing by default; Ctrl+Space lists na
   assert(!/Map \(HashMap\)/.test(await tip.innerText()), 'snippet bodies offered while the option is off');
   await page.keyboard.press('Escape');
   // turn it on: typing opens the list again (and the snippet is back)
-  await ws.locator('button[aria-haspopup="menu"]').first().click();
+  await ws.getByRole('button', { name: 'More code actions' }).click();
   await ws.locator('.more-menu label', { hasText: 'Suggest while typing' }).click();
   await page.keyboard.press('Escape');
   await typeAtEnd('ma');
@@ -505,7 +505,7 @@ await check('editor: no suggestions while typing by default; Ctrl+Space lists na
   assert(/Map \(HashMap\)/.test(await tip.innerText()), 'snippet missing with the option on');
   await page.keyboard.press('Escape');
   // back off for the rest of the suite, and leave the file as Format left it
-  await ws.locator('button[aria-haspopup="menu"]').first().click();
+  await ws.getByRole('button', { name: 'More code actions' }).click();
   await ws.locator('.more-menu label', { hasText: 'Suggest while typing' }).click();
   await page.keyboard.press('Escape');
   for (let k = 0; k < 6; k++) await page.keyboard.press('Backspace');
@@ -516,7 +516,7 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
   await ws.locator('button', { hasText: 'Collect' }).first().click();
   await page.waitForFunction((k) => (window.__sent ?? []).length > k, n, { timeout: 5000 });
   const asked = (await page.evaluate(() => window.__sent)).pop();
-  assert(/complete, up-to-date code for everything/.test(asked) && /\/\/ File: Name\.java/.test(asked), asked.slice(0, 200));
+  assert(/complete, up-to-date code for the exercise we are working on now/.test(asked) && /only this exercise/.test(asked) && /\/\/ File: Name\.java/.test(asked), asked.slice(0, 300));
   // Claude answers with every file (several in one block, as asked)
   await page.evaluate((text) => {
     const u = document.createElement('div');
@@ -609,6 +609,60 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
   assert(/exit code 0/.test(out) && /15\.71/.test(out), out.slice(0, 300));
 });
 
+await check('collect all exercises: each exercise is saved on its own with its own Main, picked from the header and run separately', async () => {
+  const n = (await page.evaluate(() => window.__sent ?? [])).length;
+  await ws.getByRole('button', { name: 'More ways to collect' }).click();
+  await ws.locator('.collect-menu .menu-item', { hasText: 'All exercises' }).click();
+  await page.waitForFunction((k) => (window.__sent ?? []).length > k, n, { timeout: 5000 });
+  const asked = (await page.evaluate(() => window.__sent)).pop();
+  assert(/every exercise in this conversation so far/.test(asked) && /\/\/ Exercise: <short name>/.test(asked), asked.slice(0, 300));
+  await page.evaluate((text) => {
+    const u = document.createElement('div');
+    u.setAttribute('data-testid', 'user-message');
+    u.textContent = text;
+    const m = document.createElement('div');
+    m.className = 'font-claude-response';
+    const code = (s) => { const pre = document.createElement('pre'); const c = document.createElement('code'); c.className = 'language-java'; c.textContent = s; pre.append(c); return pre; };
+    m.append(
+      code('// Exercise: Bank account\n// File: Account.java\npublic class Account {\n    private long b;\n    void deposit(long x) { b += x; }\n    long balance() { return b; }\n}'),
+      code('// Exercise: Bank account\n// File: Main.java\npublic class Main {\n    public static void main(String[] args) {\n        Account a = new Account();\n        a.deposit(70);\n        System.out.println("balance " + a.balance());\n    }\n}'),
+      code('// Exercise: Shapes\n// File: Shape.java\npublic interface Shape {\n    double area();\n}\n\n// Exercise: Shapes\n// File: Circle.java\npublic class Circle implements Shape {\n    private final double r;\n    public Circle(double r) { this.r = r; }\n    public double area() { return Math.PI * r * r; }\n}\n\n// Exercise: Shapes\n// File: Main.java\nimport java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        List<Shape> shapes = List.of(new Circle(1), new Circle(2));\n        System.out.printf("%.2f%n", shapes.stream().mapToDouble(Shape::area).sum());\n    }\n}'),
+    );
+    const bar = document.createElement('div');
+    bar.setAttribute('data-testid', 'message-actions');
+    bar.setAttribute('role', 'toolbar');
+    m.append(bar);
+    document.querySelector('main').append(u, m);
+  }, asked);
+  const pick = ws.locator('#exercisePick');
+  await pick.waitFor({ state: 'visible', timeout: 20000 });
+  // Collect compiles the open exercise; switching waits for that
+  await page.waitForFunction(() => /^(Compiled|Compilation failed)/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.chip')?.textContent ?? ''), null, { timeout: 30000 });
+  const opts = (await pick.locator('option').allInnerTexts()).map((s) => s.trim());
+  assert(opts.length === 2 && opts.includes('Bank account'), `picker: ${opts}`);
+  // the open exercise kept only its own classes: nothing from the bank account leaked in
+  const files = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
+  assert(files.some((f) => f.endsWith('Circle.java')) && !files.some((f) => f.endsWith('Account.java')), `files: ${files}`);
+  const shapes = await pick.inputValue();
+  // the other exercise opens with its own files and runs its own Main
+  await pick.selectOption({ label: 'Bank account' });
+  await page.waitForFunction(() => [...document.querySelector('#claude-java-ide-host').shadowRoot.querySelectorAll('.file-list:not(.refs) .file-name')].some((e) => /Account\.java/.test(e.textContent)), null, { timeout: 5000 });
+  const bank = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
+  assert(bank.length === 2 && !bank.some((f) => f.endsWith('Circle.java')), `bank files: ${bank}`);
+  const before = await ws.locator('.bottom-body').innerText();
+  await ws.locator('button', { hasText: '▶ Run' }).first().click();
+  // wait for the program's result, not the compile step ("No compiler errors" would match /error/)
+  await page.waitForFunction((b) => {
+    const t = document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.bottom-body')?.innerText ?? '';
+    return t !== b && /exit code|Run failed|Compilation failed/i.test(t);
+  }, before, { timeout: 30000 });
+  const out = await ws.locator('.bottom-body').innerText();
+  assert(/exit code 0/.test(out) && /balance 70/.test(out), out.slice(0, 300));
+  // back to the shapes exercise for the rest of the suite
+  await pick.selectOption(shapes);
+  await page.waitForFunction(() => [...document.querySelector('#claude-java-ide-host').shadowRoot.querySelectorAll('.file-list:not(.refs) .file-name')].some((e) => /Circle\.java/.test(e.textContent)), null, { timeout: 5000 });
+});
+
 await check('interview tab: start an LLD round, estimate capacity, add a pattern to the workspace', async () => {
   await ws.locator('#close').click();
   await page.waitForTimeout(1200);
@@ -617,9 +671,13 @@ await check('interview tab: start an LLD round, estimate capacity, add a pattern
   await page.waitForTimeout(400);
   const n = (await page.evaluate(() => window.__sent ?? [])).length;
   await tools.locator('.problem', { hasText: 'Parking Lot' }).getByRole('button', { name: 'Start' }).click();
-  await page.waitForFunction((k) => (window.__sent ?? []).length > k, n, { timeout: 5000 });
-  const sent = (await page.evaluate(() => window.__sent)).pop();
+  await page.waitForFunction(() => /\*\*Parking Lot\*\*/.test(document.querySelector('.ProseMirror')?.innerText ?? ''), null, { timeout: 5000 });
+  // inserted, not sent: the learner presses Send
+  assert((await page.evaluate(() => window.__sent ?? [])).length === n, 'the round was sent; it should only be inserted');
+  assert(/Added to the message box\. Press Send\./.test(await tools.locator('.toast').first().innerText()), 'toast text');
+  const sent = await page.locator('.ProseMirror').innerText();
   assert(/low-level design \(machine coding\) round: \*\*Parking Lot\*\*/.test(sent), sent.slice(0, 200));
+  await page.evaluate(() => (document.querySelector('.ProseMirror').textContent = ''));
   await page.waitForTimeout(400);
   assert((await tools.locator('.problem', { hasText: 'Parking Lot' }).locator('select').inputValue()) === 'attempted', 'status not set to attempted');
   await page.screenshot({ path: path.join(shots, 'interview-lld.png') });

@@ -1,11 +1,10 @@
 // ⇣ Collect leaves a request + a full-code reply in the lesson. claude.ai cannot delete single messages,
 // so hide that pair from view and leave a one-line marker (Show / Hide). Claude still has it in context.
-import { SNAPSHOT_PROMPT } from '../prep/collect.js';
+import { isSnapshotRequest } from '../prep/collect.js';
 import { h } from './dom.js';
 
 const HIDDEN = 'data-ccp-hidden';
 const MARK = 'cx-collapsed';
-const PREFIX = SNAPSHOT_PROMPT.slice(0, 60);
 const shown = new WeakSet(); // pairs you chose to show (this page view only)
 
 function ensureStyle() {
@@ -61,7 +60,7 @@ export const isHidden = (el) => !!el.closest(`[${HIDDEN}]`);
 /** Run after every page update. turns: listTurns() output (page order). */
 export function hideCollectTurns(turns, streaming) {
   turns.forEach((t, i) => {
-    if (t.role !== 'user' || !(t.el.textContent ?? '').trim().startsWith(PREFIX)) return;
+    if (t.role !== 'user' || !isSnapshotRequest(t.el.textContent)) return;
     const reply = turns[i + 1]?.role === 'assistant' ? turns[i + 1] : null;
     // Only the newest reply can still be streaming; older Collect markers always read "collected".
     const live = streaming && !!reply && i + 1 === turns.length - 1;

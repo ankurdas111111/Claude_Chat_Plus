@@ -39,6 +39,18 @@ export const store = {
   },
 };
 
+/** The message box was not found: say so and offer the prompt text (Copy prompt), then carry on as if inserted. */
+export function insertFailed(actions, text, proceed = null) {
+  actions.toast("Couldn't put the prompt into Claude's message box. Run Check this page from the extension popup.", 'error', false, {
+    label: 'Copy prompt',
+    run: async () => {
+      const ok = await actions.copy(text);
+      actions.toast(ok ? 'Copied. Paste it into Claude and send.' : 'Could not copy the prompt.', ok ? 'ok' : 'error');
+      if (ok) proceed?.();
+    },
+  });
+}
+
 // ---------- keyboard focus across re-renders ----------
 
 const KEY_ATTRS = ['data-tab', 'data-topic', 'data-grade', 'data-k', 'aria-label', 'id'];

@@ -57,6 +57,17 @@ export const dayStart = (t, days = 0) => {
   return d.getTime();
 };
 
+/** The next day any drill falls due after `now`: { at, count } (count = drills due that day) or null. */
+export function nextDue(data, now = Date.now()) {
+  const later = Object.values(data.state ?? {}).map((s) => s?.dueAt).filter((t) => Number.isFinite(t) && t > now).sort((x, y) => x - y);
+  return later.length ? { at: later[0], count: later.filter((t) => dayStart(t) === dayStart(later[0])).length } : null;
+}
+/** A due date in words: "later today", "tomorrow", "in 3 days". */
+export function dueWords(at, now = Date.now()) {
+  const days = Math.round((dayStart(at) - dayStart(now)) / 86400000);
+  return days <= 0 ? 'later today' : days === 1 ? 'tomorrow' : `in ${days} days`;
+}
+
 /** Drills Claude wrote for you (the "From Claude" deck), oldest first. */
 export const customDrills = (data) => Object.values(data.custom ?? {}).sort((a, b) => (a.addedAt ?? 0) - (b.addedAt ?? 0));
 export const findDrill = (data, id) => DRILL_BY_ID[id] ?? data.custom?.[id] ?? null;

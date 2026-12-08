@@ -113,7 +113,7 @@ export async function renderConcepts(actions, state, rerender) {
         { class: 'hud-main' },
         h('div', { class: 'hud-title' }, `Level ${p.level} · ${p.name}`, h('span', { class: 'meta' }, ` ${p.xp} XP`)),
         h('span', { class: 'lvl', title: `${p.into}/${p.span} XP to level ${p.level + 1}` }, h('span', { style: `width:${Math.round((100 * p.into) / p.span)}%` })),
-        h('div', { class: 'meta' }, `🔥 ${p.streak.days}-day streak${p.streak.activeToday ? '' : ' · practise today to keep it'} · today ${p.today}/${p.goal} XP${p.accuracyToday != null ? ` · ${p.accuracyToday}% right today` : ''}`),
+        h('div', { class: 'meta' }, `🔥 ${p.streak.days}-day streak${p.streak.rest ? ' (rest day used this week)' : ''}${p.streak.activeToday ? '' : ' · practise today to extend it'} · today ${p.today}/${p.goal} XP${p.accuracyToday != null ? ` · ${p.accuracyToday}% right today` : ''}`),
       ),
     ),
     due ? h('button', { type: 'button', class: 'btn small due', onClick: () => actions.review() }, `${due} mistake${due === 1 ? '' : 's'} due for review →`) : null,

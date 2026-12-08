@@ -8,10 +8,13 @@ import { STATUS_LABEL as STATUS } from './concepts-view.js';
 const TAG = 'cx-results';
 const CSS = `
 :host { display: block; margin: 10px 0 18px; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: inherit; }
+/* The panel's own colour variables (src/tools/style.js :host), repeated because this card is a separate shadow root. */
+:host { --ok: #2f7a43; --warn: #7a5c0e; --error: #b42318; --accent: #c96442; --accent-2: #b35634; --accent-text: #9f4a2a; --focus: #2563eb; }
+:host([data-theme="dark"]) { --ok: #7fcf8d; --warn: #e7c46b; --error: #f19a9a; --accent-text: #e39a7d; --focus: #7aa7ff; }
 .card { border: 1px solid rgba(127,127,127,.45); border-radius: 12px; padding: 12px 14px; background: rgba(127,127,127,.06); }
 .top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .score { font-size: 1.15em; font-weight: 700; }
-.xp { font-weight: 700; color: #b4532f; }
+.xp { font-weight: 700; color: var(--accent-text); }
 .cele { margin: 6px 0 0; padding: 6px 10px; border-radius: 8px; background: rgba(201,100,66,.14); font-weight: 600; }
 ol { margin: 10px 0 0; padding: 0; list-style: none; }
 li { display: grid; grid-template-columns: 1.6em 1fr auto; gap: 6px; padding: 6px 0; border-top: 1px solid rgba(127,127,127,.22); align-items: start; }
@@ -22,26 +25,20 @@ li:first-child { border-top: 0; }
 .vs { display: inline-flex; border: 1px solid rgba(127,127,127,.45); border-radius: 7px; overflow: hidden; }
 .vs button { font: inherit; font-size: 12px; border: 0; background: transparent; color: inherit; padding: 4px 9px; min-width: 30px; min-height: 26px; cursor: pointer; }
 .vs button + button { border-left: 1px solid rgba(127,127,127,.35); }
-.vs button[aria-pressed="true"].right { background: rgba(47,122,67,.22); color: #1e7a3c; font-weight: 700; }
-.vs button[aria-pressed="true"].partial { background: rgba(160,120,20,.2); color: #8a6a12; font-weight: 700; }
-.vs button[aria-pressed="true"].wrong { background: rgba(180,35,24,.18); color: #b42318; font-weight: 700; }
+.vs button[aria-pressed="true"].right { background: rgba(47,122,67,.22); color: var(--ok); font-weight: 700; }
+.vs button[aria-pressed="true"].partial { background: rgba(160,120,20,.2); color: var(--warn); font-weight: 700; }
+.vs button[aria-pressed="true"].wrong { background: rgba(180,35,24,.18); color: var(--error); font-weight: 700; }
 .moves { margin: 10px 0 0; display: flex; flex-direction: column; gap: 3px; }
 .mv { display: flex; gap: 8px; align-items: center; }
 .bar { flex: none; width: 70px; height: 6px; border-radius: 3px; background: rgba(127,127,127,.25); overflow: hidden; }
-.bar > span { display: block; height: 100%; background: #c96442; }
-.up { color: #1e7a3c; font-weight: 700; } .down { color: #b42318; font-weight: 700; }
+.bar > span { display: block; height: 100%; background: var(--accent); }
+.up { color: var(--ok); font-weight: 700; } .down { color: var(--error); font-weight: 700; }
 .st { font-size: .85em; padding: 0 6px; border-radius: 999px; border: 1px solid rgba(127,127,127,.4); }
 .actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .actions button { font: inherit; font-size: 12.5px; color: inherit; background: transparent; border: 1px solid rgba(127,127,127,.5); border-radius: 8px; padding: 5px 11px; cursor: pointer; }
-.actions button.primary { background: #b35634; border-color: #b35634; color: #fff; font-weight: 600; }
+.actions button.primary { background: var(--accent-2); border-color: var(--accent-2); color: #fff; font-weight: 600; }
 .hint { font-size: .8em; opacity: .65; margin-left: auto; }
-button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
-/* Follows the page's theme (claude.ai's and the extension's palettes), not the operating system's. */
-:host([data-theme="dark"]) .xp { color: #e39a7d; }
-:host([data-theme="dark"]) .up, :host([data-theme="dark"]) .vs button[aria-pressed="true"].right { color: #7fcf8d; }
-:host([data-theme="dark"]) .down, :host([data-theme="dark"]) .vs button[aria-pressed="true"].wrong { color: #f19a9a; }
-:host([data-theme="dark"]) .vs button[aria-pressed="true"].partial { color: #e7c46b; }
-:host([data-theme="dark"]) button:focus-visible { outline-color: #7aa7ff; }
+button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 `;
 let sheet = null;
 

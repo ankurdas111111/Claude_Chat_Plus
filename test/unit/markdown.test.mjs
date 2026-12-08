@@ -59,6 +59,12 @@ test('a long collapsible section of real content is kept', () => {
   assert.equal(toMarkdown(answer), long);
 });
 
+test('a code block inside a numbered step keeps its blank lines and its own indentation', () => {
+  const code = 'class A {\n    int x;\n\n    void f() {}\n}';
+  const md = toMarkdown(el('div', {}, el('ol', {}, el('li', {}, el('p', {}, 'Add this:'), el('pre', {}, el('code', { class: 'language-java' }, code))), el('li', {}, 'Run it.'))));
+  assert.equal(md, `1. Add this:\n   \`\`\`java\n   class A {\n       int x;\n\n       void f() {}\n   }\n   \`\`\`\n2. Run it.`);
+});
+
 test('plain-chat content inside a clickable or collapsible wrapper is kept', () => {
   const a = el('div', {}, el('div', { 'aria-expanded': 'true' }, el('pre', {}, el('code', { class: 'language-java' }, 'int x = 1;'))), el('p', {}, 'Done.'));
   assert.match(toMarkdown(a), /```java\nint x = 1;\n```/);

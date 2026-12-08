@@ -8,6 +8,7 @@
 // `stage` is the version-1 self-grade (Introduced … Durable). It is kept as a legacy record and never counted as
 // demonstrated mastery; only recordSession() raises `mastery`.
 import { TRACKS, PATH, CAPSTONE } from './plan-curriculum.js';
+import { dayStart } from './drills.js';
 
 export { TRACKS, PATH, CAPSTONE, STAGE_BEHAVIOUR } from './plan-curriculum.js';
 export { planPrompt, capstonePrompt, MODES, LEGACY_MODES, PROFILE } from './plan-prompts.js';
@@ -102,6 +103,14 @@ export function normalizePlan(p, now = Date.now()) {
   };
 }
 
+/**
+ * The stored plan through a STRICT reader (`read(key, fallback)` must throw when storage cannot be read, as store.read does).
+ * A missing key is a first run (an empty plan, or the companion script's progress); a failed read throws.
+ */
+export async function loadPlan(read, now = Date.now()) {
+  return normalizePlan((await read(PLAN_KEY, null)) ?? (await read(LEGACY_PLAN_KEY, null)), now);
+}
+
 export const stateOf = (plan, id) => cleanState({ ...EMPTY_STATE, ...(plan.topicState?.[id] ?? {}) });
 
 /** Met = shown at Reproduce or better, or self-graded Usable in version 1 (to be confirmed, not re-taught). */
@@ -150,7 +159,9 @@ export function recordSession(plan, id, outcome = {}, now = Date.now()) {
   if (outcome.forgot) {
     s.forgot += 1;
     level = 0;
-    s.mastery = Math.max(0, prev - 1);
+    // Mastery comes from current evidence: what was shown is cleared and the level is capped at Reproduce.
+    s.mastery = Math.min(2, Math.max(0, prev - 1));
+    for (const k of EVIDENCE_KEYS) s.evidence[k] = false;
     s.interval = 1;
   } else {
     for (const k of EVIDENCE_KEYS) if (shown[k]) s.evidence[k] = true;
@@ -171,7 +182,7 @@ export function recordSession(plan, id, outcome = {}, now = Date.now()) {
         : 1;
     }
   }
-  s.dueAt = now + s.interval * DAY;
+  s.dueAt = dayStart(now, s.interval); // a review promised for a day is in that morning's queue, not 24 h after the save
   const evidenceKind = outcome.forgot ? 'review-forgot' : level >= 3 ? 'review-right' : null;
   const session = { topic: id, at: now, mode: String(outcome.mode ?? ''), level, hints, forgot: !!outcome.forgot, mistakes: mistakes.map((m) => m.cat) };
   return {
@@ -181,6 +192,30 @@ export function recordSession(plan, id, outcome = {}, now = Date.now()) {
     evidenceKind,
   };
 }
+
+/**
+ * What saving would do, from a dry run of recordSession (nothing is stored). → { ok: false, reason: 'hints' | 'nothing' }
+ * while the form is incomplete, else { ok: true, mastery, label, interval, relearn }.
+ */
+export function previewSession(plan, id, outcome = {}, now = Date.now()) {
+  if (!TOPIC_BY_ID[id]) return { ok: false, reason: 'nothing' };
+  if (!outcome.forgot && ![0, 1, 2].includes(outcome.hints)) return { ok: false, reason: 'hints' };
+  const any = EVIDENCE_KEYS.some((k) => outcome[k] === true) || (Array.isArray(outcome.mistakes) && outcome.mistakes.some((m) => String(m?.note ?? '').trim()));
+  if (!outcome.forgot && !any) return { ok: false, reason: 'nothing' };
+  const r = recordSession(plan, id, outcome, now);
+  const mastery = stateOf(r.plan, id).mastery;
+  return { ok: true, mastery, label: masteryLabel(mastery), interval: r.interval, relearn: !!outcome.forgot };
+}
+
+/** The newest version-2 session row of a topic (sessions are newest first; version-1 grade rows are skipped). */
+const lastSession = (plan, id) => (plan.sessions ?? []).find((x) => x?.topic === id && !x.grade && 'level' in x) ?? null;
+/** The topic's last recorded outcome: { forgot, hints (0-2), at } or null. */
+export function lastOutcome(plan, id) {
+  const x = lastSession(plan, id);
+  return x ? { forgot: x.forgot === true, hints: Math.max(0, Math.min(2, num(x.hints))), at: num(x.at) } : null;
+}
+/** Could not recall it last time and not practised since: it is being relearned, so it does not count as progress. */
+export const relearnPending = (plan, id) => lastOutcome(plan, id)?.forgot === true;
 
 /** Version-1 self-grade (kept for old callers and backups): moves the legacy stage, never `mastery`. */
 export function gradeTopic(plan, id, grade, now = Date.now()) {
@@ -205,7 +240,7 @@ export function gradeTopic(plan, id, grade, now = Date.now()) {
     s.stage = Math.min(4, Math.max(2, s.stage + 2));
     s.interval = Math.min(90, Math.max(3, Math.round((s.interval || 3) * 1.8)));
   }
-  s.dueAt = now + s.interval * DAY;
+  s.dueAt = dayStart(now, s.interval);
   return { ...plan, topicState: { ...plan.topicState, [id]: s }, sessions: [{ topic: id, grade, at: now }, ...plan.sessions].slice(0, MAX_SESSIONS) };
 }
 
@@ -220,11 +255,13 @@ export function dropMistake(plan, id, index) {
 
 // ---------- queries ----------
 
+/** Due for review, by calendar day: a row stored at a clock time falls due from 00:00 of its day. */
+export const isDue = (plan, id, now = Date.now()) => {
+  const d = stateOf(plan, id).dueAt;
+  return !!d && dayStart(d) <= now;
+};
 export const dueTopics = (plan, now = Date.now()) =>
-  ALL_TOPICS.filter((t) => {
-    const d = stateOf(plan, t.id).dueAt;
-    return d && d <= now;
-  }).sort((a, b) => stateOf(plan, a.id).dueAt - stateOf(plan, b.id).dueAt);
+  ALL_TOPICS.filter((t) => isDue(plan, t.id, now)).sort((a, b) => stateOf(plan, a.id).dueAt - stateOf(plan, b.id).dueAt);
 export const startedTopics = (plan) => ALL_TOPICS.filter((t) => {
   const s = stateOf(plan, t.id);
   return s.stage > 0 || s.mastery > 0 || s.attempts > 0;
@@ -233,10 +270,20 @@ export const startedTopics = (plan) => ALL_TOPICS.filter((t) => {
 export const durableTopics = (plan) => ALL_TOPICS.filter((t) => stateOf(plan, t.id).mastery >= 3);
 export const trackTopics = (trackId) => (TRACKS.find((t) => t.id === trackId) ?? TRACKS[0]).topics.map((t) => TOPIC_BY_ID[t.id]);
 
+/** Shown at Apply or above and not waiting to be relearned. */
+const shownAtApply = (plan, id) => stateOf(plan, id).mastery >= 3 && !relearnPending(plan, id);
+
 /** Percent of a track's topics shown at Apply or above. */
 export function trackPct(plan, trackId) {
   const list = trackTopics(trackId);
-  return list.length ? Math.round((list.filter((t) => stateOf(plan, t.id).mastery >= 3).length / list.length) * 100) : 0;
+  return list.length ? Math.round((list.filter((t) => shownAtApply(plan, t.id)).length / list.length) * 100) : 0;
+}
+
+/** { total, shown, retained }: topics shown at Apply or above, and those of them not overdue for review. */
+export function trackCounts(plan, trackId, now = Date.now()) {
+  const list = trackTopics(trackId);
+  const shown = list.filter((t) => shownAtApply(plan, t.id));
+  return { total: list.length, shown: shown.length, retained: shown.filter((t) => !isDue(plan, t.id, now)).length };
 }
 
 const UNLOCK_SHARE = 0.75;
@@ -249,9 +296,10 @@ export function trackUnlocked(plan, trackId) {
   if (i <= 0) return true;
   if (trackTopics(trackId).some((t) => stateOf(plan, t.id).attempts > 0)) return true;
   const prev = trackTopics(PATH[i - 1].id);
-  return prev.filter((t) => prereqMet(plan, t.id)).length >= Math.ceil(prev.length * UNLOCK_SHARE);
+  // Overdue reviews never re-lock a track; only a topic waiting to be relearned stops counting.
+  return prev.filter((t) => prereqMet(plan, t.id) && !relearnPending(plan, t.id)).length >= Math.ceil(prev.length * UNLOCK_SHARE);
 }
-export const trackDone = (plan, trackId) => trackTopics(trackId).every((t) => stateOf(plan, t.id).mastery >= 3);
+export const trackDone = (plan, trackId) => trackTopics(trackId).every((t) => shownAtApply(plan, t.id));
 
 /** The path track you are working in: your chosen one if open, else the first open one not finished. */
 export function currentTrack(plan) {
@@ -260,10 +308,11 @@ export function currentTrack(plan) {
   return PATH.find((t) => trackUnlocked(plan, t.id) && !trackDone(plan, t.id)) ?? PATH[PATH.length - 1];
 }
 
-/** First topic of the track not yet shown at Apply. */
+/** First topic of the track not yet shown at Apply, skipping one waiting to be relearned (unless only those are left). */
 export function nextTopic(plan, trackId = currentTrack(plan).id) {
   const list = trackTopics(trackId);
-  return list.find((t) => stateOf(plan, t.id).mastery < 3) ?? list[0];
+  const open = list.filter((t) => stateOf(plan, t.id).mastery < 3 || relearnPending(plan, t.id));
+  return open.find((t) => !relearnPending(plan, t.id)) ?? open[0] ?? list[0];
 }
 
 /**
@@ -292,7 +341,10 @@ export function repeatedMistakes(plan, now = Date.now()) {
   const out = [];
   for (const t of ALL_TOPICS) {
     const counts = {};
-    for (const m of stateOf(plan, t.id).mistakes) if (now - m.at < 21 * DAY) counts[m.cat] = (counts[m.cat] ?? 0) + 1;
+    // A later session that did not repeat the category settles it: only mistakes since then count.
+    const rows = (plan.sessions ?? []).filter((x) => x?.topic === t.id && 'level' in x && !x.forgot);
+    const settled = (m) => rows.some((x) => x.at > m.at && !(x.mistakes ?? []).includes(m.cat));
+    for (const m of stateOf(plan, t.id).mistakes) if (now - m.at < 21 * DAY && !settled(m)) counts[m.cat] = (counts[m.cat] ?? 0) + 1;
     for (const [cat, count] of Object.entries(counts)) if (count >= 2) out.push({ topic: t, cat, count });
   }
   return out.sort((a, b) => b.count - a.count);
@@ -358,13 +410,14 @@ export function recommend(plan, now = Date.now()) {
   if (gap) add('gap', gap, 'diagnose', `${next.title} needs it, and you have not shown it yet. Claude checks only this concept.`);
   for (const t of dueTopics(plan, now)) {
     const days = Math.max(0, Math.floor((now - stateOf(plan, t.id).dueAt) / DAY));
-    add('review', t, stateOf(plan, t.id).mastery >= 3 ? (designTrack(t) ? 'design' : 'transfer') : 'reconstruct', days ? `Review due ${days} day${days === 1 ? '' : 's'} ago. Recall it before anything new.` : 'Review due today. Recall it before anything new.');
+    const relearn = relearnPending(plan, t.id);
+    add(relearn ? 'relearn' : 'review', t, stateOf(plan, t.id).mastery >= 3 ? (designTrack(t) ? 'design' : 'transfer') : 'reconstruct', `${relearn ? 'Relearn: you could not recall it last time. ' : ''}${days ? `Review due ${days} day${days === 1 ? '' : 's'} ago.` : 'Review due today.'} Recall it before anything new.`);
   }
   for (const r of repeatedMistakes(plan, now)) add('mistake', r.topic, 'diagnose', `${r.count} ${MISTAKE_LABEL[r.cat].toLowerCase()} mistakes recently. A session aimed at that gap.`);
   const s = stateOf(plan, next.id);
   add('lesson', next, modeFor(plan, next.id), s.mastery === 0 && s.stage >= 3 ? `Earlier self-grade: ${stageLabel(s.stage)}. One quick check confirms it instead of re-teaching it.` : s.mastery ? `You have shown ${masteryLabel(s.mastery)}. Next: reproduce it without help.` : `Next in ${track.name}.`);
   // after the next lesson: the following topics of the track, then transfers
-  for (const t of trackTopics(track.id)) if (stateOf(plan, t.id).mastery < 3 && !missingPrereqs(plan, t.id).length) add('lesson', t, modeFor(plan, t.id), `Next in ${track.name}.`);
+  for (const t of trackTopics(track.id)) if (stateOf(plan, t.id).mastery < 3 && !relearnPending(plan, t.id) && !missingPrereqs(plan, t.id).length) add('lesson', t, modeFor(plan, t.id), `Next in ${track.name}.`);
   for (const t of ALL_TOPICS) if (stateOf(plan, t.id).mastery === 3) add('transfer', t, designTrack(t) ? 'design' : 'transfer', 'Shown at Apply. Use it on a different problem to reach Transfer.');
   const budget = plan.dailyMinutes || 45;
   const queue = [];

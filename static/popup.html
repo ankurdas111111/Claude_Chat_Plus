@@ -17,38 +17,16 @@
 
   <p class="notice" id="themeNotice" role="status" hidden></p>
 
-  <section aria-labelledby="h-page" class="page-check">
-    <h2 id="h-page">On this tab</h2>
-    <p class="runner-status" id="pageStatus" role="status">Checking…</p>
-    <div class="runner-actions">
-      <button type="button" id="allowSite" hidden>Allow on claude.ai</button>
-      <button type="button" id="reloadTab" hidden>Refresh this tab</button>
-      <button type="button" id="checkPage" hidden title="Test every claude.ai selector and parser the extension uses on this page">Check this page</button>
-    </div>
-    <ul class="check-results" id="checkResults" aria-live="polite" hidden></ul>
-  </section>
+  <div class="tabs" role="tablist" aria-label="Settings">
+    <button type="button" role="tab" id="tab-look" aria-selected="true" aria-controls="panel-look">Look and reading</button>
+    <button type="button" role="tab" id="tab-setup" aria-selected="false" aria-controls="panel-setup" tabindex="-1">Setup<span class="dot" id="setupDot" hidden> (needs attention)</span></button>
+  </div>
 
-  <section aria-labelledby="h-runner">
-    <h2 id="h-runner">Local Java runner</h2>
-    <p class="runner-status" id="runnerStatus" role="status">Checking…</p>
-    <div class="runner-actions">
-      <button type="button" id="enableRunner" hidden>Enable local Java runner</button>
-      <button type="button" id="checkRunner">Check connection</button>
-    </div>
-    <details class="runner-help">
-      <summary>How to set it up</summary>
-      <ol>
-        <li>Install a JDK 17 or newer.</li>
-        <li>Press <strong>Enable local Java runner</strong> above.</li>
-        <li id="stepInstall">Run <code>native-host/install-windows.bat</code> (Windows) or <code>native-host/install.sh</code> (macOS/Linux) from the extension folder you loaded.</li>
-        <li id="stepRestart">Restart Chrome.</li>
-      </ol>
-      <p class="hint">Code is compiled and run on this computer only, and only when you press Compile, Run or Test.</p>
-    </details>
-  </section>
-
+  <div role="tabpanel" id="panel-look" aria-labelledby="tab-look">
   <section aria-labelledby="h-look">
     <h2 id="h-look">Look</h2>
+    <p class="hint" id="lookSiteNote" hidden>Changes apply to your open claude.ai tabs.</p>
+    <p class="hint" id="lookOff" hidden>Look is off. The page is unchanged.</p>
     <div class="looks" id="looks" role="group" aria-label="Quick looks"></div>
     <p class="hint looks-status" id="lookStatus" role="status"></p>
     <div class="row stacked">
@@ -79,9 +57,13 @@
       <label for="fontSize">Text size <output id="fontSizeOut"></output></label>
       <input type="range" id="fontSize" min="14" max="32" step="1">
     </div>
-    <label class="check"><input type="checkbox" id="fullWidth"> Full width (use the whole screen)</label>
-    <div class="row slider" id="lineWidthRow">
-      <label for="lineWidth">Line width <output id="lineWidthOut"></output></label>
+    <fieldset class="seg-field">
+      <legend>Line width</legend>
+      <div class="seg" id="widthSteps"></div>
+    </fieldset>
+    <p class="hint warn" id="widthFail" role="status" hidden></p>
+    <div class="row slider" id="lineWidthRow" hidden>
+      <label for="lineWidth">Custom width <output id="lineWidthOut"></output></label>
       <input type="range" id="lineWidth" min="560" max="1600" step="20">
     </div>
     <div class="row slider">
@@ -114,7 +96,7 @@
   <section aria-labelledby="h-tools">
     <h2 id="h-tools">Chat tools</h2>
     <label class="check"><input type="checkbox" id="tools"> Chat tools panel (Plan, Concepts, Interview, Outline, Prompts, Saved, Export)</label>
-    <p class="hint"><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> tools panel · <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> prompt palette</p>
+    <p class="hint"><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> tools panel · <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> find any action or prompt</p>
   </section>
 
   <section aria-labelledby="h-focus">
@@ -122,6 +104,54 @@
     <label class="check"><input type="checkbox" id="focusMode"> Focus mode (hide sidebar)</label>
     <p class="hint">Shortcut on claude.ai: <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></p>
   </section>
+
+  </div>
+
+  <div role="tabpanel" id="panel-setup" aria-labelledby="tab-setup" hidden>
+  <section aria-labelledby="h-page" class="page-check">
+    <h2 id="h-page">On this tab</h2>
+    <p class="runner-status" id="pageStatus" role="status">Checking…</p>
+    <div class="runner-actions">
+      <button type="button" id="allowSite" hidden>Allow on claude.ai</button>
+      <button type="button" id="reloadTab" hidden>Refresh this tab</button>
+      <button type="button" id="checkPage" hidden title="Test every claude.ai selector and parser the extension uses on this page">Check this page</button>
+    </div>
+    <ul class="check-results" id="checkResults" aria-live="polite" hidden></ul>
+  </section>
+
+  <section aria-labelledby="h-runner">
+    <h2 id="h-runner">Local Java runner</h2>
+    <p class="runner-status" id="runnerStatus" role="status">Checking…</p>
+    <div class="runner-actions">
+      <button type="button" id="enableRunner" hidden>Enable local Java runner</button>
+      <button type="button" id="checkRunner">Check connection</button>
+    </div>
+    <details class="runner-help">
+      <summary>How to set it up</summary>
+      <ol>
+        <li>Install a JDK 17 or newer.</li>
+        <li>Press <strong>Enable local Java runner</strong> above.</li>
+        <li id="stepInstall">Run <code>native-host/install-windows.bat</code> (Windows) or <code>native-host/install.sh</code> (macOS/Linux) from the extension folder you loaded.</li>
+        <li id="stepRestart">Restart Chrome.</li>
+      </ol>
+      <p class="hint">Code is compiled and run on this computer only, and only when you press Compile, Run or Test.</p>
+    </details>
+  </section>
+
+  <section aria-labelledby="h-keys">
+    <h2 id="h-keys">Shortcuts on claude.ai</h2>
+    <ul class="keys">
+      <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>=</kbd> / <kbd>-</kbd> <span>text size</span></li>
+      <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>]</kbd> <span>narrower / wider lines</span></li>
+      <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> <span>open / close the workspace</span></li>
+      <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> <span>focus mode</span></li>
+      <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> <span>chat tools</span></li>
+      <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> <span>find any action (with its shortcut) or saved prompt</span></li>
+      <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> <span>ask about the selected text</span></li>
+      <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> <span>switch lesson / doubts chat</span></li>
+    </ul>
+  </section>
+  </div>
 
   <footer class="bottom">
     <button type="button" id="reset">Reset to defaults</button>

@@ -6,14 +6,17 @@ import { listTurns, headings, reveal, conversationId, conversationTitle, isChatP
 import { applyDock } from './dock.js';
 import { conversationPath } from './route.js';
 import { CSS } from './style.js';
-import { h, store, extensionAlive, focusKey, restoreFocus, rovingTabs, onTablistKey } from './dom.js';
+import { h, store, insertFailed, extensionAlive, focusKey, restoreFocus, rovingTabs, onTablistKey } from './dom.js';
 import { Doubts, DOUBT_CSS } from './doubts.js';
+import { WIDTH_STEPS, widthPrefs, widthStepBy, stepFontSize } from './look.js';
 import { renderConcepts, quizPrompt } from './concepts-view.js';
 import { checkGrading, checkScorecard, readLearnState, recordSeen, recordDoubt, recordEvidence } from './learn.js';
 import { renderPlan } from './plan-view.js';
+import { newRun } from './drills-view.js';
+import { PLAN_KEY, normalizePlan, startedTopics, dueTopics } from '../prep/plan.js';
 import { finishedDrillBlocks, markDrillBlocks } from './claude-drills-chat.js';
 import { parseDrills, addDrills } from '../prep/claude-drills.js';
-import { DRILLS_KEY, MAX_CUSTOM, MINE, normalizeDrills } from '../prep/drills.js';
+import { DRILLS_KEY, MAX_CUSTOM, MINE, normalizeDrills, findDrill } from '../prep/drills.js';
 import { explainPrompt } from '../prep/concepts.js';
 import { restoreResults } from './results.js';
 import { renderInterview } from './interview-view.js';
@@ -39,6 +42,21 @@ const TAB_KEYS = {
   bookmarks: [BOOKMARKS_KEY],
   export: [],
 };
+/** <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> */
+const kbd = (...keys) => keys.flatMap((x, i) => (i ? ['+', h('kbd', {}, x)] : [h('kbd', {}, x)]));
+
+const SHORTCUTS = [
+  ['Alt+Shift+P', 'find any action or saved prompt'],
+  ['Alt+Shift+O', 'chat tools: plan, concepts, outline, saved, export'],
+  ['Alt+Shift+L', 'study plan'],
+  ['Alt+Shift+W', 'open or close the code workspace'],
+  ['Alt+Shift+D', 'switch between the lesson and its doubts chat'],
+  ['Alt+Shift+A', 'reach the popup for selected text'],
+  ['Alt+Shift+=', 'bigger text (- smaller)'],
+  ['Alt+Shift+]', 'wider lines ([ narrower)'],
+  ['⌘/Ctrl+Shift+K', 'in the workspace: ask about the selected code'],
+];
+
 /** A mutation that only adds or removes the extension's own page elements (code toolbars, quiz and run cards). */
 const ownInsert = (r) => {
   const nodes = [...r.addedNodes, ...r.removedNodes];
@@ -49,8 +67,34 @@ export function startTools(api) {
   if (document.getElementById('ccp-tools-host')) return null;
   const tools = new Tools(api);
   globalThis.__ccpTools = tools; // the workspace's Java tab sends "Explain" to the doubts chat through it
-  tools.init().catch((e) => console.error('[Claude Chat Plus] Chat tools failed to start:', e));
+  // Side-chat handlers go in before anything is awaited: once this page answers side:ready, a question handed to
+  // it finds a listener (one arriving in between was lost with "Receiving end does not exist").
+  startHelperTab(api);
+  listenSides(tools);
+  tools.init().catch((e) => {
+    console.error('[Claude Chat Plus] Chat tools failed to start:', e);
+    tools.builtFailed(e);
+  });
   return tools;
+}
+
+/** side:ready and the doubts messages; doubts ones wait until the tools are built. */
+function listenSides(tools) {
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === 'side:ready') {
+      reply({ ok: true });
+      return false;
+    }
+    if (!['doubt:created', 'doubt:hold', 'doubt:deliver'].includes(msg?.type)) return false;
+    tools.built.then(() => tools.doubts.handle(msg)).then(reply, (e) => reply({ ok: false, error: e?.message ?? String(e) }));
+    return true;
+  });
+}
+
+/** No saved tab choice: open on Plan when it has something due or in progress, else on Concepts. */
+async function firstTab() {
+  const plan = normalizePlan(await store.get(PLAN_KEY, null));
+  return startedTopics(plan).length || dueTopics(plan).length ? 'plan' : 'concepts';
 }
 
 class Tools {
@@ -68,6 +112,15 @@ class Tools {
     this.prompts = DEFAULT_PROMPTS;
     this.bookmarks = [];
     this.query = '';
+    /** @type {(v?: unknown) => void} */
+    this.builtOk = () => {};
+    /** @type {(e: unknown) => void} */
+    this.builtFailed = () => {};
+    this.built = new Promise((ok, fail) => {
+      this.builtOk = ok;
+      this.builtFailed = fail;
+    });
+    this.built.catch(() => {});
   }
 
   async init() {
@@ -75,14 +128,14 @@ class Tools {
       store.get(PREFS_KEY, {}),
       store.get(PROMPTS_KEY, null),
       store.get(BOOKMARKS_KEY, []),
-      store.get('ccpToolsTab', 'concepts'),
+      store.get('ccpToolsTab', null),
     ]);
     this.enabled = prefs.enabled !== false && prefs.tools !== false;
     this.prompts = normalizePrompts(prompts);
     this.bookmarks = bookmarks;
-    this.tab = tab || 'concepts';
-    startHelperTab(this.api);
+    this.tab = tab || (await firstTab());
     this.build();
+    this.builtOk();
     chrome.storage.onChanged.addListener((changes, area) => {
       // Inline-ask replies stream through storage several times a second: none of them concern this panel.
       if (area !== 'local' || Object.keys(changes).every((k) => k.startsWith('ccpHelperReply:'))) return;
@@ -114,6 +167,108 @@ class Tools {
     ];
     this.sync();
     this.resumeJump();
+    this.welcome();
+  }
+
+  /**
+   * First run only: three things worth knowing, in a small card that never blocks the page. Shortcuts are not
+   * front-loaded (tutorials are quickly forgotten: NN/g); the palette teaches them when they are wanted.
+   */
+  async welcome() {
+    try {
+      if (!this.enabled || !isChatPage() || (await isHelperTab())) return;
+      if ((await chrome.storage.local.get('ccpWelcomed')).ccpWelcomed) return;
+      await chrome.storage.local.set({ ccpWelcomed: Date.now() });
+    } catch {
+      return;
+    }
+    this.showCard('Claude Chat Plus is on', [
+      ['Select any text in an answer to ask about it in a side chat. Your lesson stays where it is.'],
+      [kbd('Alt', 'Shift', 'P'), ' finds every action with its shortcut: study plan, workspace, text size, line width…'],
+      ['Colours and fonts are under the toolbar button.'],
+    ]);
+  }
+
+  /** All shortcuts on one card (from the palette: "Keyboard shortcuts"). */
+  showShortcuts() {
+    this.showCard(
+      'Keyboard shortcuts',
+      SHORTCUTS.map(([keys, what]) => [kbd(...keys.split('+')), ` ${what}`]),
+    );
+  }
+
+  showCard(title, rows) {
+    this.host.shadowRoot.querySelector('.welcome')?.remove();
+    const card = h(
+      'section',
+      { class: 'welcome', role: 'region', 'aria-label': `Claude Chat Plus: ${title}` },
+      h('h2', {}, title),
+      h('ul', {}, rows.map((r) => h('li', {}, r))),
+      h('button', { type: 'button', class: 'btn small primary', onClick: () => card.remove() }, 'Got it'),
+    );
+    this.host.shadowRoot.append(card);
+    return card;
+  }
+
+  /** What Alt+Shift+P can do besides prompts; each says its shortcut, so the palette teaches them. */
+  paletteActions() {
+    const plan = (section) => () => {
+      if (section) Object.assign(this.planState, { section });
+      store.set('ccpToolsTab', 'plan');
+      this.open('plan');
+    };
+    return [
+      ['Study plan: today', 'Alt+Shift+L', plan('today')],
+      ['Open code workspace', 'Alt+Shift+W', () => this.openWorkspace()],
+      ['Chat tools panel', 'Alt+Shift+O', () => this.open()],
+      this.doubts.role ? [this.doubts.role === 'doubts' ? 'Back to the lesson' : 'Switch to the doubts chat', 'Alt+Shift+D', () => this.doubts.switchWindow()] : null,
+      ['Syntax drills', '', plan('drills')],
+      ['Review: mistakes and topics due', '', plan('review')],
+      ['Progress', '', plan('progress')],
+      ['Concepts', '', () => this.open('concepts')],
+      ['Interview kit', '', () => this.open('interview')],
+      ['Outline: search this chat', '', () => this.open('outline')],
+      ['Saved messages and passages', '', () => this.open('bookmarks')],
+      ['Export this chat', '', () => this.open('export')],
+      ['Bigger text', 'Alt+Shift+=', () => this.nudgeSize(1)],
+      ['Smaller text', 'Alt+Shift+-', () => this.nudgeSize(-1)],
+      ['Wider lines', 'Alt+Shift+]', () => this.nudgeWidth(1)],
+      ['Narrower lines', 'Alt+Shift+[', () => this.nudgeWidth(-1)],
+      ['Keyboard shortcuts', '', () => this.showShortcuts()],
+    ]
+      .filter(Boolean)
+      .map(([title, keys, run]) => ({ title: String(title), keys: String(keys), run: /** @type {() => void} */ (run) }));
+  }
+
+  /** Alt+Shift+= / - / W: change the reading prefs from the page (the popup shows the same values). */
+  nudgeLook(change) {
+    // One change at a time: two quick presses (or key repeat) would both read the same value and one step was lost.
+    this.lookChain = (this.lookChain ?? Promise.resolve()).then(async () => {
+      try {
+        const { chatPrefs = {} } = /** @type {any} */ (await chrome.storage.local.get('chatPrefs'));
+        if (chatPrefs.enabled === false) return this.toast('Enhancements are off. Turn them on from the toolbar button first.', 'warn', true);
+        const { prefs, say } = change(chatPrefs);
+        await chrome.storage.local.set({ chatPrefs: { ...chatPrefs, ...prefs } });
+        this.toast(say, 'ok', true);
+      } catch {
+        this.toast('Could not save the setting.', 'error', true);
+      }
+    });
+    return this.lookChain;
+  }
+
+  nudgeSize(delta) {
+    return this.nudgeLook((p) => {
+      const fontSize = stepFontSize(p, delta);
+      return { prefs: { fontSize }, say: `Text size ${fontSize}px` };
+    });
+  }
+
+  nudgeWidth(dir) {
+    return this.nudgeLook((p) => {
+      const id = widthStepBy(p, dir);
+      return { prefs: widthPrefs(id), say: `Line width: ${WIDTH_STEPS.find((s) => s.id === id).label}` };
+    });
   }
 
   // ---------- shell ----------
@@ -241,7 +396,8 @@ class Tools {
     ]);
     if (g) {
       const missed = g.total - g.right;
-      this.toast(`${g.right}/${g.total} right · +${g.xp} XP${missed ? ` · ${missed} saved for review` : ''}${g.celebrations?.length ? ` · ${g.celebrations.join(' · ')}` : ''}`, missed ? 'warn' : 'ok', true);
+      // What was learned first (right, saved for review); points after it (Deci et al. 1999: feedback helps, expected rewards do not).
+      this.toast(`${g.right}/${g.total} right${missed ? ` · ${missed} saved for review` : ''} · +${g.xp} XP${g.celebrations?.length ? ` · ${g.celebrations.join(' · ')}` : ''}`, missed ? 'warn' : 'ok', true);
     }
     restoreResults(els, this.resultActions());
     if (card) this.toast(`Round scored: ${card.line}${card.first_gap ? ` · first gap: ${card.first_gap}` : ''}`, 'ok', true);
@@ -267,6 +423,11 @@ class Tools {
       KeyP: () => this.openPalette(),
       KeyD: () => this.doubts.switchWindow(),
       KeyA: this.doubts.canFocusPop() ? () => this.doubts.focusPop() : null,
+      Equal: () => this.nudgeSize(1),
+      Minus: () => this.nudgeSize(-1),
+      // Not W: Alt+Shift+W is the browser shortcut that opens and closes the workspace.
+      BracketLeft: () => this.nudgeWidth(-1),
+      BracketRight: () => this.nudgeWidth(1),
       KeyL: () => (!this.panel.hidden && this.tab === 'plan' ? this.close() : (store.set('ccpToolsTab', 'plan'), this.open('plan'))),
     }[e.code];
     if (!action) return;
@@ -281,6 +442,9 @@ class Tools {
 
   open(tab) {
     if (tab) this.tab = tab;
+    // The getting-started or shortcuts card has done its job once the tools are opened (it sits above the
+    // panel and the workspace, so it would cover them); the palette's "Keyboard shortcuts" brings it back.
+    this.host.shadowRoot.querySelector('.welcome')?.remove();
     this.sync();
     this.panel.hidden = false;
     this.fab.setAttribute('aria-expanded', 'true');
@@ -378,11 +542,11 @@ class Tools {
             insert: (text) => this.api.insert(text),
             evidence: (kind, concepts, detail) => recordEvidence(kind, concepts, { detail }),
             copy: (text) => copyText(text),
-            toast: (text, tone) => this.toast(text, tone),
+            toast: (text, tone, float, action) => this.toast(text, tone, float, action),
             run: (request) => this.api.runner(request),
-            ask: (text, okMessage) => this.sendPrompt(text, okMessage),
+            ask: (text) => this.sendPrompt(text),
             chatDrills: () => finishedDrillBlocks(isStreaming()).length,
-            addChatDrills: async () => this.toast(await this.addDrillsFrom(finishedDrillBlocks(isStreaming()).map((b) => b.text)), 'ok'),
+            addChatDrills: () => this.addDrillsFrom(finishedDrillBlocks(isStreaming()).map((b) => b.text)),
           },
           this.planState,
           () => this.render({ keepScroll: true }),
@@ -390,7 +554,7 @@ class Tools {
       interview: () =>
         renderInterview(
           {
-            start: (text) => this.sendPrompt(text, 'Round started: Claude is your interviewer.'),
+            start: (text) => this.sendPrompt(text),
             insert: async (text) => {
               try {
                 await this.api.insert(text);
@@ -457,12 +621,18 @@ class Tools {
    */
   addDrillsFrom(texts) {
     // One at a time: two quick adds (two blocks, or a marker and the panel button) must not overwrite each other.
-    const run = (this.addingDrills ?? Promise.resolve()).then(() => this.addDrillsNow(texts));
+    const run = (this.addingDrills ?? Promise.resolve()).then(async () => {
+      const ids = [];
+      const msg = await this.addDrillsNow(texts, ids);
+      this.toast(msg, 'ok', true, ids.length && !this.planState.drill ? { label: 'Start these now', run: () => this.startDrillsNow(ids) } : null);
+      return msg;
+    });
     this.addingDrills = run.catch(() => {});
     return run;
   }
 
-  async addDrillsNow(texts) {
+  /** @param {string[]} texts @param {string[]} ids receives the ids of the drills added */
+  async addDrillsNow(texts, ids) {
     const parsed = texts.map((t) => parseDrills(t));
     const drills = parsed.flatMap((p) => p.drills);
     const rejected = parsed.flatMap((p) => p.rejected);
@@ -476,29 +646,44 @@ class Tools {
     }
     const r = addDrills(cur, drills, MAX_CUSTOM);
     if (r.added && !(await store.set(DRILLS_KEY, r.data))) return 'Could not save the drills: browser storage is unavailable or full.';
-    // Show the new drills, but never end a session you are in the middle of.
-    if (r.added && !this.planState.drill) Object.assign(this.planState, { section: 'drills', drillDeck: MINE, drillTopic: '' });
     if (r.added) {
-      this.tab = 'plan';
-      store.set('ccpToolsTab', 'plan');
-      this.panel.hidden ? this.open('plan') : this.render();
+      ids.push(...Object.keys(r.data.custom).filter((id) => !cur.custom?.[id]));
+      // Show the new drills, but never end a session you are in the middle of.
+      if (!this.planState.drill) Object.assign(this.planState, { section: 'drills', drillDeck: MINE, drillTopic: '' });
+      this.showPlan();
     }
     return `${r.added ? `Added ${r.added} drill${r.added === 1 ? '' : 's'} to Plan → Drills → From Claude.` : 'You already have these drills.'}${r.known && r.added ? ` ${r.known} you already had.` : ''}${r.full ? ` Your deck is full (${MAX_CUSTOM}): remove some to add more.` : ''}${skipped}`;
   }
 
   quizOn(ids) {
-    return this.sendPrompt(quizPrompt(ids), 'Quiz requested. Answer it in the card under Claude\'s reply.');
+    return this.sendPrompt(quizPrompt(ids));
   }
 
-  /** Put a prepared prompt in Claude's box and send it. */
-  async sendPrompt(text, okMessage) {
+  /** Put a prepared prompt in Claude's box. Nothing is sent: the learner presses Send. */
+  async sendPrompt(text) {
     try {
       await this.api.insert(text);
-      const sent = await this.api.send();
-      this.toast(sent ? okMessage : 'Added to the message box. Press Send.', sent ? 'ok' : 'warn', true);
-    } catch (e) {
-      this.toast(e.message, 'error', true);
+      this.toast('Added to the message box. Press Send.', 'ok', true);
+    } catch {
+      insertFailed({ toast: (t, tone, float, action) => this.toast(t, tone, true, action), copy: (t) => copyText(t) }, text);
     }
+  }
+
+  /** Start the drills just added from Claude, unless a session is in progress (never ended for this). */
+  async startDrillsNow(ids) {
+    if (this.planState.drill) return;
+    const data = normalizeDrills(await store.get(DRILLS_KEY, null));
+    const items = ids.map((id) => findDrill(data, id)).filter(Boolean).map((drill) => ({ drill, why: 'new' }));
+    if (!items.length || this.planState.drill) return;
+    Object.assign(this.planState, { section: 'drills', drill: newRun(items) });
+    this.showPlan();
+  }
+
+  /** Show the Plan tab: open the panel on it, or redraw it when the panel is already open. */
+  showPlan() {
+    this.tab = 'plan';
+    store.set('ccpToolsTab', 'plan');
+    this.panel.hidden ? this.open('plan') : this.render();
   }
 
   /** Open the code workspace on a tab; returns it (or null when it failed to start). */
@@ -843,9 +1028,19 @@ class Tools {
     let chosen = pick;
     let index = 0;
     let paletteFound = [];
-    const input = h('input', { class: 'pal-input', type: 'text', 'aria-label': 'Search prompts', autocomplete: 'off', role: 'combobox', 'aria-expanded': 'true', 'aria-autocomplete': 'list', 'aria-controls': 'ccp-pal-list' });
+    const actions = pick ? [] : this.paletteActions();
+    // An action matches when every word typed starts a word of its name ("wid" → Wider lines), so a prompt
+    // search like "hint" or "mock lld" is not crowded out by actions.
+    const matching = (q) => {
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      return actions.filter((a) => {
+        const own = a.title.toLowerCase().split(/[^a-z0-9]+/);
+        return words.every((w) => own.some((o) => o.startsWith(w)));
+      });
+    };
+    const input = h('input', { class: 'pal-input', type: 'text', 'aria-label': 'Search actions and prompts', autocomplete: 'off', role: 'combobox', 'aria-expanded': 'true', 'aria-autocomplete': 'list', 'aria-controls': 'ccp-pal-list' });
     const hint = h('p', { class: 'pal-hint', id: 'ccp-pal-hint' });
-    const list = h('ul', { class: 'pal-list', role: 'listbox', id: 'ccp-pal-list', 'aria-label': 'Saved prompts' });
+    const list = h('ul', { class: 'pal-list', role: 'listbox', id: 'ccp-pal-list', 'aria-label': 'Actions and saved prompts' });
     input.setAttribute('aria-describedby', 'ccp-pal-hint');
     const draw = () => {
       if (mode === 'input') {
@@ -856,22 +1051,23 @@ class Tools {
         list.replaceChildren(h('li', { class: 'pal-preview' }, fillPrompt(chosen.body, { selection, code: '…', input: input.value || '…' }).slice(0, 400)));
         return;
       }
-      input.setAttribute('aria-label', 'Search prompts');
-      input.placeholder = 'Search prompts…';
-      hint.textContent = '↑↓ choose · Enter: add to message · ⌘/Ctrl+Enter: add and send · Esc: close';
-      const found = searchPrompts(this.prompts, input.value);
+      input.setAttribute('aria-label', 'Search actions and prompts');
+      input.placeholder = 'Search actions and prompts…';
+      hint.textContent = '↑↓ choose · Enter: run the action or add the prompt · ⌘/Ctrl+Enter: add and send · Esc: close';
+      // The cap is for saved prompts: the fixed actions must not push them off the list.
+      const found = [...matching(input.value), ...searchPrompts(this.prompts, input.value).slice(0, 40)];
       index = Math.min(index, Math.max(found.length - 1, 0));
       list.replaceChildren(
         ...(found.length
-          ? found.slice(0, 30).map((p, i) =>
+          ? found.map((p, i) =>
               h(
                 'li',
-                { class: `pal-item${i === index ? ' sel' : ''}`, role: 'option', id: `ccp-pal-opt-${i}`, 'aria-selected': String(i === index), onMousedown: (e) => (e.preventDefault(), choose(p, e.metaKey || e.ctrlKey)) },
+                { class: `pal-item${p.run ? ' pal-act' : ''}${i === index ? ' sel' : ''}`, role: 'option', id: `ccp-pal-opt-${i}`, 'aria-selected': String(i === index), onMousedown: (e) => (e.preventDefault(), choose(p, e.metaKey || e.ctrlKey)) },
                 h('strong', {}, p.title),
-                h('span', {}, p.body.replace(/\s+/g, ' ').slice(0, 110)),
+                p.run ? h('span', {}, p.keys ? ['Action · ', kbd(...p.keys.split('+'))] : 'Action') : h('span', {}, p.body.replace(/\s+/g, ' ').slice(0, 110)),
               ),
             )
-          : [h('li', { class: 'pal-empty' }, 'No prompt matches. Add one in the Prompts tab.')]),
+          : [h('li', { class: 'pal-empty' }, 'No action or prompt matches. Add prompts in the Prompts tab.')]),
       );
       list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
       if (found.length) input.setAttribute('aria-activedescendant', `ccp-pal-opt-${index}`);
@@ -879,6 +1075,11 @@ class Tools {
       paletteFound = found;
     };
     const choose = async (p, sendNow) => {
+      if (p.run) {
+        this.closePalette();
+        p.run();
+        return;
+      }
       if (needsInput(p.body)) {
         chosen = p;
         mode = 'input';
@@ -918,7 +1119,7 @@ class Tools {
         } else if (paletteFound[index]) await choose(paletteFound[index], sendNow);
       }
     });
-    this.palette.replaceChildren(h('div', { class: 'palette', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Insert a saved prompt' }, input, list, hint));
+    this.palette.replaceChildren(h('div', { class: 'palette', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Actions and saved prompts' }, input, list, hint));
     this.palette.hidden = false;
     draw();
     requestAnimationFrame(() => input.focus());

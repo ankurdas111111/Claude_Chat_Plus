@@ -108,6 +108,9 @@ export function typesInBlock(text) {
   return marks.flatMap((m, i) => splitTypes(text.slice(m.index + m[0].length, i + 1 < marks.length ? marks[i + 1].index : text.length)));
 }
 
+/** A code block that may hold Java: labelled java, or not labelled at all. */
+const javaBlock = (b) => !b.language || /^java$/i.test(b.language);
+
 /** File name -> latest source across Java blocks (oldest first); `skipped` = Java blocks with no types;
  *  `hasMain` = some latest type has a main method. */
 function latestTypes(blocks) {
@@ -115,7 +118,7 @@ function latestTypes(blocks) {
   const mains = new Set();
   let skipped = 0;
   for (const b of blocks) {
-    if (b.language && !/^java$/i.test(b.language)) continue;
+    if (!javaBlock(b)) continue;
     const types = typesInBlock(b.text);
     if (!types.length) skipped += 1;
     for (const t of types) {
@@ -203,24 +206,133 @@ export function mergeFromChat(blocks, files, synced = {}, starters = {}) {
 
 import { assessmentRequest } from './concepts.js';
 
-/** What ⇣ Collect asks Claude for: every file, complete, so the workspace can replace its copies,
- *  plus a rating of your Java-for-LLD topics for the Java tab. */
-export const SNAPSHOT_PROMPT = [
-  'Give me the complete, up-to-date code for everything we have built so far in this conversation, merged with my latest answers and your corrections, so it compiles and runs as one Java project:',
-  '- one code block per file, each starting with a comment line `// File: Name.java`',
-  '- every class, interface, enum and record in full, with its imports: no "...", no omitted methods',
-  '- a `Main` class whose main method runs the current flow',
-  '- if a part is still my unfinished task, include my latest attempt (or a stub that compiles) marked `// TODO`',
-  '- write the files here in the chat as code blocks, not in an artifact or a downloadable file',
-  'No explanations, only the files.',
-  '',
-  assessmentRequest(),
-].join('\n');
+// How each ⇣ Collect request starts. The old wording stays recognised so earlier Collect turns stay hidden.
+const ASK_CURRENT = 'Give me the complete, up-to-date code for the exercise we are working on now';
+const ASK_ALL = 'Give me the complete, up-to-date code for every exercise in this conversation so far';
+const ASK_OLD = 'Give me the complete, up-to-date code for everything we have built so far';
+export const isSnapshotRequest = (text) => [ASK_CURRENT, ASK_ALL, ASK_OLD].some((p) => String(text ?? '').trim().startsWith(p));
+
+const OWN_MAX = 12000; // characters of your own code sent along; the rest is named only
+
+/**
+ * What ⇣ Collect asks Claude for, plus a rating of your Java-for-LLD topics for the Java tab.
+ *  scope 'current': only the exercise being worked on (named by `title` and its starter `types`).
+ *  scope 'all': every exercise, each under a `// Exercise:` line, so each is stored and run on its own.
+ *  own: [{ name, content }] files you wrote or changed that Claude has not seen, so it can fit them in.
+ */
+export function snapshotPrompt({ scope = 'current', title = '', types = [], own = [] } = {}) {
+  const which = [title && `"${title}"`, types.length && `the one with ${types.slice(0, 4).join(', ')}`].filter(Boolean).join(', ');
+  const head = scope === 'all'
+    ? [
+        `${ASK_ALL}, each exercise kept separate so each compiles and runs on its own:`,
+        '- start every code block with two comment lines: `// Exercise: <short name>` and `// File: Name.java`, using the same short name for every file of one exercise',
+        '- each exercise complete, with its own `Main` class whose main method runs that exercise; never share a class between exercises (repeat it in each one that needs it)',
+        '- the exercises in the order we did them',
+      ]
+    : [
+        `${ASK_CURRENT}${which ? ` (${which})` : ''}, merged with my latest answers and your corrections, so it compiles and runs as one Java project:`,
+        '- only this exercise: leave out classes from earlier exercises in this conversation unless this exercise uses them',
+        '- one code block per file, each starting with a comment line `// File: Name.java`',
+        '- a `Main` class whose main method runs this exercise',
+      ];
+  const lines = [
+    ...head,
+    '- every class, interface, enum and record in full, with its imports: no "...", no omitted methods',
+    '- if a part is still my unfinished task, include my latest attempt (or a stub that compiles) marked `// TODO`',
+    '- write the files here in the chat as code blocks, not in an artifact or a downloadable file',
+    'No explanations, only the files.',
+  ];
+  if (own.length) {
+    let room = OWN_MAX;
+    const shown = [];
+    const named = [];
+    for (const f of own) {
+      const block = `${f.name}:\n\`\`\`java\n${String(f.content).replace(/\s+$/, '')}\n\`\`\``;
+      if (block.length <= room) (shown.push(block), (room -= block.length));
+      else named.push(f.name);
+    }
+    lines.push(
+      '',
+      `Classes I wrote or changed in my workspace${scope === 'all' ? ' for the exercise we are working on now' : ''} that you have not seen. Use them where the exercise needs them and keep my code as written unless it does not compile:`,
+      ...shown,
+      ...(named.length ? [`Also in my workspace (not shown, too long): ${named.join(', ')}`] : []),
+    );
+  }
+  return [...lines, '', assessmentRequest()].join('\n');
+}
+
+/** The default request (kept for callers and tests that need a fixed text). */
+export const SNAPSHOT_PROMPT = snapshotPrompt();
+
+const EXERCISE_LINE = /^[ \t]*(?:\/\/|\/\*+)[ \t]*Exercise[ \t]*[:\-–][ \t]*(.+?)[ \t]*(?:\*+\/)?[ \t]*$/gim;
+const key = (s) => norm(s).toLowerCase();
+
+/**
+ * Split Claude's all-exercises reply by its `// Exercise: name` lines into [{ title, blocks }] in reply order.
+ * Text before any such line continues the previous exercise; one block may hold several exercises.
+ * Returns [] when no line names an exercise (the caller then treats the reply as the current exercise).
+ */
+export function groupByExercise(blocks) {
+  const groups = [];
+  let cur = null;
+  const at = (title) => groups.find((g) => key(g.title) === key(title)) ?? (groups.push({ title, blocks: [] }), groups[groups.length - 1]);
+  for (const b of blocks) {
+    if (!javaBlock(b)) continue;
+    const marks = [...b.text.matchAll(EXERCISE_LINE)];
+    const cuts = [{ index: 0, end: 0, group: cur }, ...marks.map((m) => ({ index: m.index, end: m.index + m[0].length, group: at(m[1]) }))];
+    cuts.forEach((c, i) => {
+      const text = b.text.slice(c.end, i + 1 < cuts.length ? cuts[i + 1].index : b.text.length);
+      if (c.group && text.trim()) c.group.blocks.push({ ...b, text });
+    });
+    cur = cuts[cuts.length - 1].group;
+  }
+  return groups.filter((g) => g.blocks.length);
+}
+
+// "Exercise 2: Parking lot" and "Parking lot" name the same exercise.
+const bare = (s) => key(s).replace(/^(?:lesson|exercise|task)\s*\d*\s*[:\-–.]\s*/, '');
+
+/** How well an exercise of an all-exercises reply matches a project { title, files } (0 = not at all).
+ *  Same title (or, loose, one title inside the other) and shared class files; Main.java is in every exercise. */
+function exerciseScore(group, { title = '', files = [] }, loose) {
+  const a = bare(group.title);
+  const b = bare(title);
+  const titled = a && b ? (a === b ? 100 : loose && (a.includes(b) || b.includes(a)) ? 10 : 0) : 0;
+  const mine = new Set(files.map((f) => f.name));
+  const shared = [...latestTypes(group.blocks).latest.keys()].filter((n) => n !== 'Main.java' && mine.has(n)).length;
+  return titled + 5 * shared;
+}
+
+/**
+ * Which group of an all-exercises reply is the exercise open in the workspace (on a tie the newer one), or -1
+ * when none matches: the open exercise is then left as it is rather than given another exercise's code.
+ */
+export function pickExercise(groups, project = {}) {
+  return bestMatch(groups, (g) => exerciseScore(g, project, true), true);
+}
+
+/** The saved exercise [{ title, files }] an exercise of the reply updates: same title or shared files only
+ *  ("Cache" never merges into "LRU Cache"). -1 = save it as a new exercise. */
+export function matchSaved(group, saved) {
+  return bestMatch(saved, (p) => exerciseScore(group, p, false), false);
+}
+
+/** Index of the highest score above 0, or -1; a tie goes to the later item when `laterWins`. */
+function bestMatch(list, score, laterWins) {
+  let best = -1;
+  let top = 0;
+  list.forEach((x, i) => {
+    const s = score(x);
+    if (s > top || (laterWins && s > 0 && s === top)) (top = s), (best = i);
+  });
+  return best;
+}
 
 /**
  * Apply Claude's full-code reply: every type in it replaces the file of the same name (or is added).
- * When the reply is a complete program (it has a main), a Java file it does not mention and whose types
- * it never uses is retired: left in, an old class would still be compiled and could break the build.
+ * When the reply is a complete program (it has a main), a Java file it does not mention is kept only when the
+ * program uses one of its types, directly or through another kept file, or it is a …Test class that tests the
+ * program. Any other file is retired: left in, an old class would still be compiled and could break the build.
  * Returns { files, added, replaced, unchanged, kept, retired: [{ name, content }], trimmed, backups, total }.
  */
 export function applySnapshot(blocks, files) {
@@ -240,15 +352,29 @@ export function applySnapshot(blocks, files) {
       replaced.push(name);
     }
   }
-  const used = mask([...latest.values()].join('\n'));
-  const usedType = (n) => new RegExp(`\\b${n.replace(/\$/g, '\\$')}\\b`).test(used);
-  const retired = [];
-  const kept = [];
-  for (const f of out.filter((x) => isJava(x) && !latest.has(x.name))) {
-    const names = splitTypes(f.content).map((t) => t.name);
-    if (hasMain && !names.some(usedType)) retired.push(f);
-    else kept.push(f.name);
+  let used = mask([...latest.values()].join('\n'));
+  const mentions = (text, n) => new RegExp(`(?<![\\w$])${n.replace(/\$/g, '\\$')}(?![\\w$])`).test(text);
+  const programTypes = [...latest.keys()].map((n) => n.slice(0, -5));
+  const rest = out
+    .filter((x) => isJava(x) && !latest.has(x.name))
+    .map((f) => {
+      const names = splitTypes(f.content).map((t) => t.name);
+      const masked = mask(f.content);
+      // A test of the program's own types stays with it.
+      return { f, names, masked, test: names.some((n) => /Tests?$/.test(n)) && programTypes.some((n) => mentions(masked, n)) };
+    });
+  const keep = new Set();
+  // Grow the kept set until nothing new is used: a helper used only by another kept helper stays too.
+  for (let grew = hasMain; grew; ) {
+    grew = false;
+    for (const r of rest) {
+      if (keep.has(r)) continue;
+      if (r.test || r.names.some((n) => mentions(used, n))) (keep.add(r), (used += `\n${r.masked}`), (grew = true));
+    }
   }
+  const retire = (r) => hasMain && !keep.has(r);
+  const retired = rest.filter(retire).map((r) => r.f);
+  const kept = rest.filter((r) => !retire(r)).map((r) => r.f.name);
   const d = dedupeTypes(out.filter((f) => !retired.includes(f)));
   return { files: d.files, added, replaced, unchanged, kept, retired, trimmed: d.trimmed, backups: d.backups, total: latest.size };
 }

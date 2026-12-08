@@ -4,8 +4,10 @@ import {
   TRACKS, PATH, ALL_TOPICS, TOPIC_BY_ID, PROFILE, CAPSTONE, emptyPlan, normalizePlan, stateOf, gradeTopic, setNote, dueTopics, nextTopic, trackPct,
   planPrompt, capstonePrompt, planMarkdown, EVIDENCE_FOR_GRADE, MAX_SESSIONS, recordSession, prereqMet, missingPrereqs, trackUnlocked, currentTrack,
   recommend, relatedMistakes, repeatedMistakes, capstoneStatus, markMilestone, modeFor, dropMistake, mergePlan,
+  loadPlan, previewSession, relearnPending, lastOutcome, trackCounts, PLAN_KEY, LEGACY_PLAN_KEY,
 } from '../../src/prep/plan.js';
 import { CONCEPT_BY_ID } from '../../src/prep/concepts.js';
+import { dayStart } from '../../src/prep/drills.js';
 import { isLearningKey, mergeLearning } from '../../src/prep/backup.js';
 
 const DAY = 86400000;
@@ -83,8 +85,8 @@ test('session evidence: levels are earned by showing, and the schedule follows t
   const several = recordSession(transfer.plan, 'constructors', { reconstruct: true, hints: 2 }, T0 + 8 * DAY);
   assert.deepEqual([several.interval, stateOf(several.plan, 'constructors').mastery], [1, 2], 'needing several hints: tomorrow, and Transfer is no longer current');
   const forgot = recordSession(transfer.plan, 'constructors', { forgot: true, explain: true }, T0 + 8 * DAY);
-  assert.deepEqual([forgot.level, forgot.interval, forgot.evidenceKind, stateOf(forgot.plan, 'constructors').mastery, stateOf(forgot.plan, 'constructors').forgot], [0, 1, 'review-forgot', 3, 1]);
-  assert.equal(stateOf(forgot.plan, 'constructors').dueAt, T0 + 9 * DAY);
+  assert.deepEqual([forgot.level, forgot.interval, forgot.evidenceKind, stateOf(forgot.plan, 'constructors').mastery, stateOf(forgot.plan, 'constructors').forgot], [0, 1, 'review-forgot', 2, 1], 'could not recall: capped at Reproduce, not just one level down');
+  assert.equal(stateOf(forgot.plan, 'constructors').dueAt, dayStart(T0 + 8 * DAY, 1), 'due by calendar day (local midnight)');
   const s = stateOf(transfer.plan, 'constructors');
   assert.deepEqual(s.evidence, { explain: false, trace: false, reconstruct: true, transfer: true });
   assert.deepEqual(transfer.plan.sessions[0], { topic: 'constructors', at: T0, mode: '', level: 4, hints: 0, forgot: false, mistakes: [] });
@@ -246,4 +248,126 @@ test('backup: version-1 and version-2 backups merge; later practice wins; sessio
   assert.equal(mergePlan(a, withCap).capstone.done.w1, T0);
   const junk = mergePlan(a, { topicState: { classes: 'garbage' }, sessions: 5, capstone: 'x' });
   assert.equal(stateOf(junk, 'classes').mastery, 1, 'a malformed import leaves current progress intact');
+});
+
+// ---------- learner journey: relearn, preview, strict reader, retention ----------
+
+const reach = (ids, o = { reconstruct: true, hints: 0 }) => ids.reduce((acc, id) => recordSession(acc, id, o, T0).plan, emptyPlan(T0));
+
+test('could not recall: evidence flags are cleared, mastery is at most Reproduce, interval 1 day, topic is relearn-pending', () => {
+  let p = recordSession(emptyPlan(T0), 'constructors', { explain: true, trace: true, reconstruct: true, transfer: true, hints: 0 }, T0).plan;
+  assert.deepEqual(stateOf(p, 'constructors').evidence, { explain: true, trace: true, reconstruct: true, transfer: true });
+  p = recordSession(p, 'constructors', { forgot: true }, T0 + DAY).plan;
+  const s = stateOf(p, 'constructors');
+  assert.deepEqual(s.evidence, { explain: false, trace: false, reconstruct: false, transfer: false });
+  assert.ok(s.mastery <= 2);
+  assert.equal(s.interval, 1);
+  assert.ok(relearnPending(p, 'constructors'));
+  assert.deepEqual(lastOutcome(p, 'constructors'), { forgot: true, hints: 0, at: T0 + DAY });
+  p = recordSession(p, 'constructors', { explain: true, hints: 0 }, T0 + 2 * DAY).plan;
+  assert.ok(!relearnPending(p, 'constructors'), 'a later session ends the relearn');
+});
+
+test('planPrompt: a could-not-recall or several-hints outcome gets a learner line, and Rule A no longer applies', () => {
+  const done = recordSession(emptyPlan(T0), 'constructors', { reconstruct: true, transfer: true, hints: 0 }, T0).plan;
+  assert.match(planPrompt(done, 'constructors', 'reconstruct', T0), /Shown so far: Transfer/);
+  const forgot = recordSession(done, 'constructors', { forgot: true }, T0 + DAY).plan;
+  const prompt = planPrompt(forgot, 'constructors', 'understand', T0 + 2 * DAY);
+  assert.match(prompt, /Last session: I could not recall this at all/);
+  assert.match(prompt, /Rule A does not apply to this topic/);
+  assert.doesNotMatch(prompt, /Shown so far: (Apply|Transfer)/);
+  assert.doesNotMatch(prompt, /- Rule A: do not teach/);
+  const hints = recordSession(emptyPlan(T0), 'constructors', { reconstruct: true, hints: 2 }, T0).plan;
+  assert.match(planPrompt(hints, 'constructors', 'reconstruct', T0), /I needed several hints/);
+  assert.match(planPrompt(emptyPlan(T0), 'constructors', 'understand', T0), /- Rule A: do not teach/, 'no lapse: Rule A stays');
+});
+
+test('nextTopic skips a topic pending relearn; it does not count toward trackPct or the 75% unlock; overdue alone never re-locks', () => {
+  const essentials = TRACKS[0].topics.map((t) => t.id);
+  const first = essentials[0];
+  let p = reach([first]);
+  p = recordSession(p, first, { reconstruct: true, hints: 0 }, T0).plan; // Apply
+  assert.equal(nextTopic(p, 'java-essentials').id, essentials[1]);
+  const forgot = recordSession(p, first, { forgot: true }, T0 + DAY).plan;
+  assert.equal(nextTopic(forgot, 'java-essentials').id, essentials[1], 'the forgotten first topic is skipped while relearn is pending');
+  assert.equal(trackPct(forgot, 'java-essentials'), 0);
+  const cleared = recordSession(forgot, first, { reconstruct: true, hints: 0 }, T0 + 2 * DAY).plan;
+  assert.ok(!relearnPending(cleared, first));
+  assert.equal(nextTopic(cleared, 'java-essentials').id, essentials[1]);
+  // unlock: exactly 75% of the first track met, with one of them pending relearn → locked; overdue only → unlocked
+  const need = Math.ceil(essentials.length * 0.75);
+  const met = reach(essentials.slice(0, need));
+  assert.ok(trackUnlocked(met, 'java-dsa'));
+  const overdue = { ...met, topicState: Object.fromEntries(Object.entries(met.topicState).map(([id, st]) => [id, { ...st, dueAt: 1 }])) };
+  assert.equal(dueTopics(overdue, T0).length, need, 'every met topic is long overdue');
+  assert.ok(trackUnlocked(overdue, 'java-dsa'), 'overdue reviews alone never re-lock a track');
+  assert.equal(trackPct(overdue, 'java-essentials'), trackPct(met, 'java-essentials'), 'nor lower the percentage');
+  const lapsed = recordSession(met, essentials[0], { forgot: true }, T0 + DAY).plan;
+  assert.ok(!trackUnlocked(lapsed, 'java-dsa'), 'a relearn-pending topic stops counting toward the unlock');
+});
+
+test('trackCounts: shown vs retained (not overdue); pct counts shown topics only', () => {
+  const ids = TRACKS[0].topics.map((t) => t.id).slice(0, 2);
+  const p = reach(ids);
+  const now = T0 + 5 * DAY; // interval 4: due on T0 + 4 days → overdue
+  assert.deepEqual(trackCounts(p, 'java-essentials', T0 + DAY), { total: 12, shown: 2, retained: 2 });
+  assert.deepEqual(trackCounts(p, 'java-essentials', now), { total: 12, shown: 2, retained: 0 });
+  assert.equal(trackPct(p, 'java-essentials'), 17);
+  // A row stored at a clock time (older builds) is due from 00:00 of its day, as in the review queue.
+  const legacy = structuredClone(p);
+  const due = legacy.topicState[ids[0]].dueAt;
+  assert.ok(due > 0);
+  legacy.topicState[ids[0]].dueAt = due + 15 * 3600 * 1000; // stored at 15:00 on its due day
+  assert.equal(trackCounts(legacy, 'java-essentials', due + 9 * 3600 * 1000).retained, 0, 'at 09:00 that day both are due, as in the review queue');
+});
+
+test('previewSession is a dry run of recordSession: same level and interval, nothing stored; incomplete forms say why', () => {
+  const p = emptyPlan(T0);
+  const before = JSON.stringify(p);
+  for (const forgot of [false, true]) for (const hints of [0, 1, 2]) for (const flags of [{}, { explain: true }, { trace: true }, { reconstruct: true }, { reconstruct: true, transfer: true }, { explain: true, trace: true, reconstruct: true, transfer: true }]) {
+    const o = { forgot, hints, ...flags };
+    const r = recordSession(p, 'constructors', o, T0);
+    const v = previewSession(p, 'constructors', o, T0);
+    if (!forgot && !Object.keys(flags).length) assert.deepEqual(v, { ok: false, reason: 'nothing' });
+    else assert.deepEqual([v.ok, v.mastery, v.interval], [true, stateOf(r.plan, 'constructors').mastery, r.interval], JSON.stringify(o));
+  }
+  assert.deepEqual(previewSession(p, 'constructors', { reconstruct: true }, T0), { ok: false, reason: 'hints' }, 'no hints choice yet');
+  assert.equal(previewSession(p, 'constructors', { forgot: true }, T0).ok, true, 'could not recall needs no hints choice');
+  assert.equal(previewSession(p, 'constructors', { hints: 0, mistakes: [{ cat: 'syntax', note: 'x' }] }, T0).ok, true, 'a mistake alone is enough to save');
+  assert.equal(JSON.stringify(p), before);
+});
+
+test('loadPlan: a failed read throws (never an empty plan); a missing key is a first run; the companion plan is adopted', async () => {
+  const boom = async () => { throw new Error('storage unavailable'); };
+  await assert.rejects(() => loadPlan(boom), /storage unavailable/);
+  const first = await loadPlan(async (_k, fb) => fb, T0);
+  assert.deepEqual(first, emptyPlan(T0));
+  const real = reach(['classes']);
+  assert.deepEqual((await loadPlan(async (k, fb) => (k === PLAN_KEY ? real : fb))).topicState.classes, real.topicState.classes);
+  const adopted = await loadPlan(async (k, fb) => (k === LEGACY_PLAN_KEY ? { version: 1, topicState: { classes: { stage: 2 } } } : fb));
+  assert.equal(stateOf(adopted, 'classes').stage, 2);
+});
+
+test('relearn-pending topics queue as Relearn when due; a repeated mistake settles after a clean later session', () => {
+  const p = recordSession(reach(['constructors']), 'constructors', { forgot: true }, T0 + DAY).plan;
+  const due = recommend(p, T0 + 3 * DAY).find((i) => i.topic.id === 'constructors');
+  assert.equal(due.kind, 'relearn');
+  assert.match(due.reason, /Relearn: you could not recall it last time/);
+  let q = recordSession(emptyPlan(T0), 'classes', { explain: true, hints: 0, mistakes: [{ cat: 'language', note: 'a' }] }, T0).plan;
+  q = recordSession(q, 'classes', { explain: true, hints: 0, mistakes: [{ cat: 'language', note: 'b' }] }, T0 + DAY).plan;
+  assert.equal(repeatedMistakes(q, T0 + 2 * DAY).length, 1);
+  q = recordSession(q, 'classes', { explain: true, hints: 0 }, T0 + 2 * DAY).plan;
+  assert.equal(repeatedMistakes(q, T0 + 3 * DAY).length, 0, 'a clean session settles the repeated mistake');
+});
+
+test('review due by calendar day: a row stored at a clock time is due from local midnight of its day', () => {
+  const at = dayStart(T0 + 5 * DAY, 0) + 21 * 3600000; // 21:00 on the day
+  const p = { ...emptyPlan(T0), topicState: { classes: { stage: 0, mastery: 2, dueAt: at, interval: 4, attempts: 1 } } };
+  assert.equal(dueTopics(p, dayStart(at) + 3600000).length, 1, 'due at 01:00 of its day, not only from 21:00');
+  assert.equal(dueTopics(p, dayStart(at) - 3600000).length, 0);
+});
+
+test('previewSession ignores blank-note mistakes', () => {
+  const p = previewSession(emptyPlan(), ALL_TOPICS[0].id, { hints: 0, mistakes: [{ cat: 'syntax', note: '  ' }] });
+  assert.equal(p.ok, false);
 });

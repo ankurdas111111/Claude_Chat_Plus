@@ -2,15 +2,15 @@
 // session record), Roadmap (four tracks + deferred Java), Review, Drills, Progress. Claude teaches in the chat;
 // prompts are only inserted, never sent. Logic and data: src/prep/plan.js.
 import {
-  PLAN_KEY, LEGACY_PLAN_KEY, TRACKS, PATH, TOPIC_BY_ID, ALL_TOPICS, MASTERY, MASTERY_HELP, MISTAKE_CATS, MISTAKE_LABEL, MODES, MODE_MINUTES,
-  normalizePlan, stateOf, masteryLabel, stageLabel, setNote, dueTopics, startedTopics, durableTopics, trackPct, trackUnlocked, currentTrack,
+  PLAN_KEY, loadPlan, relearnPending, lastOutcome, previewSession, trackCounts, TRACKS, PATH, TOPIC_BY_ID, ALL_TOPICS, MASTERY, MASTERY_HELP, MISTAKE_CATS, MISTAKE_LABEL, MODES, MODE_MINUTES,
+  stateOf, masteryLabel, stageLabel, setNote, isDue, dueTopics, startedTopics, durableTopics, trackPct, trackUnlocked, currentTrack,
   missingPrereqs, prereqMet, recordSession, dropMistake, recommend, repeatedMistakes, relatedMistakes, mistakeTotals, capstoneStatus, markMilestone,
   modeFor, planPrompt, capstonePrompt, projectUpdate,
 } from '../prep/plan.js';
 import { CONCEPT_BY_ID } from '../prep/concepts.js';
 import { DRILLS_KEY, normalizeDrills } from '../prep/drills.js';
 import { drills, drillsToday } from './drills-view.js';
-import { h, store, onTablistKey } from './dom.js';
+import { h, store, onTablistKey, insertFailed } from './dom.js';
 
 const SECTIONS = [
   ['today', 'Today'],
@@ -20,7 +20,7 @@ const SECTIONS = [
   ['drills', 'Drills'],
   ['progress', 'Progress'],
 ];
-const KIND_LABEL = { gap: 'Prerequisite check', review: 'Review due', mistake: 'Repeated mistake', lesson: 'Lesson', transfer: 'Transfer' };
+const KIND_LABEL = { gap: 'Prerequisite check', review: 'Review due', relearn: 'Relearn', mistake: 'Repeated mistake', lesson: 'Lesson', transfer: 'Transfer' };
 const MODE_ORDER = ['understand', 'diagnose', 'trace', 'reconstruct', 'transfer', 'translate', 'design'];
 const MODE_SHORT = { understand: 'Understand', diagnose: 'Diagnose', trace: 'Trace', reconstruct: 'Reconstruct', transfer: 'Transfer', translate: 'Translate', design: 'Design' };
 const fmtDate = (at) => new Date(at).toLocaleDateString([], { day: 'numeric', month: 'short' });
@@ -31,17 +31,33 @@ const fmtDate = (at) => new Date(at).toLocaleDateString([], { day: 'numeric', mo
  * state:   { section, track, topic, query, pending: { [topicId]: mode }, drill, drillDeck } (kept between renders)
  */
 export async function renderPlan(actions, state, rerender) {
-  // First run after the companion script: its progress is adopted (saved under ccpPlan on the first change).
-  const plan = normalizePlan((await store.get(PLAN_KEY, null)) ?? (await store.get(LEGACY_PLAN_KEY, null)));
-  const save = async (next) => {
-    if (!(await store.set(PLAN_KEY, next))) actions.toast('Could not save your progress: browser storage is unavailable or full.', 'error');
-    rerender();
+  let plan;
+  let drillData;
+  try {
+    // Strict reads: a failed read must never look like an empty plan that the next save would write over the real one.
+    // (First run after the companion script: its progress is adopted and saved under ccpPlan on the first change.)
+    plan = await loadPlan(store.read);
+    drillData = await store.read(DRILLS_KEY, null);
+  } catch {
+    return h(
+      'div',
+      { class: 'view plan' },
+      h('p', { class: 'warn', role: 'alert' }, 'Could not read your study plan: browser storage is unavailable. Nothing was changed, and saving is off until this works.'),
+      h('div', { class: 'bar' }, h('button', { type: 'button', class: 'btn small primary', 'data-k': 'plan-retry', 'data-autofocus': '', onClick: () => rerender() }, 'Retry')),
+    );
+  }
+  /** Write the plan; true when it was saved. redraw: false lets the caller update its own state first. */
+  const save = async (next, { redraw = true } = {}) => {
+    const ok = await store.set(PLAN_KEY, next);
+    if (!ok) actions.toast('Could not save your progress: browser storage is unavailable or full.', 'error');
+    if (redraw) rerender();
+    return ok;
   };
   if (state.section === 'topics') state.section = 'roadmap'; // the version-1 name of the section
   state.section ??= 'today';
   state.track ??= currentTrack(plan).id;
   state.pending ??= {};
-  const [drillData, evidence] = await Promise.all([store.get(DRILLS_KEY, null), store.get('ccpEvidence', [])]);
+  const evidence = await store.get('ccpEvidence', []);
   const saveDrills = async (next) => {
     if (!(await store.set(DRILLS_KEY, next))) actions.toast('Could not save your drill result: browser storage is unavailable or full.', 'error');
     rerender();
@@ -63,30 +79,34 @@ const openTopic = (ctx, id) => () => ((ctx.state.topic = id), (ctx.state.section
 
 /** Insert a session prompt (never sends) and open its record form. */
 async function start(ctx, id, mode) {
-  try {
-    await ctx.actions.insert(planPrompt(ctx.plan, id, mode));
+  const text = planPrompt(ctx.plan, id, mode);
+  const begin = () => {
     ctx.state.pending[id] = mode;
     ctx.state.saved = null;
     ctx.state.topic = id;
     ctx.state.section = 'learn';
-    ctx.actions.toast('Added to the message box. Read it, then send when ready. Record the session here afterwards.');
     ctx.rerender();
-  } catch (e) {
-    ctx.actions.toast(e.message, 'error');
+  };
+  try {
+    await ctx.actions.insert(text);
+    ctx.actions.toast('Added to the message box. Read it, then send when ready. Record the session here afterwards.');
+    begin();
+  } catch {
+    insertFailed(ctx.actions, text, begin);
   }
 }
 
 function ladder(s) {
   return h(
     'div',
-    { class: 'pl-ladder', role: 'img', 'aria-label': `Shown: ${masteryLabel(s.mastery)}` },
+    { class: 'pl-ladder', role: 'img', 'aria-label': `Mastery ladder: shown ${masteryLabel(s.mastery)}, of ${MASTERY.slice(1).join(', ')}` },
     MASTERY.slice(1).map((label, i) => h('span', { class: `pl-rung${s.mastery > i ? ' on' : ''}`, title: MASTERY_HELP[i + 1] }, label)),
   );
 }
 
 function topicRow(ctx, t) {
   const s = stateOf(ctx.plan, t.id);
-  const due = s.dueAt && s.dueAt <= Date.now();
+  const due = isDue(ctx.plan, t.id);
   return h(
     'div',
     { class: `problem plan-topic st-${s.mastery >= 3 ? 'learned' : s.mastery || s.stage ? 'learning' : 'new'}`, 'data-topic': t.id },
@@ -96,13 +116,27 @@ function topicRow(ctx, t) {
       h('span', { class: 'st-icon', 'aria-hidden': 'true' }, s.mastery >= 4 ? '●' : s.mastery >= 1 ? '◐' : s.stage ? '◌' : '○'),
       h('button', { type: 'button', class: 'jump pname', onClick: openTopic(ctx, t.id) }, t.title),
       due ? h('span', { class: 'badge-rev' }, 'review due') : null,
+      relearnPending(ctx.plan, t.id) ? h('span', { class: 'badge-rev' }, 'relearn') : null,
       h('span', { class: 'lvl-chip', title: s.stage && !s.mastery ? `Earlier self-grade: ${stageLabel(s.stage)} (not yet shown)` : MASTERY_HELP[s.mastery] }, s.mastery || !s.stage ? masteryLabel(s.mastery) : `${stageLabel(s.stage)} (earlier)`),
     ),
+    relearnNote(ctx.plan, t.id, 'warn pfocus'),
     h('p', { class: 'meta pfocus' }, t.when ? `${t.why} When: ${t.when}` : t.why),
   );
 }
 
-function pathView(ctx) {
+/** "Relearn: could not recall on 3 Dec, due 4 Dec" (word first, colour second). */
+function relearnLine(plan, id) {
+  const o = lastOutcome(plan, id);
+  const s = stateOf(plan, id);
+  return `Relearn: could not recall on ${fmtDate(o.at)}${s.dueAt ? `, due ${fmtDate(s.dueAt)}` : ''}`;
+}
+
+/** The relearn line for a topic waiting to be relearned, else nothing. */
+function relearnNote(plan, id, cls = 'warn') {
+  return relearnPending(plan, id) ? h('p', { class: cls }, relearnLine(plan, id)) : null;
+}
+
+function pathView(ctx, counts = false) {
   const cur = currentTrack(ctx.plan).id;
   return h(
     'ol',
@@ -110,6 +144,7 @@ function pathView(ctx) {
     PATH.map((tr) => {
       const open = trackUnlocked(ctx.plan, tr.id);
       const pct = trackPct(ctx.plan, tr.id);
+      const c = trackCounts(ctx.plan, tr.id);
       const status = tr.id === cur ? 'Current' : pct === 100 ? 'Done' : open ? 'Open' : 'Locked';
       return h(
         'li',
@@ -117,7 +152,8 @@ function pathView(ctx) {
         h('button', { type: 'button', class: 'jump', onClick: () => ((ctx.state.section = 'roadmap'), (ctx.state.track = tr.id), (ctx.state.topic = null), ctx.rerender()) }, h('span', { class: 'pl-num', 'aria-hidden': 'true' }, String(tr.step)), h('span', { class: 'pl-name' }, tr.name)),
         h('span', { class: 'meta' }, tr.tagline),
         h('span', { class: 'lvl-chip' }, status),
-        h('span', { class: 'lvl', role: 'img', 'aria-label': `${tr.name}: ${pct}% shown at Apply` }, h('span', { style: `width:${pct}%` })),
+        h('progress', { class: 'pl-bar', max: '100', value: String(pct), 'aria-label': `${tr.name}: ${pct}% of topics used on your own` }),
+        counts ? h('span', { class: 'meta pl-counts', title: 'Used on your own: a topic at Apply or Transfer. Still fresh: not yet due for review.' }, `Used on your own: ${c.shown} of ${c.total} · still fresh: ${c.retained}${c.shown > c.retained ? ` · due for review: ${c.shown - c.retained}` : ''}`) : null,
       );
     }),
   );
@@ -135,6 +171,7 @@ function today(ctx) {
   minutes.value = String(plan.dailyMinutes);
   const missing = first ? missingPrereqs(plan, first.topic.id) : [];
   const total = queue.reduce((n, i) => n + i.minutes, 0);
+  const relearning = ALL_TOPICS.filter((t) => relearnPending(plan, t.id) && !queue.some((i) => i.topic.id === t.id));
   return h(
     'div',
     { class: 'scroll stack' },
@@ -146,6 +183,7 @@ function today(ctx) {
           h('strong', { class: 'plan-title' }, first.topic.title),
           h('p', { class: 'meta' }, first.topic.why),
           h('p', { class: 'meta' }, first.reason),
+          relearnNote(plan, first.topic.id),
           h('p', { class: 'meta' }, `${missing.length ? `Missing first: ${missing.map((p) => p.title).join(', ')}` : 'Prerequisites met'} · ${MODE_SHORT[first.mode]} · about ${first.minutes} minutes`),
           h(
             'div',
@@ -160,7 +198,7 @@ function today(ctx) {
           'div',
           { class: 'stack' },
           h('span', { class: 'meta' }, `Then, within ${plan.dailyMinutes} minutes (${total} planned):`),
-          rest.map((it) =>
+          rest.map((it) => [
             h(
               'div',
               { class: 'concept-row pl-q', 'data-topic': it.topic.id },
@@ -168,9 +206,11 @@ function today(ctx) {
               h('span', { class: 'lvl-chip' }, `${KIND_LABEL[it.kind]} · ${MODE_SHORT[it.mode]} · ${it.minutes}m`),
               h('button', { type: 'button', class: 'btn small', 'aria-label': `Start ${it.topic.title}`, onClick: () => start(ctx, it.topic.id, it.mode) }, 'Start'),
             ),
-          ),
+            relearnNote(plan, it.topic.id),
+          ]),
         )
       : null,
+    relearning.length ? h('div', { class: 'stack' }, h('span', { class: 'meta' }, `Relearn (${relearning.length})`), relearning.map((t) => topicRow(ctx, t))) : null,
     h('div', { class: 'bar' }, minutes, h('span', { class: 'meta' }, 'Reviews and gaps come before new material.')),
     h('span', { class: 'meta' }, 'Learning path'),
     pathView(ctx),
@@ -201,71 +241,118 @@ function syntaxCard(t) {
   );
 }
 
-/** The session-completion record: learner-confirmed evidence, hints and mistakes. */
+/** The preview line under the form: what saving would do, from a dry run of recordSession (never stored). */
+export function previewText(p) {
+  if (!p.ok) return p.reason === 'hints' ? 'Choose how many hints you used.' : 'Tick what you showed, add a mistake, or mark that you could not recall it.';
+  return `Saves: ${p.relearn ? 'Relearn, ' : ''}${p.label}, back in ${p.interval} day${p.interval === 1 ? '' : 's'}.`;
+}
+
+const EVIDENCE = [
+  ['explain', 'I explained the concept in my own words'],
+  ['trace', 'I predicted the output or state correctly'],
+  ['reconstruct', 'I wrote the code without looking'],
+  ['transfer', 'I applied it to a new example'],
+];
+
+/** The session-completion record: learner-confirmed evidence, hints and mistakes. The draft lives in planState, so a re-render keeps it. */
 function recordForm(ctx, t) {
   const pendingMode = ctx.state.pending[t.id];
-  const checks = [
-    ['explain', 'I explained the concept in my own words'],
-    ['trace', 'I predicted the output or state correctly'],
-    ['reconstruct', 'I wrote the code without looking'],
-    ['transfer', 'I applied it to a new example'],
-  ].map(([k, label]) => {
-    const box = h('input', { type: 'checkbox', name: k });
-    return [k, box, h('label', { class: 'pl-check' }, box, ' ', label)];
+  if (ctx.state.draft?.topic !== t.id) ctx.state.draft = { topic: t.id, open: false, checks: {}, hints: null, forgot: false, mistakes: [], cat: MISTAKE_CATS[0][0], note: '', mode: null };
+  const d = ctx.state.draft;
+  const mistakes = d.mistakes;
+  const hintErr = h('p', { class: 'err', id: `hints-err-${t.id}`, role: 'alert' });
+  const preview = h('p', { class: 'meta pl-preview', 'data-k': 'preview' });
+  const outcome = () => {
+    const typed = d.note.trim();
+    const o = { mode: mode.value, forgot: d.forgot, hints: d.hints ?? undefined, mistakes: typed ? [...mistakes, { cat: d.cat, note: typed }] : mistakes };
+    for (const [k] of EVIDENCE) o[k] = !!d.checks[k];
+    return o;
+  };
+  const update = () => {
+    hintErr.textContent = '';
+    preview.textContent = previewText(previewSession(ctx.plan, t.id, outcome()));
+  };
+  const checks = EVIDENCE.map(([k, label]) => {
+    const box = h('input', { type: 'checkbox', name: k, onChange: () => ((d.checks[k] = box.checked), update()) });
+    box.checked = !!d.checks[k];
+    return h('label', { class: 'pl-check' }, box, ' ', label);
   });
-  const hints = [['0', 'None'], ['1', 'One'], ['2', 'Several']].map(([v, label]) => {
-    const r = h('input', { type: 'radio', name: `hints-${t.id}`, value: v });
-    if (v === '0') r.checked = true;
+  const radios = [['0', 'None'], ['1', 'One'], ['2', 'Several']].map(([v, label]) => {
+    const r = h('input', { type: 'radio', name: `hints-${t.id}`, value: v, onChange: () => ((d.hints = Number(v)), update()) });
+    r.checked = d.hints === Number(v);
     return [r, h('label', { class: 'pl-check' }, r, ' ', label)];
   });
-  const forgot = h('input', { type: 'checkbox', name: 'forgot' });
-  const mistakes = [];
+  const forgot = h('input', { type: 'checkbox', name: 'forgot', onChange: () => ((d.forgot = forgot.checked), update()) });
+  forgot.checked = d.forgot;
   const list = h('ul', { class: 'pl-mistakes', 'aria-live': 'polite' });
-  const cat = h('select', { class: 'status-sel', 'aria-label': 'Mistake category' }, MISTAKE_CATS.map(([id, label, help]) => h('option', { value: id, title: help }, label)));
-  const note = h('input', { class: 'search', style: 'flex:1 1 160px;width:auto', type: 'text', maxlength: '200', placeholder: 'What went wrong (e.g. compared Strings with ==)', 'aria-label': 'Mistake' });
-  const drawList = () =>
-    list.replaceChildren(...mistakes.map((m, i) => h('li', {}, `${MISTAKE_LABEL[m.cat]}${m.note ? `: ${m.note}` : ''} `, h('button', { type: 'button', class: 'icon', 'aria-label': `Remove mistake ${i + 1}`, onClick: () => (mistakes.splice(i, 1), drawList()) }, '✕'))));
+  const cat = h('select', { class: 'status-sel', 'aria-label': 'Mistake category', onChange: () => ((d.cat = cat.value), update()) }, MISTAKE_CATS.map(([id, label, help]) => h('option', { value: id, title: help }, label)));
+  cat.value = d.cat;
+  const note = h('input', { class: 'search grow', type: 'text', maxlength: '200', placeholder: 'What went wrong (e.g. compared Strings with ==)', 'aria-label': 'Mistake', value: d.note, onInput: () => ((d.note = note.value), update()) });
+  const drawList = () => {
+    list.replaceChildren(...mistakes.map((m, i) => h('li', {}, `${MISTAKE_LABEL[m.cat]}${m.note ? `: ${m.note}` : ''} `, h('button', { type: 'button', class: 'icon', 'aria-label': `Remove mistake ${i + 1}`, onClick: () => (mistakes.splice(i, 1), drawList(), update()) }, '✕'))));
+  };
   const addMistake = () => {
+    if (!note.value.trim()) return;
     mistakes.push({ cat: cat.value, note: note.value.trim() });
-    note.value = '';
+    note.value = d.note = '';
     drawList();
+    update();
     note.focus();
   };
   note.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), addMistake()));
-  const mode = h('select', { class: 'status-sel', 'aria-label': 'Session mode' }, MODE_ORDER.map((m) => h('option', { value: m }, MODE_SHORT[m])));
-  mode.value = pendingMode ?? modeFor(ctx.plan, t.id);
+  const mode = h('select', { class: 'status-sel', 'aria-label': 'Session mode', onChange: () => (d.mode = mode.value) }, MODE_ORDER.map((m) => h('option', { value: m }, MODE_SHORT[m])));
+  mode.value = d.mode ?? pendingMode ?? modeFor(ctx.plan, t.id);
+  const saveBtn = h('button', { type: 'button', class: 'btn small primary', onClick: () => saveSession() }, 'Save session');
   const saveSession = async () => {
+    if (saveBtn.disabled) return; // a save is under way
     if (note.value.trim()) addMistake();
-    const outcome = { mode: mode.value, forgot: forgot.checked, hints: Number(hints.find(([r]) => r.checked)?.[0].value ?? 0), mistakes };
-    for (const [k, box] of checks) outcome[k] = box.checked;
-    if (!outcome.forgot && !checks.some(([, box]) => box.checked) && !mistakes.length) {
-      ctx.actions.toast('Tick what you showed, add a mistake, or mark that you could not recall it.', 'warn');
+    const o = outcome();
+    const p = previewSession(ctx.plan, t.id, o);
+    if (!p.ok) {
+      if (p.reason === 'hints') {
+        hintErr.textContent = 'Choose how many hints you used, or tick that you could not recall it.';
+        radios[0][0].focus();
+      } else ctx.actions.toast(previewText(p), 'warn');
       return;
     }
-    const r = recordSession(ctx.plan, t.id, outcome);
-    if (r.evidenceKind && t.concepts.length) await Promise.resolve(ctx.actions.evidence(r.evidenceKind, t.concepts, `Plan: ${t.title} (${MODE_SHORT[outcome.mode] ?? 'session'})`)).catch(() => {});
+    const r = recordSession(ctx.plan, t.id, o);
+    saveBtn.disabled = true;
+    // A failed write must keep the answers and never say "Saved" (store.set reports failure, it does not throw).
+    const ok = await Promise.resolve(ctx.save(r.plan, { redraw: false })).catch(() => false);
+    if (!ok) {
+      saveBtn.disabled = false;
+      ctx.actions.toast('Could not save the session: browser storage is unavailable or full. Your answers are kept; try Save again.', 'warn');
+      return;
+    }
+    // Cleared before the view is redrawn, so the redrawn form can never offer the same session to save again.
     delete ctx.state.pending[t.id];
+    ctx.state.draft = null;
     const s = stateOf(r.plan, t.id);
     const text = `Saved: ${masteryLabel(s.mastery)} · next review in ${r.interval} day${r.interval === 1 ? '' : 's'}.`;
     // The form stays open with what was saved, so keyboard focus stays on Save instead of falling to the page.
     ctx.state.saved = { topic: t.id, text };
-    ctx.actions.toast(`${t.title}: ${text}`);
-    await ctx.save(r.plan);
+    ctx.rerender();
+    if (r.evidenceKind && t.concepts.length) await Promise.resolve(ctx.actions.evidence(r.evidenceKind, t.concepts, `Plan: ${t.title} (${MODE_SHORT[o.mode] ?? 'session'})`)).catch(() => {});
+    ctx.actions.toast(`${t.title}: ${text}`); // the toast is the one screen-reader announcement
+    saveBtn.disabled = false;
   };
+  drawList();
+  update();
   const saved = ctx.state.saved?.topic === t.id ? ctx.state.saved.text : '';
-  return h(
+  const details = h(
     'details',
-    { class: 'focus pl-record', open: !!pendingMode || !!saved },
-    h('summary', {}, pendingMode ? 'Record this session (after Claude has reviewed your answers)' : 'Record a session'),
-    saved ? h('p', { class: 'meta pl-saved', role: 'status' }, saved) : null,
+    { class: 'focus pl-record', open: !!pendingMode || !!saved || d.open },
+    h('summary', { onClick: () => (d.open = !details.open) }, pendingMode ? 'Record this session (after Claude has reviewed your answers)' : 'Record a session'),
+    saved ? h('p', { class: 'meta pl-saved' }, saved) : null,
     h('p', { class: 'meta' }, 'Only what you showed counts. Claude\'s last message in the session lists it for you. Code Claude reviewed is not compiled: ▶ Run it if the result matters.'),
     h('div', { class: 'bar' }, h('span', { class: 'meta' }, 'Mode'), mode),
-    h('fieldset', { class: 'pl-fs' }, h('legend', {}, 'What you showed'), checks.map(([, , label]) => label)),
-    h('fieldset', { class: 'pl-fs pl-row' }, h('legend', {}, 'Hints needed'), hints.map(([, label]) => label)),
-    h('label', { class: 'pl-check' }, forgot, ' I could not recall it (relearn a smaller piece tomorrow)'),
+    h('fieldset', { class: 'pl-fs' }, h('legend', {}, 'What you showed'), checks),
+    h('fieldset', { class: 'pl-fs pl-row', 'aria-describedby': hintErr.id }, h('legend', {}, 'Hints needed'), radios.map(([, label]) => label), hintErr),
+    h('fieldset', { class: 'pl-fs' }, h('legend', {}, 'Could not recall'), h('label', { class: 'pl-check' }, forgot, ' I could not recall it (relearn a smaller piece tomorrow)')),
     h('fieldset', { class: 'pl-fs' }, h('legend', {}, 'Mistakes'), h('div', { class: 'bar' }, cat, note, h('button', { type: 'button', class: 'btn small', onClick: addMistake }, 'Add')), list),
-    h('div', { class: 'bar' }, h('button', { type: 'button', class: 'btn small primary', onClick: saveSession }, 'Save session')),
+    h('div', { class: 'bar pl-foot' }, preview, saveBtn),
   );
+  return details;
 }
 
 function learn(ctx) {
@@ -279,7 +366,7 @@ function learn(ctx) {
   const concepts = t.concepts.map((c) => CONCEPT_BY_ID[c]?.label).filter(Boolean);
   const gaps = relatedMistakes(plan, t.id);
   const tr = TRACKS.find((x) => x.id === t.track);
-  const note = h('input', { class: 'search', style: 'flex:1 1 180px;width:auto', type: 'text', placeholder: 'A memory cue, a correction to remember…', 'aria-label': `Memory cue for ${t.title}`, value: s.note });
+  const note = h('input', { class: 'search grow', type: 'text', placeholder: 'A memory cue, a correction to remember…', 'aria-label': `Memory cue for ${t.title}`, value: s.note });
   const saveNote = async () => {
     await ctx.save(setNote(plan, t.id, note.value));
     ctx.actions.toast('Memory cue saved.');
@@ -296,8 +383,9 @@ function learn(ctx) {
     h('p', { class: 'meta' }, `You must be able to: ${t.apply}`),
     t.when ? h('p', { class: 'meta' }, `Deferred. Learn it when: ${t.when}`) : null,
     ladder(s),
+    relearnNote(plan, t.id),
     h('p', { class: 'meta' }, `${masteryLabel(s.mastery)}${s.stage ? ` · earlier self-grade ${stageLabel(s.stage)} (not yet shown)` : ''} · ${s.attempts} session${s.attempts === 1 ? '' : 's'} · ${s.hints} hint${s.hints === 1 ? '' : 's'}${s.dueAt ? ` · next review ${fmtDate(s.dueAt)}` : ''}`),
-    prereqs.length ? h('p', { class: 'meta' }, 'Needs: ', prereqs.map((p, i) => [i ? ', ' : '', h('button', { type: 'button', class: 'jump', style: 'display:inline;padding:0', onClick: openTopic(ctx, p.id) }, p.title), prereqMet(plan, p.id) ? ' ✓' : ' (not yet shown)'])) : null,
+    prereqs.length ? h('p', { class: 'meta' }, 'Needs: ', prereqs.map((p, i) => [i ? ', ' : '', h('button', { type: 'button', class: 'jump inline', onClick: openTopic(ctx, p.id) }, p.title), prereqMet(plan, p.id) ? ' ✓' : ' (not yet shown)'])) : null,
     missing.length ? h('p', { class: 'warn' }, `Not yet shown: ${missing.map((p) => p.title).join(', ')}. The prompt asks Claude to check only these first.`) : null,
     h(
       'div',
@@ -332,7 +420,7 @@ function roadmap(ctx) {
   const i = PATH.findIndex((t) => t.id === track.id);
   return h(
     'div',
-    { class: 'stack', style: 'flex:1 1 auto;min-height:0' },
+    { class: 'stack fill' },
     h(
       'div',
       { class: 'bar chips', role: 'tablist', 'aria-label': 'Tracks', onKeydown: onTablistKey },
@@ -383,9 +471,16 @@ function progress(ctx) {
   return h(
     'div',
     { class: 'scroll stack' },
-    h('p', { class: 'meta' }, `${startedTopics(plan).length} started · ${durableTopics(plan).length} shown at Apply or Transfer · ${dueTopics(plan).length} due. Your own recorded evidence, not a certificate.`),
-    pathView(ctx),
-    h('div', { class: 'stack' }, h('span', { class: 'meta' }, 'Mastery (topics)'), h('div', { class: 'bar' }, MASTERY.slice(1).map((label, i) => h('span', { class: 'lvl-chip', title: MASTERY_HELP[i + 1] }, `${label}: ${counts[i + 1]}`)))),
+    h('p', { class: 'meta' }, `${startedTopics(plan).length} topics started · ${durableTopics(plan).length} used on your own (Apply or Transfer) · ${dueTopics(plan).length} due for review. Built only from what you did here; a topic moves down again when you can't recall it.`),
+    pathView(ctx, true),
+    h(
+      'div',
+      { class: 'stack' },
+      h('span', { class: 'meta' }, 'Mastery (topics)'),
+      h('div', { class: 'bar' }, MASTERY.slice(1).map((label, i) => h('span', { class: 'lvl-chip', title: MASTERY_HELP[i + 1] }, `${label}: ${counts[i + 1]}`))),
+      // The stage names alone are jargon: say what each one means, in order.
+      h('p', { class: 'meta' }, MASTERY.slice(1).map((label, i) => `${label}: ${MASTERY_HELP[i + 1].replace(/^Can /, 'can ').toLowerCase()}`).join(' → ')),
+    ),
     h('div', { class: 'stack' }, h('span', { class: 'meta' }, 'Mistakes by category'), h('div', { class: 'bar' }, MISTAKE_CATS.map(([id, label]) => h('span', { class: 'lvl-chip' }, `${label}: ${totals[id]}`)))),
     h(
       'div',
@@ -400,11 +495,12 @@ function progress(ctx) {
           h('span', { class: 'lvl-chip', title: m.missing.length ? `Needs: ${m.missing.map((x) => x.title).join(', ')}` : m.task }, m.status === 'done' ? 'built' : m.status),
           m.status === 'ready'
             ? h('button', { type: 'button', class: 'btn small', onClick: async () => {
+                const text = capstonePrompt(plan, m);
                 try {
-                  await ctx.actions.insert(capstonePrompt(plan, m));
+                  await ctx.actions.insert(text);
                   ctx.actions.toast('Added to the message box. Mark the milestone built once it works.');
-                } catch (e) {
-                  ctx.actions.toast(e.message, 'error');
+                } catch {
+                  insertFailed(ctx.actions, text);
                 }
               } }, 'Build with Claude')
             : null,

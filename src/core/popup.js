@@ -1,8 +1,10 @@
-import { PALETTES, CODE_FONTS, READING_FONTS, READING_CLAMPS, LOOK_PRESETS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook } from "../tools/look.js";
+import { PALETTES, CODE_FONTS, READING_FONTS, READING_CLAMPS, LOOK_PRESETS, LOOK_DEFAULTS, CLAUDE_ACCENT, normalizeLook, WIDTH_STEPS, widthStep, widthPrefs } from "../tools/look.js";
+import { widthNotice } from "../tools/width.js";
 import { copyFor } from "../prep/browser-copy.js";
 (() => {
   const c = "chatPrefs",
     h = "chatStatus",
+    WS = "ccpWidthState",
     w = {
       "auto-contrast": { label: "High contrast, auto light/dark" },
       "light-contrast": { label: "Light, high contrast" },
@@ -87,7 +89,6 @@ import { copyFor } from "../prep/browser-copy.js";
   }
   const v = [
       "enabled",
-      "fullWidth",
       "lineNumbers",
       "wrapCode",
       "focusMode",
@@ -102,6 +103,13 @@ import { copyFor } from "../prep/browser-copy.js";
       lineWidth: (e) => `${e}px`,
       lineSpacing: (e) => Number(e).toFixed(2),
       codeFontSize: (e) => `${e}px`,
+    },
+    // Spoken value for each slider (units spelled out); Line width says Full while Full width is on.
+    VT = {
+      fontSize: (e) => `${e} pixels`,
+      lineWidth: (e) => `${e} pixels`,
+      lineSpacing: (e) => `${Number(e).toFixed(2)} times the text size`,
+      codeFontSize: (e) => `${e} pixels`,
     },
     // Popup controls are looked up by id; their concrete element types vary (input, select, button).
     a = /** @type {(id: string) => any} */ ((e) => document.getElementById(e));
@@ -127,12 +135,108 @@ import { copyFor } from "../prep/browser-copy.js";
       }),
       Object.entries(O).forEach(([e, t]) => {
         ((a(e).value = n[e]), (a(`${e}Out`).textContent = t(n[e])));
+        a(e).setAttribute("aria-valuetext", VT[e](n[e]));
       }),
+      sliderFull(),
       document.body.classList.toggle("disabled", !n.enabled),
       N(),
-      Z(),
-      (a("lineWidth").disabled = n.fullWidth),
-      a("lineWidthRow").classList.toggle("off", n.fullWidth));
+      Z());
+  }
+  // Line width is a named step; the slider shows only for Custom (chosen here, or a saved width between steps).
+  let customWidth = !1;
+  const stepNow = () => (customWidth && !n.fullWidth ? "custom" : widthStep(n));
+  function sliderFull() {
+    a("lookOff").hidden = n.enabled;
+    const ws = stepNow();
+    document.querySelectorAll('input[name="width"]').forEach((r) => {
+      /** @type {HTMLInputElement} */ (r).checked = /** @type {HTMLInputElement} */ (r).value === ws;
+    });
+    a("lineWidthRow").hidden = ws !== "custom";
+  }
+  function widthSteps() {
+    a("widthSteps").replaceChildren(
+      ...[...WIDTH_STEPS, { id: "custom", label: "Custom" }].map((s) => {
+        const r = Object.assign(document.createElement("input"), { type: "radio", name: "width", value: s.id, id: `width-${s.id}` });
+        r.addEventListener("change", () => {
+          const prev = n;
+          ((customWidth = s.id === "custom"), (n = { ...n, ...widthPrefs(s.id) }), p(), g(), d(), widthChanged(prev));
+        });
+        const l = document.createElement("label");
+        l.append(r, Object.assign(document.createElement("span"), { textContent: s.label }));
+        return l;
+      }),
+    );
+  }
+  // Two tabs: the settings used every day, and setup / troubleshooting.
+  let tabChosen = !1;
+  function showTab(id, byUser = !1) {
+    byUser && (tabChosen = !0);
+    for (const t of ["look", "setup"]) {
+      const on = t === id;
+      (a(`tab-${t}`).setAttribute("aria-selected", String(on)), (a(`tab-${t}`).tabIndex = on ? 0 : -1), (a(`panel-${t}`).hidden = !on));
+    }
+  }
+  function tabs() {
+    for (const t of ["look", "setup"]) {
+      a(`tab-${t}`).addEventListener("click", () => showTab(t, !0));
+      a(`tab-${t}`).addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        const o = t === "look" ? "setup" : "look";
+        (e.preventDefault(), showTab(o, !0), a(`tab-${o}`).focus());
+      });
+    }
+  }
+  // The tab the popup acts on. Tests open the popup in a tab and name the page with ?tab=<id>.
+  let tabP = null;
+  function activeTab() {
+    tabP ||= (async () => {
+      try {
+        const id = Number(new URLSearchParams(location.search).get("tab"));
+        if (id) return await chrome.tabs.get(id);
+        return (await chrome.tabs.query({ active: !0, currentWindow: !0 }))[0] ?? null;
+      } catch {
+        return null;
+      }
+    })();
+    return tabP;
+  }
+  // Ask the active tab whether Full width took: each tab answers for itself. Only a failure is shown.
+  let widthSeq = 0,
+    widthTimer = null;
+  async function widthState() {
+    const my = ++widthSeq;
+    let st = null;
+    if (n.enabled && n.fullWidth)
+      try {
+        const t = await activeTab();
+        t?.id !== void 0 && (st = (await chrome.tabs.sendMessage(t.id, { type: "width-state" }))?.state ?? null);
+      } catch {}
+    if (my !== widthSeq) return;
+    const msg = n.enabled ? widthNotice(st, n.fullWidth) : "";
+    a("widthFail").textContent = msg;
+    a("widthFail").hidden = !msg;
+  }
+  // Look or Full width changed: drop the line now and ask again once the page has applied the change.
+  function widthChanged(prev) {
+    if (prev.enabled === n.enabled && prev.fullWidth === n.fullWidth) return;
+    (++widthSeq, (a("widthFail").hidden = !0), clearTimeout(widthTimer), (widthTimer = setTimeout(widthState, 400)));
+  }
+  // Status line for Quick looks and Reset, with Undo for 8 seconds.
+  let undoTimer = null;
+  function say(text, prev, focus) {
+    clearTimeout(undoTimer);
+    const el = a("lookStatus");
+    el.replaceChildren(text);
+    if (!prev) return;
+    const b = document.createElement("button");
+    ((b.type = "button"), (b.className = "link"), (b.id = "lookUndo"), (b.textContent = "Undo"));
+    b.addEventListener("click", () => {
+      const cur = n;
+      ((customWidth = !1), (n = { ...prev }), p(), g(), d(), widthChanged(cur), say("Undone."));
+    });
+    el.append(" ", b);
+    if (focus) b.focus();
+    undoTimer = setTimeout(() => say(""), 8000);
   }
   // Accent: the palette's own unless the user picked one. Swatches preview the palette.
   function Z() {
@@ -189,8 +293,10 @@ import { copyFor } from "../prep/browser-copy.js";
           (b.title = q.hint),
           (b.dataset.look = q.id),
           b.addEventListener("click", () => {
-            ((n = { ...n, ...q.prefs }), p(), g(), d());
-            a("lookStatus").textContent = `Applied: ${q.label}`;
+            const prev = { ...n };
+            ((customWidth = !1), (n = { ...n, ...q.prefs }), p(), g(), d(), widthChanged(prev));
+            const fn = (f[n.font]?.label ?? n.font).split(" (")[0];
+            say(`${q.label}: ${n.palette}, ${fn}, ${n.fontSize}px, ${n.fullWidth ? "full width" : `${n.lineWidth}px wide`}`, prev);
           }),
           b
         );
@@ -200,7 +306,8 @@ import { copyFor } from "../prep/browser-copy.js";
   function H() {
     (v.forEach((e) => {
       a(e).addEventListener("change", () => {
-        ((n = { ...n, [e]: a(e).checked }), p(), g(), d());
+        const prev = n;
+        ((n = { ...n, [e]: a(e).checked }), p(), g(), d(), widthChanged(prev));
       });
     }),
       x.forEach((e) => {
@@ -218,11 +325,14 @@ import { copyFor } from "../prep/browser-copy.js";
         a(e).addEventListener("input", () => {
           ((n = { ...n, [e]: Number(a(e).value) }),
             (a(`${e}Out`).textContent = t(n[e])),
+            a(e).setAttribute("aria-valuetext", VT[e](n[e])),
             g(120));
         });
       }),
       a("reset").addEventListener("click", () => {
-        ((n = { ...l }), p(), g(), d());
+        const prev = { ...n };
+        ((customWidth = !1), (n = { ...l }), p(), g(), d(), widthChanged(prev));
+        say("Look reset to defaults.", prev, true);
       }),
       chrome.storage.onChanged.addListener((e, t) => {
         if (t !== "local") return;
@@ -231,7 +341,8 @@ import { copyFor } from "../prep/browser-copy.js";
           m === null &&
           JSON.stringify(s) !== P &&
           ((n = { ...n, ...s }), p()),
-          e[h] && d());
+          e[h] && d(),
+          e[WS] && widthState());
       }));
   }
   const R = "https://claude.ai/*",
@@ -248,6 +359,9 @@ import { copyFor } from "../prep/browser-copy.js";
   function o(e, t = "") {
     ((a("pageStatus").textContent = e),
       (a("pageStatus").className = `runner-status ${t}`.trim()));
+    // A problem on this tab (not running, site access missing) marks Setup and opens it, unless a tab was picked.
+    a("setupDot").hidden = t !== "warn";
+    t === "warn" && !tabChosen && showTab("setup");
   }
   async function F() {
     ((a("allowSite").hidden = !0), (a("reloadTab").hidden = !0));
@@ -260,11 +374,9 @@ import { copyFor } from "../prep/browser-copy.js";
         (a("allowSite").hidden = !1));
       return;
     }
-    let t = null;
-    try {
-      [t] = await chrome.tabs.query({ active: !0, currentWindow: !0 });
-    } catch {}
+    const t = await activeTab();
     const s = /^https:\/\/claude\.ai\//.test(t?.url ?? "");
+    a("lookSiteNote").hidden = s;
     let r = null;
     try {
       t?.id !== void 0 &&
@@ -307,13 +419,22 @@ import { copyFor } from "../prep/browser-copy.js";
       list.replaceChildren(Object.assign(document.createElement("li"), { className: "bad", textContent: `Check failed: ${res?.error ?? "no answer (refresh the tab)"}` }));
       return;
     }
+    // Failed checks come first, in plain words, so what claude.ai changed is visible at once.
+    const checks = res.report.checks;
+    const failed = checks.filter((c) => c.ok === !1);
+    const row = (c) => {
+      const li = document.createElement("li");
+      li.className = c.ok === !0 ? "good" : c.ok === !1 ? "bad" : "info";
+      li.textContent = `${c.ok === !0 ? "\u2713" : c.ok === !1 ? "\u2717" : "\u2013"} ${c.name}${c.detail ? `: ${c.detail}` : ""}`;
+      return li;
+    };
     list.replaceChildren(
-      ...res.report.checks.map((c) => {
-        const li = document.createElement("li");
-        li.className = c.ok === !0 ? "good" : c.ok === !1 ? "bad" : "info";
-        li.textContent = `${c.ok === !0 ? "\u2713" : c.ok === !1 ? "\u2717" : "\u2013"} ${c.name}${c.detail ? `: ${c.detail}` : ""}`;
-        return li;
+      Object.assign(document.createElement("li"), {
+        className: failed.length ? "bad" : "good",
+        textContent: failed.length ? `${failed.length} of ${checks.length} checks failed. claude.ai may have changed these parts of the page:` : `All ${checks.length} checks passed.`,
       }),
+      ...failed.map(row),
+      ...checks.filter((c) => c.ok !== !1).map(row),
       Object.assign(document.createElement("li"), { className: "info", textContent: "Report saved to Downloads as claude-chat-plus-check.json" }),
     );
     // Downloads can be off-limits to other apps (macOS privacy): offer the report on the clipboard too.
@@ -434,10 +555,13 @@ import { copyFor } from "../prep/browser-copy.js";
       E("palette", PALETTES),
       E("codeFont", CODE_FONTS),
       looks(),
+      widthSteps(),
+      tabs(),
       (n = await T()),
       p(),
       H(),
-      d());
+      d(),
+      widthState());
   }
   W();
 })();

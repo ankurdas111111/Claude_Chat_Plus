@@ -150,3 +150,60 @@ test('applySnapshot: replacing types also clears their duplicates from a starter
   assert.ok(!/class Floor/.test(r.files.find((f) => f.name === 'Main.java').content));
   assert.ok(r.files.some((f) => f.name === 'Floor.java'));
 });
+
+test('applySnapshot: your helper used only through another kept class stays, and so does a test of the program', async () => {
+  const { applySnapshot } = await import('../../src/prep/collect.js');
+  const files = [
+    { name: 'Fees.java', content: 'public class Fees { static long of(int h) { return Rates.HOURLY * h; } }' },
+    { name: 'Rates.java', content: 'public class Rates { static final long HOURLY = 50; }' },
+    { name: 'LotTest.java', content: 'public class LotTest { public static void main(String[] a) { new Lot(); } }' },
+    { name: 'BankAccount.java', content: 'public class BankAccount { long balance; }' },
+  ];
+  const reply = [{ text: 'public class Lot { long pay(int h) { return Fees.of(h); } }\n\npublic class Main { public static void main(String[] a) { new Lot(); } }', language: 'java' }];
+  const r = applySnapshot(reply, files);
+  assert.deepEqual([r.kept, r.retired.map((f) => f.name)], [['Fees.java', 'Rates.java', 'LotTest.java'], ['BankAccount.java']]);
+});
+
+test('snapshotPrompt: asks for this exercise only, names it, and sends your own classes; old requests still recognised', async () => {
+  const { snapshotPrompt, isSnapshotRequest, SNAPSHOT_PROMPT } = await import('../../src/prep/collect.js');
+  const p = snapshotPrompt({ title: 'Parking lot', types: ['ParkingLot', 'Floor'], own: [{ name: 'Fees.java', content: 'class Fees {}' }] });
+  assert.match(p, /^Give me the complete, up-to-date code for the exercise we are working on now \("Parking lot", the one with ParkingLot, Floor\)/);
+  assert.match(p, /only this exercise: leave out classes from earlier exercises/);
+  assert.match(p, /Fees\.java:\n```java\nclass Fees \{\}\n```/);
+  const big = snapshotPrompt({ own: [{ name: 'Huge.java', content: 'x'.repeat(13000) }] });
+  assert.match(big, /not shown, too long\): Huge\.java/);
+  assert.ok(!big.includes('x'.repeat(100)));
+  const all = snapshotPrompt({ scope: 'all' });
+  assert.match(all, /every exercise in this conversation so far, each exercise kept separate/);
+  assert.match(all, /`\/\/ Exercise: <short name>` and `\/\/ File: Name\.java`/);
+  for (const t of [p, all, SNAPSHOT_PROMPT, 'Give me the complete, up-to-date code for everything we have built so far in this conversation, merged…'])
+    assert.ok(isSnapshotRequest(`  ${t}`), t.slice(0, 80));
+  assert.ok(!isSnapshotRequest('Give me a hint for the parking lot'));
+});
+
+test('groupByExercise + pickExercise: an all-exercises reply splits by its Exercise lines; the open exercise is found', async () => {
+  const { groupByExercise, pickExercise } = await import('../../src/prep/collect.js');
+  const reply = [
+    { text: '// Exercise: Bank account\n// File: Account.java\npublic class Account { long b; }', language: 'java' },
+    { text: '// File: Main.java\npublic class Main { public static void main(String[] a) { new Account(); } }', language: 'java' },
+    { text: '// Exercise: Parking lot\n// File: Lot.java\npublic class Lot { }\n\n// Exercise: Parking lot\n// File: Main.java\npublic class Main { public static void main(String[] a) { new Lot(); } }', language: 'java' },
+    { text: '{"oop": {"level": "ok"}}', language: 'mastery' },
+  ];
+  const g = groupByExercise(reply);
+  assert.deepEqual(g.map((x) => [x.title, x.blocks.length]), [['Bank account', 2], ['Parking lot', 2]]);
+  assert.ok(!g[1].blocks[0].text.includes('Exercise:'));
+  assert.equal(pickExercise(g, { title: 'Exercise 2: Parking lot' }), 1);
+  assert.equal(pickExercise(g, { title: 'Design a parking lot system' }), 1, 'one title inside the other');
+  assert.equal(pickExercise(g, { files: [{ name: 'Account.java' }, { name: 'Main.java' }] }), 0);
+  assert.equal(pickExercise(g, { files: [{ name: 'Main.java' }] }), -1, 'only Main in common: no match, the open exercise is left alone');
+  assert.equal(pickExercise(g, {}), -1);
+  assert.deepEqual(groupByExercise([{ text: 'public class A {}', language: 'java' }]), []);
+});
+
+test('matchSaved: a saved exercise is updated only on the same title or shared classes, never on a title inside another', async () => {
+  const { groupByExercise, matchSaved } = await import('../../src/prep/collect.js');
+  const [cache] = groupByExercise([{ text: '// Exercise: Cache\n// File: Cache.java\npublic class Cache { }', language: 'java' }]);
+  assert.equal(matchSaved(cache, [{ title: 'LRU Cache', files: [] }]), -1);
+  assert.equal(matchSaved(cache, [{ title: 'LRU Cache', files: [] }, { title: 'Exercise 4: cache', files: [] }]), 1);
+  assert.equal(matchSaved(cache, [{ title: 'Something else', files: [{ name: 'Cache.java' }] }]), 0);
+});

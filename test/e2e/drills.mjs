@@ -91,8 +91,8 @@ await check('session: five new drills mixed across the decks; a compile error is
   assert(d.state['dsa-arr-decl'].wrong === 1 && d.log.length === 1 && d.log[0].ok === false, JSON.stringify(d.state));
   await box.fill(ARR);
   await CHECK();
-  const ok = await resolved(/Correct/);
-  assert(/Correct now\. It comes back at the end of this session and tomorrow/.test(ok) && /One way to write it/.test(ok), ok);
+  const ok = await resolved(/Correct|Got it/);
+  assert(/Got it\. Back at the end of this session and tomorrow, to make it stick/.test(ok) && /One way to write it/.test(ok), ok);
   d = await drills();
   assert(d.state['dsa-arr-decl'].interval === 1 && d.state['dsa-arr-decl'].right === 1, JSON.stringify(d.state['dsa-arr-decl']));
   assert((await focused()) === 'button[drill-next]', `focus should move to Next, not ${await focused()}`);
@@ -109,7 +109,7 @@ await check('session: a hint shows only the shape and does not promote; clean an
   assert(/Hint: the shape of one answer/.test(hint) && /p····· c···· A······ \{/.test(hint) && !/private final String id/.test(hint), hint);
   await box.fill('public class Account {\n    private final String id;\n    private long balance;\n    public Account(String id) { this.id = id; }\n    public String getId() { return id; }\n    public long getBalance() { return balance; }\n    public void deposit(long amount) {\n        if (amount <= 0) throw new IllegalArgumentException("amount must be positive");\n        balance += amount;\n    }\n}');
   await CHECK();
-  assert(/Correct, with the hint\. It counts, but stays at 1 day/.test(await resolved(/Correct/)), await res.innerText());
+  assert(/Correct, with the hint\. It counts, but stays at 1 day/.test(await resolved(/Correct|Got it/)), await res.innerText());
   let d = await drills();
   assert(d.state['lld-class-basic'].interval === 1 && d.state['lld-class-basic'].right === 1 && d.log[0].hint === true, JSON.stringify(d.log[0]));
   await tools.getByRole('button', { name: 'Next drill' }).click();
@@ -118,12 +118,12 @@ await check('session: a hint shows only the shape and does not promote; clean an
   await tools.locator('input.blank').nth(0).fill('SpringBootApplication');
   await tools.locator('input.blank').nth(1).fill('run');
   await CHECK();
-  assert(/Correct, from memory\. Next review in 2 days/.test(await resolved(/Correct/)), await res.innerText());
+  assert(/Correct, from memory\. Next review in 2 days/.test(await resolved(/Correct|Got it/)), await res.innerText());
   await tools.getByRole('button', { name: 'Next drill' }).click();
   await titleIs(/2D array/);
   await box.fill('int[][] g = new int[3][4];\nArrays.fill(g[1], 7);');
   await box.press('ControlOrMeta+Enter');
-  const fast = await resolved(/Correct/);
+  const fast = await resolved(/Correct|Got it/);
   assert(/Correct, from memory\. \d+ s \(fluent is \d+ s or less\)\. Fast and clean, so it skips a step: next review in 4 days/.test(fast), fast);
   d = await drills();
   assert(d.state['dsa-arr-2d'].interval === 4 && d.state['dsa-arr-2d'].bestSec >= 1 && d.log[0].fast === true, JSON.stringify(d.state['dsa-arr-2d']));
@@ -137,7 +137,7 @@ await check('session: a hint shows only the shape and does not promote; clean an
   // typing it after the peek still works, and is not counted as recalled
   await box.fill(SHAPES);
   await CHECK();
-  assert(/Correct now\. It comes back at the end of this session and tomorrow/.test(await resolved(/Correct/)), await res.innerText());
+  assert(/Got it\. Back at the end of this session and tomorrow, to make it stick/.test(await resolved(/Correct|Got it/)), await res.innerText());
   d = await drills();
   assert(d.state['lld-interface-impl'].wrong === 1 && d.state['lld-interface-impl'].right === 0, 'a typed answer after a peek must not count as recalled');
 });
@@ -149,7 +149,7 @@ await check('relearning: both missed drills return at the end, are typed from me
   assert((await box.inputValue()) === '' && !/One way to write it/.test(await tools.locator('.view.plan').innerText()), 'the second try starts with nothing on screen');
   await box.fill(ARR);
   await CHECK();
-  assert(/Correct, from memory this time\. It still comes back tomorrow/.test(await resolved(/Correct/)), await res.innerText());
+  assert(/Correct, from memory this time\. It still comes back tomorrow/.test(await resolved(/Correct|Got it/)), await res.innerText());
   await tools.getByRole('button', { name: 'Next drill' }).click();
   await titleIs(/Interface \+ two implementations/);
   await box.fill(SHAPES);
@@ -200,13 +200,13 @@ await check('Spring deck: blanks are marked one by one; a choice explains itself
   assert((await blanks.nth(0).getAttribute('aria-invalid')) === 'true' && (await blanks.nth(1).getAttribute('aria-invalid')) === 'false', 'each blank should be marked');
   await blanks.nth(0).fill('RestController');
   await CHECK();
-  assert(/Correct now/.test(await resolved(/Correct/)) && /@PathVariable binds/.test(await res.innerText()), await res.innerText());
+  assert(/Got it\./.test(await resolved(/Correct|Got it/)) && /@PathVariable binds/.test(await res.innerText()), await res.innerText());
   await tools.getByRole('button', { name: 'Finish' }).click();
   await tools.getByRole('button', { name: 'Back to drills' }).click();
   await tools.getByRole('button', { name: 'Default bean scope' }).click();
   await tools.locator('label.opt', { hasText: 'Singleton: one instance per container, and thread safety is your job' }).click();
   await CHECK();
-  const why = await resolved(/Correct/);
+  const why = await resolved(/Correct|Got it/);
   assert(/Correct, from memory/.test(why) && /Keep beans stateless/.test(why), why);
   await tools.getByRole('button', { name: 'Finish' }).click();
   await tools.getByRole('button', { name: 'Back to drills' }).click();
@@ -222,7 +222,7 @@ await check('Spring deck: blanks are marked one by one; a choice explains itself
   assert(/line 14: ';' expected/.test(await resolved(/line \d+/)), `the line number should count the import line: ${await res.innerText()}`);
   await box.fill(controller('@PathVariable '));
   await CHECK();
-  assert(/Correct now/.test(await resolved(/Correct/)), await res.innerText());
+  assert(/Got it\./.test(await resolved(/Correct|Got it/)), await res.innerText());
   const d = await drills();
   assert(d.deck === 'spring' && d.state['spring-scope'].interval === 2 && d.state['spring-controller-get'].interval === 1 && d.state['spring-w-controller-get'].right === 1, JSON.stringify(d.state));
   await tools.getByRole('button', { name: 'Finish' }).click();
@@ -326,8 +326,10 @@ await check('drills from Claude: asked for from your weak spots, answers hidden 
   assert(/No drills from Claude yet/.test(await tools.locator('.view.plan').innerText()), 'empty deck message');
   const sentBefore = (await page.evaluate(() => window.__sent ?? [])).length;
   await tools.getByRole('button', { name: 'On my weak spots' }).click();
-  await page.waitForFunction((n) => (window.__sent ?? []).length > n, sentBefore, { timeout: 5000 });
-  const asked = (await page.evaluate(() => window.__sent)).pop();
+  await page.waitForFunction(() => /Added to the message box\. Press Send\./.test(document.querySelector('#ccp-tools-host').shadowRoot.querySelector('.toast')?.textContent ?? ''), null, { timeout: 5000 });
+  assert((await page.evaluate(() => window.__sent ?? [])).length === sentBefore, 'the drill request was sent; it should only be inserted');
+  const asked = await page.locator('.ProseMirror').innerText();
+  await page.evaluate(() => (document.querySelector('.ProseMirror').textContent = ''));
   assert(/Write 5 short Java syntax drills/.test(asked) && /I keep missing these.*Count words with merge/.test(asked) && /=== DRILL\ntitle: Sum an int array with a stream/.test(asked), asked.slice(0, 600));
   // Claude answers: one good drill, one whose own answer fails its check, one that would start a program
   await page.evaluate(() => {
@@ -363,11 +365,16 @@ await check('drills from Claude: asked for from your weak spots, answers hidden 
   await tools.getByRole('button', { name: 'Sum a list with a stream', exact: true }).click();
   await box.fill('int total = 0;\nfor (int x : xs) total += x;');
   await CHECK();
+  // first use: a live status says the drill is being proven with the JDK, and Check is off meanwhile
+  const status = tools.locator('[data-k="drill-status"]');
+  await page.waitForFunction(() => /proving this drill with your JDK/.test(document.querySelector('#ccp-tools-host').shadowRoot.querySelector('[data-k="drill-status"]')?.textContent ?? ''), null, { timeout: 30000 });
+  assert((await status.getAttribute('role')) === 'status' && (await status.getAttribute('aria-live')) === 'polite' && (await tools.locator('[data-k="drill-check"]').isDisabled()), 'status must be a polite live region with Check disabled');
   assert(/Correct, from memory/.test(await resolved(/Correct|Not yet|proven/)), await res.innerText());
   let d = await drills();
   const good = Object.values(d.custom).find((x) => x.title === 'Sum a list with a stream');
   assert(good.verified === true && d.state[good.id].right === 1, JSON.stringify(good));
   await tools.getByRole('button', { name: 'Finish' }).click();
+  assert(/Next drills are due (tomorrow|later today|in \d+ days)|No later drills are scheduled yet/.test(await tools.locator('[data-k="next-due"]').innerText()), 'the session summary should say when the next drills are due');
   await tools.getByRole('button', { name: 'Back to drills' }).click();
   // the faulty one: found out and removed, nothing recorded
   await tools.getByRole('button', { name: 'A faulty one', exact: true }).click();
@@ -377,11 +384,31 @@ await check('drills from Claude: asked for from your weak spots, answers hidden 
   d = await drills();
   assert(Object.keys(d.custom).length === 1 && !Object.keys(d.state).some((id) => id.startsWith('c-') && id !== good.id), JSON.stringify(Object.keys(d.custom)));
   await page.screenshot({ path: path.join(shots, 'drills-from-claude.png') });
-  // adding the same reply again adds nothing
+  // adding the same reply while a session is on screen: it is kept, and no "Start these now" is offered
   await tools.getByRole('button', { name: 'Back to drills' }).click();
+  await tools.getByRole('button', { name: 'Sum a list with a stream', exact: true }).click();
+  await box.waitFor({ timeout: 3000 });
+  const cdp = await ctx.newCDPSession(page);
+  const worlds = [];
+  cdp.on('Runtime.executionContextCreated', (e) => worlds.push(e.context));
+  await cdp.send('Runtime.enable');
+  await page.waitForTimeout(300);
+  const extra = ['=== DRILL', 'title: Double an int', 'scope: stmt', 'ask: Set `int y` to twice `int x`.', '--- given', 'int x = 4;', '--- check', 'check(y == 8, "y should be 8");', '--- answer', 'int y = x * 2;'].join('\n');
+  for (const w of worlds.filter((x) => /^chrome-extension:/.test(x.origin))) await cdp.send('Runtime.evaluate', { contextId: w.id, expression: `globalThis.__ccpTools?.addDrillsFrom([${JSON.stringify(extra)}])` }).catch(() => null);
+  await cdp.detach();
+  await page.waitForFunction(() => /Added 1 drill to/.test(document.querySelector('#ccp-tools-host').shadowRoot.querySelector('.toast')?.textContent ?? ''), null, { timeout: 5000 });
+  assert((await tools.locator('.toast').getByRole('button', { name: 'Start these now' }).count()) === 0, 'Start these now must not be offered while a session is in progress');
+  assert(await box.isVisible(), 'the session in progress was ended');
+  // from the drill list: Add, then Start these now begins the added drill
+  await tools.getByRole('button', { name: '← Drills' }).click();
   await tools.getByRole('button', { name: 'Add to my drills' }).click();
   await page.waitForFunction(() => /Added 1 drill to/.test(document.querySelector('#ccp-tools-host').shadowRoot.querySelector('.toast')?.textContent ?? ''), null, { timeout: 5000 });
-  await page.keyboard.press('Escape');
+  await tools.locator('.toast').getByRole('button', { name: 'Start these now' }).click();
+  await titleIs(/A faulty one/);
+  assert(await box.isVisible(), 'Start these now should open the drill');
+  await tools.getByRole('button', { name: '← Drills' }).click();
+  await page.locator('main').click({ position: { x: 5, y: 5 } });
+  if (await tools.locator('.panel').isVisible()) await page.keyboard.press('Alt+Shift+L');
 });
 
 await check('Skip while a check is still running records nothing for either drill (review 1-Dec-2026)', async () => {

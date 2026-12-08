@@ -83,6 +83,67 @@ System.out.println(xs);</code></pre></div></div>
   <button type="button" aria-label="Send message">Send</button>
 </fieldset>
 <script>
+  // ?layout=<name> wraps <main> in the kinds of wrappers claude.ai uses to cap the column (width tests).
+  // "resistant" cannot be widened by the extension (inline !important). No layout: the plain page.
+  (() => {
+    const layout = new URLSearchParams(location.search).get('layout');
+    if (!layout) return;
+    const main = document.querySelector('main');
+    const el = (css) => Object.assign(document.createElement('div'), { style: css, className: 'wrap-' + layout });
+    const wrap = (css) => {
+      const w = el(css);
+      main.replaceWith(w);
+      return w;
+    };
+    document.head.insertAdjacentHTML('beforeend', '<style>main { max-width: none; padding: 24px 8px 160px; }</style>');
+    let outer;
+    let inner;
+    if (layout === 'nested') {
+      outer = wrap('max-width: 900px; margin: 0 auto');
+      inner = el('max-width: 460px; margin: 0 auto');
+      outer.append(inner);
+    } else if (layout === 'capped') {
+      outer = wrap('width: 640px; margin: 0 auto');
+    } else if (layout === 'flex') {
+      outer = wrap('display: flex; justify-content: center');
+      inner = el('flex: 0 0 600px');
+      outer.append(inner);
+    } else if (layout === 'grid') {
+      outer = wrap('display: grid; grid-template-columns: 1fr minmax(0, 680px) 1fr');
+      inner = el('grid-column: 2');
+      outer.append(inner);
+    } else if (layout === 'min') {
+      outer = wrap('max-width: min(100%, 48rem); margin: 0 auto');
+    } else if (layout === 'gutter') {
+      outer = wrap('margin: 0 180px');
+    } else if (layout === 'panel') {
+      outer = wrap('display: flex; height: 100vh');
+      const col = el('flex: 1; min-width: 0');
+      inner = el('max-width: 700px; margin: 0 auto');
+      col.append(inner);
+      const side = document.createElement('aside');
+      side.setAttribute('style', 'width: 380px; flex: none; border-left: 1px solid #ccc; background: #fff');
+      side.textContent = 'Artifact panel';
+      outer.append(col, side);
+    } else if (layout === 'live') {
+      // claude.ai on 04-Dec-2026: opaque root, gutters on each turn, a prose cap inside the answer, code-only answers.
+      outer = wrap('background: rgb(250, 249, 245); min-height: 100vh');
+      main.querySelectorAll('.font-claude-response').forEach((r) => {
+        if (r.querySelector('pre')) r.querySelectorAll('p, li, h1, h2, h3, ul, ol').forEach((n) => n.remove());
+        const prose = Object.assign(document.createElement('div'), { className: 'prose', style: 'max-width: 65ch' });
+        prose.append(...r.childNodes);
+        r.append(prose);
+        const turn = Object.assign(document.createElement('div'), { className: 'shell-turn', style: 'padding-inline: max(16px, calc((100% - 720px) / 2))' });
+        r.replaceWith(turn);
+        turn.append(r);
+      });
+    } else if (layout === 'resistant') {
+      outer = wrap('width: 640px !important; max-width: 640px !important; min-width: 640px !important; margin: 0 auto');
+    } else return;
+    (inner ?? outer).append(main);
+  })();
+</script>
+<script>
   // Minimal composer behaviour: paste/insertText land as text; Send records the message.
   const box = document.querySelector('.ProseMirror');
   box.addEventListener('paste', (e) => {

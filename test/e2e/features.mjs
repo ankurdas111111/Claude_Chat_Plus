@@ -20,7 +20,10 @@ fs.mkdirSync(shots, { recursive: true });
 const fixture = fs.readFileSync(path.join(root, 'test/e2e/fixture.html'), 'utf8');
 
 let failures = 0;
+// ONLY=<text> runs just the checks whose name contains it (checks that set up shared state still need to run).
+const ONLY = process.env.ONLY ?? '';
 const check = async (name, fn) => {
+  if (ONLY && !name.includes(ONLY)) return;
   try {
     await fn();
     console.log(`✔ ${name}`);
@@ -42,7 +45,8 @@ const ctx = await chromium.launchPersistentContext(profile, {
   args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--host-resolver-rules=MAP claude.ai 127.0.0.1:9'],
 });
 await ctx.route('https://claude.ai/**', (route) => route.fulfill({ contentType: 'text/html', body: fixture }));
-const sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
+// let: a check stops the background on purpose, and later checks talk to the one that starts after it.
+let sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
 const page = ctx.pages()[0] ?? (await ctx.newPage());
 globalThis.__page = page;
 const errors = [];
@@ -52,6 +56,18 @@ const LESSON = 'https://claude.ai/chat/0f3c2b8a-1d4e-4b7a-9a51-6c2d8e9f0a12';
 
 await page.goto(LESSON);
 await page.waitForTimeout(1800);
+
+await check('first run: a small getting-started card shows once, names the shortcuts, and Got it removes it', async () => {
+  const card = page.locator('#ccp-tools-host .welcome');
+  await card.waitFor({ timeout: 4000 });
+  const text = await card.innerText();
+  assert(/Select any text/.test(text) && /text size/.test(text) && /line width/.test(text), text);
+  await card.getByRole('button', { name: 'Got it' }).click();
+  assert(!(await card.count()), 'card stayed after Got it');
+  await page.reload();
+  await page.waitForTimeout(1800);
+  assert(!(await card.count()), 'card shown a second time');
+});
 
 await check('inline ask: select code, ⌘⇧K, chip → answer streams into the card; lesson chat untouched', async () => {
   await page.locator('cx-code-toolbar').nth(2).getByRole('button', { name: 'Open in workspace' }).click();
@@ -78,16 +94,18 @@ await check('inline ask: select code, ⌘⇧K, chip → answer streams into the 
 });
 
 let helperPage = null;
-await check('inline ask: the question went to a separate, minimised helper chat with the intro and the code', async () => {
+await check('inline ask: the question went to a separate helper chat in a background tab beside the lesson, with the intro and the code', async () => {
   helperPage = ctx.pages().find((p) => p !== page && /claude\.ai\/chat\/doubts-/.test(p.url()));
   assert(helperPage, `pages: ${ctx.pages().map((p) => p.url())}`);
   const sent = await helperPage.evaluate(() => window.__sent);
   assert(sent.length === 1 && sent[0].startsWith('[Code helper]') && /code-helper chat for my lesson/.test(sent[0]) && /```java/.test(sent[0]), sent[0]);
-  const state = await sw.evaluate(async () => {
-    const [w] = (await chrome.windows.getAll({ populate: true })).filter((w) => w.tabs.some((t) => /doubts-/.test(t.url)));
-    return w?.state;
-  });
-  assert(state === 'minimized', `helper window state ${state}`);
+  const where = await sw.evaluate(async (lesson) => {
+    const tabs = await chrome.tabs.query({});
+    const l = tabs.find((t) => t.url === lesson);
+    const hp = tabs.find((t) => /doubts-/.test(t.url));
+    return { minimised: (await chrome.windows.getAll()).filter((w) => w.state === 'minimized').length, sameWindow: l?.windowId === hp?.windowId, besideLesson: hp?.index === (l?.index ?? -9) + 1, helperActive: hp?.active, lessonActive: l?.active };
+  }, LESSON);
+  assert(!where.minimised && where.sameWindow && where.besideLesson && !where.helperActive && where.lessonActive, `helper tab: ${JSON.stringify(where)}`);
   // The workspace is open in the lesson, and that choice is remembered, but it must not open itself in the helper chat.
   const wsOpen = await helperPage.evaluate(() => {
     const p = document.getElementById('claude-java-ide-host')?.shadowRoot?.getElementById('panel');
@@ -128,6 +146,89 @@ await check('inline ask: a zero-size message box (minimised Firefox window) stil
   } finally {
     await hide.evaluate((el) => el.remove());
   }
+});
+
+await check('inline ask: a handover the browser drops, or whose reply is lost, is sent again and typed once', async () => {
+  const card = ws.locator('.ia-card');
+  const sentNow = () => helperPage.evaluate(() => window.__sent);
+  const before = (await sentNow()).length;
+  // The helper page "was not listening yet", then the reply to the delivered question "was lost".
+  await sw.evaluate(() => (globalThis.__ccpTestHooks = { drop: 1, lose: 1 }));
+  await card.locator('.ia-foot input').fill('Could xs be null here?');
+  await card.locator('.ia-foot input').press('Enter');
+  await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(3).waitFor({ timeout: 45000 }).catch(async (e) => {
+    throw new Error(`${e.message.split('\n')[0]}\n status: ${await card.locator('.ia-status').last().innerText()}\n sent: ${JSON.stringify(await sentNow())}`);
+  });
+  const sent = await sentNow();
+  const hooks = await sw.evaluate(() => globalThis.__ccpTestHooks);
+  assert(hooks.drop === 0 && hooks.lose === 0, `hooks not used: ${JSON.stringify(hooks)}`);
+  assert(sent.length === before + 1 && /Question: Could xs be null here\?\s*$/.test(sent[sent.length - 1]), `typed ${sent.length - before} time(s): ${JSON.stringify(sent.slice(before))}`);
+  assert(!/Receiving end|message port/i.test(await card.innerText()), 'raw browser error shown');
+});
+
+await check('inline ask: the background stopped mid-question (as Firefox does after 30 s) — asked again, typed once', async () => {
+  const card = ws.locator('.ia-card');
+  const sentNow = () => helperPage.evaluate(() => window.__sent);
+  const before = (await sentNow()).length;
+  const answers = await card.locator('.ia-a').count();
+  const worker = ctx.serviceWorkers()[0];
+  await worker.evaluate(() => (globalThis.__ccpTestHooks = { pauseAfter: 4000 }));
+  await card.locator('.ia-foot input').fill('Why start the sum at 0?');
+  await card.locator('.ia-foot input').press('Enter');
+  // The question has been typed in the helper chat; the background is still holding the reply: stop it now.
+  for (let i = 0; i < 40 && (await sentNow()).length === before; i += 1) await page.waitForTimeout(100);
+  const cdp = await ctx.newCDPSession(page);
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  const swTarget = targetInfos.find((t) => t.type === 'service_worker' && /service-worker\.js$/.test(t.url));
+  assert(swTarget, `no service worker target: ${targetInfos.map((t) => `${t.type} ${t.url}`).join(', ')}`);
+  await cdp.send('Target.closeTarget', { targetId: swTarget.targetId });
+  await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(answers).waitFor({ timeout: 45000 }).catch(async (e) => {
+    throw new Error(`${e.message.split('\n')[0]}\n status: ${await card.locator('.ia-status').last().innerText()}\n sent: ${JSON.stringify((await sentNow()).slice(before))}`);
+  });
+  const sent = (await sentNow()).slice(before);
+  assert(sent.length === 1 && /Why start the sum at 0\?/.test(sent[0]), `typed ${sent.length} time(s): ${JSON.stringify(sent)}`);
+  assert(!/Receiving end|message (port|channel)|Could not reach|broke/i.test(await card.locator('.ia-status').last().innerText()), `error shown: ${await card.locator('.ia-status').last().innerText()}`);
+  sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
+  assert(await sw.evaluate(() => typeof chrome.tabs.query === 'function'), 'background did not come back');
+});
+
+await check('inline ask: a new selection keeps the open card, its answers, and asks about the new code', async () => {
+  const card = ws.locator('.ia-card');
+  const answers = await card.locator('.ia-a').count();
+  await ws.locator('.cm-content').first().focus(); // the open card covers the middle of the editor
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.press('Shift+ArrowUp');
+  await page.keyboard.press('ControlOrMeta+Shift+k');
+  await page.waitForTimeout(300);
+  assert((await card.count()) === 1, `cards: ${await card.count()}`);
+  assert((await card.locator('.ia-a').count()) === answers, 'earlier answers were dropped');
+  assert(await card.locator('.ia-sep').last().isVisible(), 'no marker for the new selection');
+  const before = (await helperPage.evaluate(() => window.__sent)).length;
+  await card.locator('.ia-foot input').fill('What does this line do?');
+  await card.locator('.ia-foot input').press('Enter');
+  await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(answers).waitFor({ timeout: 30000 });
+  const sent = await helperPage.evaluate(() => window.__sent);
+  assert(sent.length === before + 1 && /```java/.test(sent[sent.length - 1]) && /What does this line do\?/.test(sent[sent.length - 1]), `new selection not sent with the question: ${sent[sent.length - 1]}`);
+});
+
+await check('inline ask: a helper tab left alone in a (minimised) window by an older version moves beside the lesson', async () => {
+  await sw.evaluate(async () => {
+    const [t] = await chrome.tabs.query({ url: 'https://claude.ai/chat/doubts-*' });
+    await chrome.windows.create({ tabId: t.id, state: 'minimized', focused: false });
+  });
+  await page.bringToFront();
+  const card = ws.locator('.ia-card');
+  const answers = await card.locator('.ia-a').count();
+  await card.locator('.ia-foot input').fill('Is there a shorter way?');
+  await card.locator('.ia-foot input').press('Enter');
+  await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(answers).waitFor({ timeout: 45000 });
+  const where = await sw.evaluate(async (lesson) => {
+    const tabs = await chrome.tabs.query({});
+    const l = tabs.find((t) => t.url === lesson);
+    const hp = tabs.filter((t) => /doubts-/.test(t.url));
+    return { minimised: (await chrome.windows.getAll()).filter((w) => w.state === 'minimized').length, helpers: hp.length, sameWindow: hp[0]?.windowId === l?.windowId, lessonActive: l?.active };
+  }, LESSON);
+  assert(!where.minimised && where.helpers === 1 && where.sameWindow && where.lessonActive, JSON.stringify(where));
 });
 
 await check('inline ask: the card stays on screen as answers grow, drags by its header, and cannot be dragged off screen', async () => {
@@ -234,6 +335,65 @@ await check('collect: Claude\'s latest files win over a broken extra file and a 
   assert(files.some((f) => f.includes('Shapes.java')), 'Shapes.java (still holds Square) should stay');
 });
 
+await check('problems: plain words under the error; Hint then Smallest fix are answered in the helper card by the error (hint code folded), More help steps on; never the lesson chat', async () => {
+  await ws.locator('button[title="New file"], button[aria-label="New file"]').first().click();
+  const box = ws.locator('input[aria-label="New file name"], .dialog input').first();
+  await box.waitFor({ state: 'visible' });
+  await page.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
+  await box.fill('Dog.java');
+  await box.press('Enter');
+  await page.waitForTimeout(300);
+  await ws.locator('.cm-content').first().click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('public class Dog {\n    @Override\n    public void speak() {}\n}');
+  await page.keyboard.press('ControlOrMeta+s');
+  const lessonBefore = (await page.evaluate(() => window.__sent ?? [])).length;
+  await ws.getByRole('button', { name: 'Compile', exact: true }).click();
+  const problem = ws.locator('.problem', { hasText: 'Dog.java' }).first();
+  await problem.waitFor({ timeout: 45000 });
+  const plain = await problem.locator('.problem-plain').innerText();
+  assert(/In plain words: @Override says this method replaces one/.test(plain), `plain words: ${plain}`);
+  await problem.getByRole('button', { name: 'Hint', exact: true }).click();
+  const card = ws.locator('.ia-card');
+  await card.waitFor({ state: 'visible', timeout: 5000 });
+  assert(/Dog\.java.*compiler error/.test(await card.locator('.where').innerText()), await card.locator('.where').innerText());
+  // A second chip while the first answer is coming waits for it, and is asked after it, in the same card.
+  await problem.getByRole('button', { name: 'Smallest fix' }).click();
+  assert(await card.locator('.ia-sep', { hasText: 'Next: Smallest fix' }).isVisible(), 'second question not queued');
+  await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(1).waitFor({ timeout: 60000 });
+  const helper = ctx.pages().find((p) => p !== page && /claude\.ai\/chat\/doubts-/.test(p.url()));
+  assert(helper, `no helper chat: ${ctx.pages().map((p) => p.url())}`);
+  const mine = async () => (await helper.evaluate(() => window.__sent)).filter((s) => /Dog\.java|Question: (Show me the smallest|Explain in plain words)/.test(s));
+  let sent = await mine();
+  assert(sent.length === 2, `helper got ${sent.length}: ${JSON.stringify(sent)}`);
+  assert(/The compiler reported this \(Dog\.java, line \d\):\n```\n.*method does not override/s.test(sent[0]) && /> marks the line/.test(sent[0]) && /Question: Give me one small hint/.test(sent[0]), sent[0]);
+  assert(!/The compiler reported/.test(sent[1]) && /Question: Show me the smallest possible correction/.test(sent[1]), `the same error was sent again: ${sent[1]}`);
+  assert(!(await card.locator('.ia-sep', { hasText: 'Next:' }).count()), 'queued note left behind');
+  // The hint's code is folded away; the fix shows its code.
+  const hintAnswer = card.locator('.ia-a').nth(0);
+  assert((await hintAnswer.locator('details.ia-fold').count()) === 1 && !(await hintAnswer.locator('details.ia-fold').evaluate((d) => d.open)), 'hint code not folded');
+  assert(!(await card.locator('.ia-a').nth(1).locator('details.ia-fold').count()), 'fix code folded');
+  // After the hint: one "More help" button for the next step; after the fix: the concept.
+  assert(await card.locator('.ia-more', { hasText: 'More help: Explain' }).isVisible(), 'no More help after the hint');
+  assert(await card.locator('.ia-more', { hasText: 'Next: Teach the concept' }).isVisible(), 'no concept step after the fix');
+  await card.locator('.ia-more', { hasText: 'More help: Explain' }).click();
+  await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(2).waitFor({ timeout: 60000 });
+  sent = await mine();
+  assert(sent.length === 3 && /Question: Explain in plain words what this error means/.test(sent[2]), `More help sent: ${sent[2]}`);
+  assert((await page.evaluate(() => window.__sent ?? [])).length === lessonBefore, 'lesson chat got the question');
+  const c = await card.boundingBox();
+  const e = await problem.locator('.problem-msg').boundingBox();
+  const apart = c.y + c.height <= e.y + 2 || c.y >= e.y + e.height - 2 || c.x + c.width <= e.x || c.x >= e.x + e.width;
+  assert(apart, `card covers the error after three answers: card ${JSON.stringify(c)}, error ${JSON.stringify(e)}`);
+  await page.screenshot({ path: path.join(shots, 'problem-ask.png') });
+  await card.locator('.ia-x').click();
+});
+
 await check('selection popup: lenses and Save; passage shows in Saved; study exports download', async () => {
   await ws.locator('#panel').evaluate(() => {}); // workspace may stay open; select text in the chat
   await page.keyboard.press('Escape');
@@ -253,6 +413,12 @@ await check('selection popup: lenses and Save; passage shows in Saved; study exp
   await p.dispatchEvent('mouseup');
   const pop = page.locator('#ccp-tools-host .sel-pop');
   await pop.waitFor({ timeout: 3000 });
+  // The selection is quoted in the popup and the question box is there without another click; lenses sit behind More.
+  assert((await pop.locator('.sel-quote').innerText()).length > 10 && (await pop.locator('input').isVisible()), 'quote or question box missing');
+  assert(!(await pop.getByRole('button', { name: 'Simpler' }).isVisible()), 'lenses shown before More');
+  const stillSelected = await page.evaluate(() => String(getSelection()).length);
+  await pop.getByRole('button', { name: 'More ways to ask' }).click();
+  assert((await page.evaluate(() => String(getSelection()).length)) === stillSelected && stillSelected > 10, 'pressing a popup button dropped the page selection');
   for (const l of ['Simpler', 'Java example', 'LLD angle', 'Interview Q', 'Common mistake']) assert(await pop.getByRole('button', { name: l }).isVisible(), `lens ${l} missing`);
   await pop.getByRole('button', { name: 'Save', exact: true }).click();
   await page.waitForTimeout(400);
@@ -269,6 +435,113 @@ await check('selection popup: lenses and Save; passage shows in Saved; study exp
   const [csv] = await Promise.all([page.waitForEvent('download'), tools.getByRole('button', { name: 'Anki deck .csv' }).click()]);
   const rows = fs.readFileSync(await csv.path(), 'utf8').split('\r\n');
   assert(rows[0] === '#separator:comma' && rows.some((r) => /claude-chat-plus passage/.test(r)), rows.slice(0, 5).join('\n'));
+});
+
+await check('selection popup: typing a doubt (capital letter, page scrolling, long text) keeps the box open', async () => {
+  const p = page.locator('main p').first();
+  await p.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await page.evaluate(() => new Promise((r) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 100)));
+  }));
+  await p.evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await p.dispatchEvent('mouseup');
+  const pop = page.locator('#ccp-tools-host .sel-pop');
+  await pop.waitFor({ timeout: 3000 });
+  const input = pop.locator('input');
+  await input.click();
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('KeyW');
+  await page.keyboard.up('Shift');
+  await page.keyboard.type('hy does this work, and when would it fail in a real interview question about it');
+  // Claude still writing scrolls the page under the popup.
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('scroll'));
+    document.querySelector('main')?.dispatchEvent(new Event('scroll'));
+  });
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.waitForTimeout(150);
+  assert(await input.isVisible(), 'the doubt box closed while typing');
+  const typed = await input.inputValue();
+  assert(/^Why does this work/.test(typed), `typed text lost: "${typed}"`);
+  await page.keyboard.press('Escape');
+  assert(!(await pop.count()), 'Esc did not close the popup');
+});
+
+await check('selection popup: while not in use it follows its selection on scroll, and goes once the selection is off screen', async () => {
+  const p = page.locator('main p').first();
+  await p.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(200);
+  await p.evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await p.dispatchEvent('mouseup');
+  const pop = page.locator('#ccp-tools-host .sel-pop');
+  await pop.waitFor({ timeout: 3000 });
+  const top0 = (await pop.boundingBox()).y;
+  const scroller = await page.evaluate(() => {
+    const el = [document.querySelector('main'), ...document.querySelectorAll('main *')].find((x) => x && x.scrollHeight > x.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(x).overflowY));
+    return el ? (el.setAttribute('data-test-scroller', ''), true) : false;
+  });
+  const scrollBy = (dy) =>
+    page.evaluate((d) => {
+      const el = document.querySelector('[data-test-scroller]') ?? document.scrollingElement;
+      el.scrollTop += d;
+      (el === document.scrollingElement ? window : el).dispatchEvent(new Event('scroll'));
+    }, dy);
+  await scrollBy(40);
+  await page.waitForTimeout(150);
+  assert(await pop.isVisible(), `a small scroll closed the popup (scroller found: ${scroller})`);
+  const top1 = (await pop.boundingBox()).y;
+  assert(Math.abs(top0 - 40 - top1) <= 3, `popup did not follow the selection: ${top0} -> ${top1}`);
+  await scrollBy(3000);
+  await page.waitForTimeout(150);
+  assert(!(await pop.count()), 'popup stayed with its selection off screen');
+  await page.evaluate(() => {
+    getSelection().removeAllRanges();
+    document.querySelector('[data-test-scroller]')?.removeAttribute('data-test-scroller');
+  });
+});
+
+await check('reading shortcuts: Alt+Shift+= and - change the text size on the page, Alt+Shift+[ and ] step the line width', async () => {
+  const prefs = () => sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs ?? {});
+  const before = await prefs();
+  await sw.evaluate(async (b) => chrome.storage.local.set({ chatPrefs: { ...b, enabled: true, fontSize: 17, fullWidth: false, lineWidth: 900 } }), before);
+  await page.waitForTimeout(400);
+  await page.locator('main').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('Alt+Shift+Equal');
+  await page.waitForTimeout(500);
+  assert((await prefs()).fontSize === 18, `size after +: ${(await prefs()).fontSize}`);
+  const px = await page.locator('main .font-claude-response p').first().evaluate((el) => getComputedStyle(el).fontSize);
+  assert(px === '18px', `paragraph is ${px}`);
+  await page.keyboard.press('Alt+Shift+Minus');
+  await page.keyboard.press('Alt+Shift+Minus');
+  await page.waitForTimeout(500);
+  assert((await prefs()).fontSize === 16, `size after two -: ${(await prefs()).fontSize}`);
+  await page.keyboard.press('Alt+Shift+BracketRight');
+  await page.waitForTimeout(500);
+  let p = await prefs();
+  assert(p.lineWidth === 1100 && p.fullWidth === false, JSON.stringify(p));
+  await page.keyboard.press('Alt+Shift+BracketRight');
+  await page.waitForTimeout(500);
+  p = await prefs();
+  assert(p.fullWidth === true, JSON.stringify(p));
+  await page.keyboard.press('Alt+Shift+BracketLeft');
+  await page.waitForTimeout(500);
+  p = await prefs();
+  assert(p.lineWidth === 1100 && p.fullWidth === false, `narrower from Full: ${JSON.stringify(p)}`);
+  // Alt+Shift+W belongs to the workspace (a browser command): the page must not also change the width with it.
+  await page.keyboard.press('Alt+Shift+KeyW');
+  await page.waitForTimeout(400);
+  assert((await prefs()).lineWidth === 1100 && (await prefs()).fullWidth === false, 'Alt+Shift+W changed the line width');
+  await sw.evaluate(async (b) => chrome.storage.local.set({ chatPrefs: b }), before);
 });
 
 await check('plan: Alt+Shift+L opens it, v1 progress is migrated, next lesson on Today, Roadmap search keeps focus, a session prompt is inserted not sent, recorded evidence schedules and counts', async () => {
@@ -314,6 +587,17 @@ await check('plan: Alt+Shift+L opens it, v1 progress is migrated, next lesson on
   assert((await record.getAttribute('open')) !== null, 'record form did not open after starting a session');
   await record.getByLabel('I wrote the code without looking').check();
   await record.getByLabel('Mistake', { exact: true }).fill('injected a concrete class instead of the interface');
+  // no hints option is pre-selected: the preview asks for a choice, and Save says so inline and moves focus to the group
+  assert((await record.locator('input[type="radio"]:checked').count()) === 0, 'a hints option was pre-selected');
+  assert(/Choose how many hints you used\./.test(await record.locator('.pl-preview').innerText()), await record.locator('.pl-preview').innerText());
+  assert((await record.getByRole('group', { name: 'Hints needed' }).count()) === 1 && (await record.getByRole('group', { name: 'What you showed' }).count()) === 1, 'evidence and hints should be labelled groups');
+  await record.getByRole('button', { name: 'Save session' }).click();
+  await page.waitForTimeout(300);
+  assert(/Choose how many hints/.test(await record.locator('.err').innerText()), 'inline error missing');
+  assert(await page.evaluate(() => /^hints-/.test(document.querySelector('#ccp-tools-host').shadowRoot.activeElement?.name ?? '')), 'focus did not move to the hints group');
+  assert(!(await sw.evaluate(() => chrome.storage.local.get('ccpPlan'))).ccpPlan, 'nothing should be saved without a hints choice');
+  await record.getByLabel('None', { exact: true }).check();
+  assert(/Saves: Apply, back in 4 days\./.test(await record.locator('.pl-preview').innerText()), await record.locator('.pl-preview').innerText());
   await record.getByRole('button', { name: 'Save session' }).click();
   await page.waitForTimeout(600);
   const { ccpPlan, ccpEvidence } = await sw.evaluate(() => chrome.storage.local.get(['ccpPlan', 'ccpEvidence']));
@@ -326,6 +610,117 @@ await check('plan: Alt+Shift+L opens it, v1 progress is migrated, next lesson on
   const inPanel = await page.evaluate(() => !!document.querySelector('#ccp-tools-host').shadowRoot.activeElement);
   assert(inPanel, 'focus fell out of the panel after saving');
   await page.keyboard.press('Escape');
+});
+
+await check('plan: a half-filled record form survives a storage re-render', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  await page.keyboard.press('Alt+Shift+L');
+  await tools.getByRole('tab', { name: 'Roadmap' }).click();
+  await tools.locator('.plan-topic[data-topic="composition"] .pname').click();
+  const record = tools.locator('.pl-record');
+  await record.locator('summary').click();
+  await record.getByLabel('I explained the concept in my own words').check();
+  await record.getByLabel('One', { exact: true }).check();
+  await record.getByLabel('Mistake', { exact: true }).fill('half typed note');
+  await sw.evaluate(() => chrome.storage.local.set({ ccpDrills: { pace: 3 } }));
+  await page.waitForTimeout(700);
+  const again = tools.locator('.pl-record');
+  assert((await again.getAttribute('open')) !== null, 'the form closed on re-render');
+  assert(await again.getByLabel('I explained the concept in my own words').isChecked(), 'the ticked box was lost on re-render');
+  assert(await again.getByLabel('One', { exact: true }).isChecked(), 'the hints choice was lost on re-render');
+  assert((await again.getByLabel('Mistake', { exact: true }).inputValue()) === 'half typed note', 'the typed mistake was lost on re-render');
+  await page.keyboard.press('Escape');
+});
+
+await check('plan: could not recall clears the evidence and shows Relearn with its due date; Progress shows used-on-your-own and still fresh; ladder, preview and badges have names', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  await page.keyboard.press('Alt+Shift+L');
+  await tools.getByRole('tab', { name: 'Roadmap' }).click();
+  await tools.locator('.plan-topic[data-topic="composition"] .pname').click();
+  assert(/Mastery ladder: shown Apply/.test(await tools.locator('.pl-ladder').getAttribute('aria-label')), 'ladder has no accessible name');
+  const record = tools.locator('.pl-record');
+  if ((await record.getAttribute('open')) === null) await record.locator('summary').click();
+  await record.getByLabel('I could not recall it').check();
+  assert(/Saves: Relearn, Reproduce, back in 1 day\./.test(await record.locator('.pl-preview').innerText()), await record.locator('.pl-preview').innerText());
+  await record.getByRole('button', { name: 'Save session' }).click();
+  await page.waitForTimeout(600);
+  const comp = (await sw.evaluate(() => chrome.storage.local.get('ccpPlan'))).ccpPlan.topicState.composition;
+  assert(comp.mastery === 2 && comp.interval === 1 && Object.values(comp.evidence).every((v) => v === false), JSON.stringify(comp));
+  assert(/Relearn: could not recall on/.test(await tools.locator('.view.plan').innerText()), 'Learn view should show the relearn line');
+  await tools.getByRole('tab', { name: 'Today', exact: true }).click();
+  const today = await tools.locator('.view.plan').innerText();
+  assert(/Relearn: could not recall on .+, due /.test(today), today);
+  await page.screenshot({ path: path.join(shots, 'plan-relearn.png') });
+  await tools.getByRole('tab', { name: 'Roadmap' }).click();
+  assert(/Relearn: could not recall on/.test(await tools.locator('.plan-topic[data-topic="composition"]').innerText()), 'Roadmap row should say Relearn');
+  await tools.getByRole('tab', { name: 'Progress' }).click();
+  assert(/Used on your own: \d+ of 12 · still fresh: \d+/.test(await tools.locator('.pl-counts').first().innerText()), await tools.locator('.pl-counts').first().innerText());
+  assert((await tools.locator('progress.pl-bar').first().getAttribute('aria-label')).length > 10, 'track bar has no name');
+  assert((await page.evaluate(() => [...document.querySelector('#ccp-tools-host').shadowRoot.querySelectorAll('[style]')].length)) === 0, 'an inline style attribute is on screen');
+  await page.screenshot({ path: path.join(shots, 'plan-progress.png') });
+  await page.keyboard.press('Escape');
+});
+
+await check('plan: a failed storage read shows a Retry banner and writes nothing; after Retry the real plan is back', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  const before = JSON.stringify((await sw.evaluate(() => chrome.storage.local.get('ccpPlan'))).ccpPlan);
+  const cdp = await ctx.newCDPSession(page);
+  const worlds = [];
+  cdp.on('Runtime.executionContextCreated', (e) => worlds.push(e.context));
+  await cdp.send('Runtime.enable');
+  await page.waitForTimeout(300);
+  const ids = worlds.filter((w) => /^chrome-extension:/.test(w.origin)).map((w) => w.id);
+  assert(ids.length, 'no extension world found');
+  const evalIn = (expression) => Promise.all(ids.map((contextId) => cdp.send('Runtime.evaluate', { contextId, expression }).catch(() => null)));
+  await evalIn("globalThis.__realGet = chrome.storage.local.get; chrome.storage.local.get = () => Promise.reject(new Error('storage down'))");
+  try {
+    await page.keyboard.press('Alt+Shift+L');
+    const alert = tools.locator('.view.plan [role="alert"]');
+    await alert.waitFor({ timeout: 3000 });
+    assert(/Could not read your study plan/.test(await alert.innerText()) && (await tools.getByRole('tab', { name: 'Today', exact: true }).count()) === 0, 'banner missing or plan controls still shown');
+    await page.screenshot({ path: path.join(shots, 'plan-read-failed.png') });
+    await tools.getByRole('button', { name: 'Retry' }).click();
+    await page.waitForTimeout(300);
+    assert((await alert.count()) === 1, 'Retry should fail again while storage is down');
+  } finally {
+    await evalIn('if (globalThis.__realGet) chrome.storage.local.get = globalThis.__realGet');
+  }
+  await tools.getByRole('button', { name: 'Retry' }).click();
+  await page.waitForTimeout(800);
+  assert(await tools.getByRole('tab', { name: 'Today', exact: true }).count(), `after Retry: ${await tools.locator('.body').innerText()}`);
+  assert(JSON.stringify((await sw.evaluate(() => chrome.storage.local.get('ccpPlan'))).ccpPlan) === before, 'the stored plan changed');
+  await cdp.detach();
+  await page.keyboard.press('Escape');
+});
+
+await check('plan: when the message box cannot be found, an error toast offers Copy prompt; nothing is sent', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://claude.ai' });
+  await page.locator('main').click({ position: { x: 5, y: 5 } });
+  if (!(await tools.locator('.panel').isVisible())) await page.keyboard.press('Alt+Shift+L');
+  await tools.getByRole('tab', { name: 'Roadmap' }).click();
+  await tools.locator('.plan-topic[data-topic="composition"] .pname').click();
+  const sentBefore = (await page.evaluate(() => window.__sent ?? [])).length;
+  await page.evaluate(() => {
+    const box = document.querySelector('.ProseMirror');
+    window.__box = { box, parent: box.parentElement, next: box.nextSibling };
+    box.remove();
+  });
+  await tools.locator('button[data-mode="reconstruct"]').click();
+  const toast = tools.locator('.toast.error');
+  try {
+    await toast.getByRole('button', { name: 'Copy prompt' }).waitFor({ timeout: 5000 });
+    assert(/Couldn't put the prompt into Claude's message box/.test(await toast.innerText()), await toast.innerText());
+    await toast.getByRole('button', { name: 'Copy prompt' }).click();
+    await page.waitForTimeout(400);
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert(/<lesson>/.test(copied) && /Topic: Composition/.test(copied) && /Mode: Reconstruct/.test(copied), copied.slice(0, 200));
+    assert((await page.evaluate(() => window.__sent ?? [])).length === sentBefore, 'something was sent');
+  } finally {
+    await page.evaluate(() => window.__box.parent.insertBefore(window.__box.box, window.__box.next));
+  }
+  await page.locator('main').click({ position: { x: 5, y: 5 } });
+  if (await tools.locator('.panel').isVisible()) await page.keyboard.press('Alt+Shift+L');
 });
 
 await check('keyboard: arrows move between panel tabs, focus stays on the pressed chip, Undo restores a removed saved item', async () => {
@@ -381,6 +776,26 @@ await check('palette: a modal combobox; arrows move the active option; Escape re
   assert(await input.evaluate((el) => el.getRootNode().activeElement === el), 'Tab left the palette');
   await page.keyboard.press('Escape');
   assert(await page.evaluate(() => document.activeElement?.classList.contains('ProseMirror')), 'focus did not return to the message box');
+});
+
+await check('palette: finds actions with their shortcuts (prompt searches unchanged); Keyboard shortcuts shows the card', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  await page.locator('.ProseMirror').click();
+  await page.keyboard.press('Alt+Shift+KeyP');
+  const input = tools.locator('.pal-input');
+  await input.waitFor({ state: 'visible', timeout: 3000 });
+  await input.fill('wid');
+  const first = tools.locator('.pal-item').first();
+  assert(/Wider lines/.test(await first.innerText()) && /Alt\s*\+\s*Shift\s*\+\s*\]/.test(await first.innerText()), await first.innerText());
+  await input.fill('hint');
+  assert(!(await tools.locator('.pal-item.pal-act').count()), 'an action crowds a prompt search');
+  await input.fill('keyboard');
+  await page.keyboard.press('Enter');
+  const card = tools.locator('.welcome', { hasText: 'Keyboard shortcuts' });
+  await card.waitFor({ timeout: 3000 });
+  assert(/Alt\s*\+\s*Shift\s*\+\s*P\s*find any action/.test(await card.innerText()), await card.innerText());
+  assert(await tools.locator('.palette-wrap').isHidden(), 'palette stayed open');
+  await card.getByRole('button', { name: 'Got it' }).click();
 });
 
 await check('palettes: Graphite repaints the page and code blocks; self-check confirms on the fixture', async () => {
@@ -451,10 +866,10 @@ await check('popup: a Quick look button applies its palette + font + sizes, upda
   assert((await pop.locator('#looks button').allInnerTexts()).join('|') === 'Study (day)|Study (night)|Work|Code review', 'quick look buttons');
   assert((await pop.locator('#fontSize').getAttribute('max')) === '32' && (await pop.locator('#codeFontSize').getAttribute('max')) === '24', 'range maxima');
   await pop.getByRole('button', { name: 'Study (day)' }).click();
-  assert((await pop.locator('#lookStatus').innerText()) === 'Applied: Study (day)', await pop.locator('#lookStatus').innerText());
+  assert((await pop.locator('#lookStatus').innerText()).startsWith('Study (day): sepia, Literata, 19px, 760px wide'), await pop.locator('#lookStatus').innerText());
   assert((await pop.locator('#lookStatus').getAttribute('role')) === 'status', 'status role');
   assert((await pop.locator('#palette').inputValue()) === 'sepia' && (await pop.locator('#font').inputValue()) === 'literata', 'controls not updated');
-  assert((await pop.locator('#fontSize').inputValue()) === '19' && (await pop.locator('#fullWidth').isChecked()) === false, 'size / width controls');
+  assert((await pop.locator('#fontSize').inputValue()) === '19' && (await pop.locator('#width-narrow').isChecked()) === true && (await pop.locator('#lineWidthRow').isHidden()), 'size / width controls');
   assert((await pop.locator('#fontPreview').evaluate((el) => getComputedStyle(el).fontFamily)).startsWith('"CCP Literata"'), 'preview font');
   await pop.waitForTimeout(400);
   const prefs = await sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs);
@@ -469,6 +884,322 @@ await check('popup: a Quick look button applies its palette + font + sizes, upda
   assert(p2.palette === 'graphite' && p2.codeFont === 'jetbrains' && p2.fullWidth === true && p2.font === 'modern', JSON.stringify(p2));
   await page.waitForFunction(() => document.fonts.check('16px "CCP Inter"'), null, { timeout: 5000 });
   await pop.close();
+});
+
+await check('panel: first open lands on Plan when topics are planned or due; with nothing planned it opens Concepts; a saved choice wins', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  const opened = async () => {
+    await page.keyboard.press('Escape');
+    await page.locator('main').click({ position: { x: 5, y: 5 } });
+    await page.keyboard.press('Alt+Shift+O');
+    await tools.locator('.panel').waitFor({ state: 'visible', timeout: 3000 });
+    return tools.locator('.tab[aria-selected="true"]').getAttribute('data-tab');
+  };
+  const fresh = async () => {
+    await page.reload();
+    await page.waitForTimeout(1500);
+  };
+  const plan = await sw.evaluate(async () => (await chrome.storage.local.get('ccpPlan')).ccpPlan);
+  await sw.evaluate(() => chrome.storage.local.remove(['ccpToolsTab', 'ccpPlan', 'ccpLearningCompanionV1']));
+  await fresh();
+  assert((await opened()) === 'concepts', 'empty storage should open Concepts');
+  await sw.evaluate(async (p) => chrome.storage.local.set({ ccpPlan: p }), plan);
+  await sw.evaluate(() => chrome.storage.local.remove('ccpToolsTab'));
+  await fresh();
+  assert((await opened()) === 'plan', 'a plan with started topics should open Plan');
+  await sw.evaluate(() => chrome.storage.local.set({ ccpToolsTab: 'outline' }));
+  await fresh();
+  assert((await opened()) === 'outline', 'a saved tab choice must win');
+  await sw.evaluate(() => chrome.storage.local.remove('ccpToolsTab'));
+  await page.keyboard.press('Escape');
+});
+
+// ---- Rendered column width (Full width / Line width), by layout variant -------------------------------
+const WIDTH_LAYOUTS = ['nested', 'capped', 'flex', 'grid', 'min', 'gutter', 'panel'];
+const LIVE_LAYOUT = 'live';
+const setPrefs = (patch) =>
+  sw.evaluate(async (p) => {
+    const { chatPrefs = {} } = await chrome.storage.local.get('chatPrefs');
+    await chrome.storage.local.set({ chatPrefs: { ...chatPrefs, ...p } });
+  }, patch);
+const geom = (pg) =>
+  pg.evaluate(() => {
+    const r = (el) => (el ? el.getBoundingClientRect() : null);
+    const mainEl = document.querySelector('main');
+    const main = mainEl.getBoundingClientRect();
+    // <main> scrolls: with classic scrollbars (a mouse plugged in on macOS) its scrollbar takes 15px from the
+    // column, with overlay scrollbars none. Count it as part of the column so both give the same numbers.
+    const resp = { width: document.querySelector('.font-claude-response').getBoundingClientRect().width + (mainEl.offsetWidth - mainEl.clientWidth) };
+    const aside = r(document.querySelector('aside'));
+    const comp = r(document.querySelector('fieldset'));
+    const pre = r(document.querySelector('pre'));
+    return {
+      main: main.width, resp: resp.width, aside: aside && [aside.left, aside.width], comp: [comp.left, comp.width], pre: pre.width,
+      marks: document.querySelectorAll('[data-cx-wide]').length, lines: document.querySelectorAll('[data-cx-line]').length,
+      bodyW: document.body.getBoundingClientRect().width,
+      free: document.body.getBoundingClientRect().width - (aside ? aside.width : 0),
+    };
+  });
+const untilWide = async (pg, ok) => {
+  for (let i = 0; i < 40; i++) {
+    const g = await geom(pg);
+    if (ok(g)) return g;
+    await pg.waitForTimeout(150);
+  }
+  return geom(pg);
+};
+const openLayout = async (layout, width = 1440) => {
+  const pg = await ctx.newPage();
+  await pg.setViewportSize({ width, height: 900 });
+  await pg.goto(`${LESSON}?layout=${layout}`);
+  return pg;
+};
+const baseline = await sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs);
+
+await check('width: Full width fills the free width on every layout variant at 1280, 1440 and 1920', async () => {
+  await setPrefs({ enabled: true, fullWidth: true, focusMode: false });
+  for (const layout of WIDTH_LAYOUTS) {
+    const pg = await openLayout(layout, 1280);
+    for (const w of [1280, 1440, 1920]) {
+      await pg.setViewportSize({ width: w, height: 900 });
+      const g = await untilWide(pg, (x) => x.marks > 0 && x.resp >= x.free - 24);
+      assert(g.resp >= g.free - 24, `${layout} @${w}: column ${Math.round(g.resp)}px of ${g.free}px free`);
+      assert(g.marks > 0, `${layout} @${w}: no wrapper was marked`);
+      assert(Math.abs(g.comp[1] - (Math.min(720, 0.9 * w) + 22)) < 2, `${layout} @${w}: composer resized to ${g.comp[1]}`);
+      if (g.aside) assert(g.aside[1] === 381 && Math.abs(g.aside[0] + 381 - g.bodyW) < 2, `${layout} @${w}: panel moved ${g.aside}`);
+      const touched = await pg.evaluate(() => [...document.querySelectorAll('[data-cx-wide]')].filter((e) => e.matches('aside, fieldset, pre, #claude-java-ide-host, nav') || e.closest('fieldset, pre') || e.contains(document.querySelector('fieldset'))).length);
+      assert(touched === 0, `${layout} @${w}: ${touched} protected element(s) marked`);
+    }
+    if (layout === 'panel') await pg.screenshot({ path: path.join(shots, 'width-panel-1920.png') });
+    if (layout === 'nested') await pg.screenshot({ path: path.join(shots, 'width-nested-1920.png') });
+    await pg.close();
+  }
+});
+
+await check('width: no class names needed; unticking Full width or turning Look off removes every marker and restores the page', async () => {
+  const pg = await openLayout('nested');
+  const before = await untilWide(pg, (x) => x.marks > 0 && x.resp >= x.free - 24);
+  assert(before.marks > 0, 'nothing marked');
+  await setPrefs({ fullWidth: false, lineWidth: 700 });
+  const off = await untilWide(pg, (x) => x.marks === 0);
+  assert(off.marks === 0, `${off.marks} data-cx-wide markers left after unticking`);
+  assert(Math.abs(off.main - 700) <= 2, `fixed width 700 gave ${off.main}`);
+  await setPrefs({ fullWidth: true, enabled: false });
+  const lookOff = await untilWide(pg, (x) => x.marks === 0 && x.lines === 0);
+  assert(lookOff.marks === 0 && lookOff.lines === 0, 'markers left with Look off');
+  assert(Math.abs(lookOff.main - 460) <= 2, `page did not return to its own width: ${lookOff.main}`);
+  await setPrefs({ enabled: true });
+  const on = await untilWide(pg, (x) => x.resp >= x.free - 24);
+  assert(on.resp >= on.free - 24, 'Full width did not come back');
+  await pg.close();
+});
+
+await check('width: a fixed Line width works through capping wrappers (1100, both smaller and larger caps)', async () => {
+  await setPrefs({ enabled: true, fullWidth: false, lineWidth: 1100 });
+  for (const layout of ['capped', 'nested', 'flex', 'grid', 'min', 'panel']) {
+    const pg = await openLayout(layout, 1920);
+    const want = (x) => Math.min(1100, x.free);
+    const g = await untilWide(pg, (x) => x.lines > 0 && Math.abs(x.main - want(x)) <= 2);
+    assert(Math.abs(g.main - want(g)) <= 2, `${layout}: line width 1100 gave ${Math.round(g.main)} of ${Math.round(g.free)} free`);
+    await pg.close();
+  }
+});
+
+await check('width: survives a new wrapper, a streamed-in change, a resize and a reload without the popup', async () => {
+  await setPrefs({ enabled: true, fullWidth: true });
+  const pg = await openLayout('capped', 1280);
+  await untilWide(pg, (x) => x.marks > 0 && x.resp >= x.free - 24);
+  await pg.evaluate(() => {
+    const m = document.querySelector('main');
+    const w = Object.assign(document.createElement('div'), { id: 'injected' });
+    w.style.cssText = 'max-width: 500px; margin: 0 auto';
+    m.parentElement.insertBefore(w, m);
+    w.append(m);
+  });
+  let g = await untilWide(pg, (x) => x.resp >= x.free - 24);
+  assert(g.resp >= g.free - 24, `injected wrapper kept the column at ${Math.round(g.resp)}`);
+  await pg.setViewportSize({ width: 1920, height: 900 });
+  g = await untilWide(pg, (x) => x.resp >= x.free - 24);
+  assert(g.resp >= g.free - 24, `after resize ${Math.round(g.resp)} of ${g.free}`);
+  await pg.reload();
+  g = await untilWide(pg, (x) => x.resp >= x.free - 24);
+  assert(g.resp >= g.free - 24, `after reload ${Math.round(g.resp)} of ${g.free}`);
+  await pg.close();
+});
+
+await check('width: focus mode still works with Full width on and off', async () => {
+  const pg = await openLayout('flex', 1440);
+  for (const full of [true, false]) {
+    await setPrefs({ fullWidth: full, focusMode: false, lineWidth: 700 });
+    await untilWide(pg, (x) => (full ? x.marks > 0 && x.resp >= x.free - 24 : x.lines > 0));
+    await pg.locator('main').click({ position: { x: 5, y: 5 } });
+    await pg.keyboard.press('Alt+Shift+F');
+    await pg.waitForFunction(() => document.documentElement.hasAttribute('data-cx-focus'), null, { timeout: 4000 });
+    const g = await geom(pg);
+    assert(full ? g.resp >= g.free - 24 : Math.abs(g.main - 700) <= 2, `focus mode (full ${full}): column ${Math.round(g.resp)} / main ${Math.round(g.main)}`);
+    await pg.keyboard.press('Alt+Shift+F');
+    await pg.waitForFunction(() => !document.documentElement.hasAttribute('data-cx-focus'), null, { timeout: 4000 });
+  }
+  await pg.close();
+});
+
+await check('width + palette on a claude.ai-like page: code-only answers with a prose cap go full width; an opaque root takes the page colour', async () => {
+  await setPrefs({ enabled: true, fullWidth: true, focusMode: false, palette: 'graphite' });
+  const pg = await openLayout(LIVE_LAYOUT, 1440);
+  const read = () =>
+    pg.evaluate(() => {
+      const prose = document.querySelector('.prose:has(pre)');
+      const root = document.querySelector('.wrap-live');
+      return {
+        prose: prose.getBoundingClientRect().width,
+        pre: prose.querySelector('pre').getBoundingClientRect().width,
+        // Less the scrollbar of <main> (classic scrollbars take 15px; overlay ones take none).
+        free: document.body.getBoundingClientRect().width - (document.querySelector('main').offsetWidth - document.querySelector('main').clientWidth),
+        paras: document.querySelectorAll('.font-claude-response:has(pre) p').length,
+        rootBg: getComputedStyle(root).backgroundColor,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+        surfaces: document.querySelectorAll('[data-cx-surface]').length,
+      };
+    });
+  let g = await read();
+  for (let i = 0; i < 40 && !(g.prose >= g.free - 24 && g.surfaces > 0); i++) {
+    await pg.waitForTimeout(150);
+    g = await read();
+  }
+  assert(g.paras === 0, 'the code-only answer still has paragraphs');
+  assert(g.prose >= g.free - 24, `prose ${Math.round(g.prose)}px of ${Math.round(g.free)}px free`);
+  assert(g.pre >= g.free - 60, `code block ${Math.round(g.pre)}px of ${Math.round(g.free)}px free`);
+  assert(g.surfaces > 0 && g.rootBg === g.bodyBg, `root ${g.rootBg} vs page ${g.bodyBg} (${g.surfaces} marked)`);
+  await pg.screenshot({ path: path.join(shots, 'width-live-graphite-1440.png') });
+  await setPrefs({ palette: 'claude', fullWidth: false });
+  await pg.waitForFunction(() => !document.querySelector('[data-cx-surface], [data-cx-wide]'), null, { timeout: 5000 });
+  await pg.close();
+});
+
+await check('width: a layout that cannot be widened is reported; a working one clears it; popup and report say so', async () => {
+  await setPrefs({ enabled: true, fullWidth: true, focusMode: false });
+  const id = sw.url().split('/')[2];
+  const bad = await openLayout('resistant', 1440);
+  await bad.waitForTimeout(1500);
+  const state = () => sw.evaluate(async () => (await chrome.storage.local.get('ccpWidthState')).ccpWidthState);
+  let st = await state();
+  assert(st && st.ok === false && st.blockers.length, JSON.stringify(st));
+  // The popup is a tab here, so ?tab=<id> names the page it acts on (the real popup uses the active tab).
+  const tabOf = (layout) => sw.evaluate(async (l) => (await chrome.tabs.query({ url: 'https://claude.ai/*' })).find((t) => t.url.includes(`layout=${l}`))?.id, layout);
+  const popupFor = async (tabId) => {
+    const p = await ctx.newPage();
+    await p.goto(`chrome-extension://${id}/popup.html${tabId ? `?tab=${tabId}` : ''}`);
+    await p.waitForTimeout(700);
+    return p;
+  };
+  const tabId = await tabOf('resistant');
+  const pop = await popupFor(tabId);
+  assert(/^Could not widen this page\. Run Check this page/.test(await pop.locator('#widthFail').innerText()), 'failure line not shown in the popup');
+  await pop.screenshot({ path: path.join(shots, 'popup-width-failed.png'), fullPage: true });
+  const rep = await sw.evaluate(async (t) => chrome.tabs.sendMessage(t, { type: 'self-check' }), tabId);
+  const row = rep.report.checks.find((c) => c.name === 'Column width');
+  assert(row && row.ok === false && /Could not widen this page/.test(row.detail) && /Blockers/.test(row.detail), JSON.stringify(row));
+  // A working tab measures last: the shared key says ok, the resistant tab's popup must not follow it.
+  const good = await openLayout('nested', 1440);
+  await untilWide(good, (x) => x.marks > 0 && x.resp >= x.free - 24);
+  await good.waitForTimeout(900);
+  st = await state();
+  assert(st && st.ok === true, JSON.stringify(st));
+  await pop.waitForTimeout(500);
+  assert(!(await pop.locator('#widthFail').isHidden()), 'another tab cleared the failure line of the page that still fails');
+  // The resistant tab measures last: the working tab's popup, and one with no claude.ai tab, stay clean.
+  await bad.setViewportSize({ width: 1500, height: 900 });
+  await bad.waitForTimeout(1200);
+  st = await state();
+  assert(st && st.ok === false, JSON.stringify(st));
+  const tab2 = await tabOf('nested');
+  const pop2 = await popupFor(tab2);
+  assert(await pop2.locator('#widthFail').isHidden(), 'failure line shown for a page that widened');
+  const pop3 = await popupFor(null);
+  assert(await pop3.locator('#widthFail').isHidden(), 'failure line shown with no claude.ai tab');
+  await pop3.close();
+  // Toggling Full width drops the line at once; it returns after the page measured again.
+  await pop.locator('#width-medium').check();
+  assert(await pop.locator('#widthFail').isHidden(), 'failure line stayed with Full width off');
+  await pop.waitForTimeout(900);
+  const gone = await pop.evaluate(() => (document.getElementById('width-full').click(), document.getElementById('widthFail').hidden));
+  assert(gone === true, 'stale failure line right after ticking Full width');
+  await pop.waitForTimeout(1500);
+  assert(!(await pop.locator('#widthFail').isHidden()), 'failure line did not return after the new measurement');
+  assert(await pop2.locator('#widthFail').isHidden(), 'the toggle put a failure line on the working tab');
+  const rep2 = await sw.evaluate(async (t) => chrome.tabs.sendMessage(t, { type: 'self-check' }), tab2);
+  const row2 = rep2.report.checks.find((c) => c.name === 'Column width');
+  assert(row2 && row2.ok === true && /column \d+px of \d+px free/.test(row2.detail), JSON.stringify(row2));
+  await Promise.all([pop, pop2, bad, good].map((p) => p.close()));
+});
+
+await check('popup: Look tab first with Line width as named steps, Custom keeps the saved width, Setup tab holds the checks and shortcuts, Look off and site note', async () => {
+  await setPrefs({ enabled: true, fullWidth: true, lineWidth: 1000, palette: 'daylight' });
+  const id = sw.url().split('/')[2];
+  const pop = await ctx.newPage();
+  await pop.goto(`chrome-extension://${id}/popup.html`);
+  await pop.waitForTimeout(700);
+  // Everyday settings are the first tab; setup and troubleshooting the second.
+  assert((await pop.locator('#tab-look').getAttribute('aria-selected')) === 'true' && (await pop.locator('#panel-setup').isHidden()), 'Look tab is not first');
+  assert(await pop.locator('#looks').isVisible(), 'Quick looks not visible on open');
+  assert((await pop.locator('#width-full').isChecked()) && (await pop.locator('#lineWidthRow').isHidden()), 'Full not selected, or the slider shows');
+  assert((await pop.locator('#lookSiteNote').innerText()) === 'Changes apply to your open claude.ai tabs.', 'site note');
+  await pop.screenshot({ path: path.join(shots, 'popup-width-full.png'), fullPage: true });
+  await pop.locator('#width-wide').check();
+  await pop.waitForTimeout(400);
+  let p1 = await sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs);
+  assert(p1.lineWidth === 1100 && p1.fullWidth === false, JSON.stringify(p1));
+  // Custom shows the slider at the saved width; arrows move it and the radio stays on Custom.
+  await pop.locator('#width-custom').check();
+  assert(!(await pop.locator('#lineWidthRow').isHidden()) && (await pop.locator('#lineWidthOut').innerText()) === '1100px', 'Custom did not show the slider at the saved width');
+  assert((await pop.locator('#lineWidth').getAttribute('aria-valuetext')) === '1100 pixels', 'valuetext px');
+  await pop.locator('#lineWidth').focus();
+  await pop.keyboard.press('ArrowRight');
+  await pop.waitForTimeout(500);
+  p1 = await sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs);
+  assert(p1.lineWidth === 1120 && p1.fullWidth === false && (await pop.locator('#width-custom').isChecked()), JSON.stringify(p1));
+  // Arrow keys move between the steps like any radio group.
+  await pop.locator('#width-narrow').check();
+  await pop.keyboard.press('ArrowRight');
+  assert(await pop.locator('#width-medium').isChecked(), 'arrow key did not move to the next step');
+  // Setup tab: page check, Java runner, shortcut list; arrow keys switch tabs.
+  await pop.locator('#tab-look').focus();
+  await pop.keyboard.press('ArrowRight');
+  assert((await pop.locator('#tab-setup').getAttribute('aria-selected')) === 'true' && (await pop.locator('#panel-look').isHidden()), 'arrow did not open Setup');
+  assert((await pop.locator('#runnerStatus').isVisible()) && (await pop.locator('#pageStatus').isVisible()) && (await pop.locator('.keys li').count()) >= 6, 'Setup tab content');
+  await pop.screenshot({ path: path.join(shots, 'popup-setup.png'), fullPage: true });
+  await pop.locator('#tab-look').click();
+  assert((await pop.locator('#fontSize').getAttribute('aria-valuetext')) === `${p1.fontSize} pixels`, 'fontSize valuetext');
+  await pop.locator('#enabled').uncheck();
+  assert((await pop.locator('#lookOff').innerText()) === 'Look is off. The page is unchanged.', 'look off line');
+  await pop.locator('#enabled').check();
+  assert(await pop.locator('#lookOff').isHidden(), 'look off line stays');
+  await pop.close();
+});
+
+await check('popup: Quick look lists what changed incl. width, Undo restores; Reset offers Undo', async () => {
+  await setPrefs({ enabled: true, palette: 'graphite', font: 'sans', fontSize: 18, fullWidth: false, lineWidth: 1000 });
+  const id = sw.url().split('/')[2];
+  const pop = await ctx.newPage();
+  await pop.goto(`chrome-extension://${id}/popup.html`);
+  await pop.waitForTimeout(700);
+  await pop.getByRole('button', { name: 'Work' }).click();
+  assert(/^Work: daylight, Inter, 16px, full width/.test(await pop.locator('#lookStatus').innerText()), await pop.locator('#lookStatus').innerText());
+  await pop.locator('#lookUndo').click();
+  await pop.waitForTimeout(500);
+  let p = await sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs);
+  assert(p.palette === 'graphite' && p.fontSize === 18 && p.fullWidth === false && p.lineWidth === 1000, JSON.stringify(p));
+  await pop.locator('#reset').click();
+  assert(/^Look reset to defaults\./.test(await pop.locator('#lookStatus').innerText()), 'reset line');
+  await pop.waitForTimeout(500);
+  p = await sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs);
+  assert(p.palette === 'claude' && p.fullWidth === true, JSON.stringify(p));
+  await pop.locator('#lookUndo').click();
+  await pop.waitForTimeout(500);
+  p = await sw.evaluate(async () => (await chrome.storage.local.get('chatPrefs')).chatPrefs);
+  assert(p.palette === 'graphite' && p.fontSize === 18 && p.lineWidth === 1000, `undo after reset: ${JSON.stringify(p)}`);
+  await pop.close();
+  await sw.evaluate(async (b) => chrome.storage.local.set({ chatPrefs: b }), baseline);
 });
 
 await check('no page errors', async () => assert(!errors.length, errors.join('\n')));
