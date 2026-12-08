@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Claude Chat Plus: Java, LLD & System Design Workspace",
-  "version": "1.9.1",
+  "version": "1.9.2",
   "description": "Learn in claude.ai: readable chat, answer Claude's questions inline, local Java compiler, LLD & system design tools.",
   "permissions": [
     "storage"

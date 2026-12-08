@@ -164,11 +164,15 @@ test('applySnapshot: your helper used only through another kept class stays, and
   assert.deepEqual([r.kept, r.retired.map((f) => f.name)], [['Fees.java', 'Rates.java', 'LotTest.java'], ['BankAccount.java']]);
 });
 
-test('snapshotPrompt: asks for this exercise only, names it, and sends your own classes; old requests still recognised', async () => {
+test('snapshotPrompt: asks for what the chat is building now, all of it so far, named; sends your own classes; old requests still recognised', async () => {
   const { snapshotPrompt, isSnapshotRequest, SNAPSHOT_PROMPT } = await import('../../src/prep/collect.js');
-  const p = snapshotPrompt({ title: 'Parking lot', types: ['ParkingLot', 'Floor'], own: [{ name: 'Fees.java', content: 'class Fees {}' }] });
-  assert.match(p, /^Give me the complete, up-to-date code for the exercise we are working on now \("Parking lot", the one with ParkingLot, Floor\)/);
-  assert.match(p, /only this exercise: leave out classes from earlier exercises/);
+  const p = snapshotPrompt({ own: [{ name: 'Fees.java', content: 'class Fees {}' }] });
+  assert.match(p, /^Give me the complete, up-to-date code for the exercise we are working on now, merged with/);
+  assert.ok(!/\("/.test(p.split('\n')[0]), 'not tied to the workspace title: it goes stale as the chat moves on');
+  assert.match(p, /the latest class or design we have been building together/);
+  assert.match(p, /everything we built for it so far, every step and not only the latest change/);
+  assert.match(p, /`\/\/ Exercise: <short name of this exercise>`/);
+  assert.match(p, /including the ones I wrote and any it uses from earlier in this conversation; leave out classes of other exercises/);
   assert.match(p, /Fees\.java:\n```java\nclass Fees \{\}\n```/);
   const big = snapshotPrompt({ own: [{ name: 'Huge.java', content: 'x'.repeat(13000) }] });
   assert.match(big, /not shown, too long\): Huge\.java/);
@@ -206,4 +210,31 @@ test('matchSaved: a saved exercise is updated only on the same title or shared c
   assert.equal(matchSaved(cache, [{ title: 'LRU Cache', files: [] }]), -1);
   assert.equal(matchSaved(cache, [{ title: 'LRU Cache', files: [] }, { title: 'Exercise 4: cache', files: [] }]), 1);
   assert.equal(matchSaved(cache, [{ title: 'Something else', files: [{ name: 'Cache.java' }] }]), 0);
+  // a starter kept as one Main.java holding the classes still counts them
+  assert.equal(matchSaved(cache, [{ title: 'Other', files: [{ name: 'Main.java', content: 'class Cache { }\npublic class Main { public static void main(String[] a) {} }' }] }]), 0);
+});
+
+test('placeCurrent: "this exercise" loads into the open one when it is the same (grown) exercise, else it gets its own', async () => {
+  const { placeCurrent, exerciseTitle } = await import('../../src/prep/collect.js');
+  const java = (text) => ({ text, language: 'java' });
+  const lot = [
+    java('// Exercise: Parking lot\n// File: ParkingLot.java\npublic class ParkingLot { Floor f; Ticket t; }'),
+    java('// File: Floor.java\npublic class Floor { }'),
+    java('// File: Ticket.java\npublic class Ticket { }'),
+    java('// File: Main.java\npublic class Main { public static void main(String[] a) { new ParkingLot(); } }'),
+  ];
+  const open = { title: 'Exercise 2: Design a parking lot', files: [{ name: 'Main.java', content: 'class ParkingLot { }\nclass Floor { }\npublic class Main { }' }] };
+  assert.equal(exerciseTitle(lot), 'Parking lot');
+  assert.deepEqual(placeCurrent(lot, open), { title: 'Parking lot', here: true }, 'same title');
+  // the lesson heading differs, but the reply still holds the open classes (and grew Ticket): same exercise
+  assert.equal(placeCurrent(lot, { ...open, title: 'Lesson 3: Composition' }).here, true);
+  // the chat moved on to another exercise: the open one is left alone
+  const cache = [java('// Exercise: LRU cache\n// File: LruCache.java\npublic class LruCache { Node n; }'), java('// File: Node.java\nclass Node { }')];
+  assert.deepEqual(placeCurrent(cache, open), { title: 'LRU cache', here: false });
+  // one incidental shared class (Node) out of three is not the same exercise
+  const list = { title: 'Linked list', files: [{ name: 'Node.java', content: 'class Node { }' }, { name: 'MyList.java', content: 'class MyList { }' }, { name: 'Iter.java', content: 'class Iter { }' }] };
+  assert.equal(placeCurrent(cache, list).here, false);
+  // nothing of its own open yet (only Main), or no name from Claude: load here
+  assert.equal(placeCurrent(cache, { title: 'Exercise 1', files: [{ name: 'Main.java', content: 'public class Main { }' }] }).here, true);
+  assert.deepEqual(placeCurrent([java('public class LruCache { }')], open), { title: '', here: true });
 });

@@ -216,12 +216,12 @@ const OWN_MAX = 12000; // characters of your own code sent along; the rest is na
 
 /**
  * What ⇣ Collect asks Claude for, plus a rating of your Java-for-LLD topics for the Java tab.
- *  scope 'current': only the exercise being worked on (named by `title` and its starter `types`).
+ *  scope 'current': the class or design the chat is building now, all of it so far, named on an `// Exercise:`
+ *    line. Not tied to the workspace's title: that is the first starter's lesson and goes stale as the chat moves on.
  *  scope 'all': every exercise, each under a `// Exercise:` line, so each is stored and run on its own.
  *  own: [{ name, content }] files you wrote or changed that Claude has not seen, so it can fit them in.
  */
-export function snapshotPrompt({ scope = 'current', title = '', types = [], own = [] } = {}) {
-  const which = [title && `"${title}"`, types.length && `the one with ${types.slice(0, 4).join(', ')}`].filter(Boolean).join(', ');
+export function snapshotPrompt({ scope = 'current', own = [] } = {}) {
   const head = scope === 'all'
     ? [
         `${ASK_ALL}, each exercise kept separate so each compiles and runs on its own:`,
@@ -230,10 +230,12 @@ export function snapshotPrompt({ scope = 'current', title = '', types = [], own 
         '- the exercises in the order we did them',
       ]
     : [
-        `${ASK_CURRENT}${which ? ` (${which})` : ''}, merged with my latest answers and your corrections, so it compiles and runs as one Java project:`,
-        '- only this exercise: leave out classes from earlier exercises in this conversation unless this exercise uses them',
+        `${ASK_CURRENT}, merged with my latest answers and your corrections, so it compiles and runs as one Java project:`,
+        '- "now" means the latest class or design we have been building together (not a small example from a side question): give all of it as it stands, with everything we built for it so far, every step and not only the latest change',
+        '- start the first code block with the line `// Exercise: <short name of this exercise>`',
+        '- every class, interface, enum and record it needs to compile and run, including the ones I wrote and any it uses from earlier in this conversation; leave out classes of other exercises that it does not use',
         '- one code block per file, each starting with a comment line `// File: Name.java`',
-        '- a `Main` class whose main method runs this exercise',
+        '- a `Main` class whose main method runs it and shows what it does so far',
       ];
   const lines = [
     ...head,
@@ -292,15 +294,54 @@ export function groupByExercise(blocks) {
 // "Exercise 2: Parking lot" and "Parking lot" name the same exercise.
 const bare = (s) => key(s).replace(/^(?:lesson|exercise|task)\s*\d*\s*[:\-–.]\s*/, '');
 
-/** How well an exercise of an all-exercises reply matches a project { title, files } (0 = not at all).
- *  Same title (or, loose, one title inside the other) and shared class files; Main.java is in every exercise. */
+/** 100 = same title, 10 = (loose) one title inside the other, 0 = different or missing. */
+function titleScore(x, y, loose) {
+  const a = bare(x);
+  const b = bare(y);
+  return a && b ? (a === b ? 100 : loose && (a.includes(b) || b.includes(a)) ? 10 : 0) : 0;
+}
+
+/** Types the project's Java files declare (a starter Main.java may hold several classes); Main is in every
+ *  exercise, so it is left out. */
+function declared(files) {
+  const names = new Set();
+  for (const f of files) if (isJava(f)) for (const n of [f.name.slice(0, -5), ...splitTypes(f.content ?? '').map((t) => t.name)]) names.add(n);
+  names.delete('Main');
+  return names;
+}
+
+/** How many of the open types the blocks also declare. */
+function sharedTypes(blocks, open) {
+  return [...latestTypes(blocks).latest.keys()].filter((n) => open.has(n.slice(0, -5))).length;
+}
+
+/** How well an exercise of an all-exercises reply matches a project { title, files } (0 = not at all):
+ *  its title, plus the classes both declare. */
 function exerciseScore(group, { title = '', files = [] }, loose) {
-  const a = bare(group.title);
-  const b = bare(title);
-  const titled = a && b ? (a === b ? 100 : loose && (a.includes(b) || b.includes(a)) ? 10 : 0) : 0;
-  const mine = new Set(files.map((f) => f.name));
-  const shared = [...latestTypes(group.blocks).latest.keys()].filter((n) => n !== 'Main.java' && mine.has(n)).length;
-  return titled + 5 * shared;
+  return titleScore(group.title, title, loose) + 5 * sharedTypes(group.blocks, declared(files));
+}
+
+/** The name on the first `// Exercise:` line of the Java blocks, or ''. */
+export function exerciseTitle(blocks) {
+  for (const b of blocks) {
+    const m = javaBlock(b) && [...b.text.matchAll(EXERCISE_LINE)][0];
+    if (m) return m[1].trim();
+  }
+  return '';
+}
+
+/**
+ * Where Claude's reply to "this exercise" goes. `here` = into the open exercise: same title, or it still holds
+ * more than half of the open exercise's classes (the same exercise grown), or the open one has no classes of its
+ * own yet, or Claude gave no name to go by. Otherwise the chat has moved on to another exercise: the open one is
+ * left as it is and the reply is saved and opened as its own exercise.
+ * Returns { title, here }.
+ */
+export function placeCurrent(blocks, { title: open = '', files = [] } = {}) {
+  const title = exerciseTitle(blocks);
+  const mine = declared(files);
+  const here = !title || !mine.size || titleScore(title, open, true) > 0 || 2 * sharedTypes(blocks, mine) > mine.size;
+  return { title, here };
 }
 
 /**

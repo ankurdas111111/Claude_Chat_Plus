@@ -516,7 +516,7 @@ await check('collect: asks Claude for the full code, loads the reply as one runn
   await ws.locator('button', { hasText: 'Collect' }).first().click();
   await page.waitForFunction((k) => (window.__sent ?? []).length > k, n, { timeout: 5000 });
   const asked = (await page.evaluate(() => window.__sent)).pop();
-  assert(/complete, up-to-date code for the exercise we are working on now/.test(asked) && /only this exercise/.test(asked) && /\/\/ File: Name\.java/.test(asked), asked.slice(0, 300));
+  assert(/complete, up-to-date code for the exercise we are working on now/.test(asked) && /the latest class or design we have been building together/.test(asked) && /\/\/ Exercise: <short name of this exercise>/.test(asked) && /\/\/ File: Name\.java/.test(asked), asked.slice(0, 300));
   // Claude answers with every file (several in one block, as asked)
   await page.evaluate((text) => {
     const u = document.createElement('div');
@@ -661,6 +661,45 @@ await check('collect all exercises: each exercise is saved on its own with its o
   // back to the shapes exercise for the rest of the suite
   await pick.selectOption(shapes);
   await page.waitForFunction(() => [...document.querySelector('#claude-java-ide-host').shadowRoot.querySelectorAll('.file-list:not(.refs) .file-name')].some((e) => /Circle\.java/.test(e.textContent)), null, { timeout: 5000 });
+});
+
+await check('collect this exercise after the chat moved on: the new exercise opens on its own, the open one stays as it was', async () => {
+  const pick = ws.locator('#exercisePick');
+  const shapes = await pick.inputValue();
+  const n = (await page.evaluate(() => window.__sent ?? [])).length;
+  await ws.locator('button', { hasText: 'Collect' }).first().click();
+  await page.waitForFunction((k) => (window.__sent ?? []).length > k, n, { timeout: 5000 });
+  const asked = (await page.evaluate(() => window.__sent)).pop();
+  await page.evaluate((text) => {
+    const u = document.createElement('div');
+    u.setAttribute('data-testid', 'user-message');
+    u.textContent = text;
+    const m = document.createElement('div');
+    m.className = 'font-claude-response';
+    const code = (s) => { const pre = document.createElement('pre'); const c = document.createElement('code'); c.className = 'language-java'; c.textContent = s; pre.append(c); return pre; };
+    m.append(
+      code('// Exercise: Stack\n// File: IntStack.java\npublic class IntStack {\n    private final int[] a = new int[8];\n    private int n;\n    void push(int x) { a[n++] = x; }\n    int pop() { return a[--n]; }\n}'),
+      code('// File: Main.java\npublic class Main {\n    public static void main(String[] args) {\n        IntStack s = new IntStack();\n        s.push(4);\n        s.push(9);\n        System.out.println("top " + s.pop());\n    }\n}'),
+    );
+    const bar = document.createElement('div');
+    bar.setAttribute('data-testid', 'message-actions');
+    bar.setAttribute('role', 'toolbar');
+    m.append(bar);
+    document.querySelector('main').append(u, m);
+  }, asked);
+  await page.waitForFunction(() => [...document.querySelector('#claude-java-ide-host').shadowRoot.querySelectorAll('.file-list:not(.refs) .file-name')].some((e) => /IntStack\.java/.test(e.textContent)), null, { timeout: 20000 });
+  await page.waitForFunction(() => /^(Compiled|Compilation failed)/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.chip')?.textContent ?? ''), null, { timeout: 30000 });
+  const chip = await ws.locator('.chip').first().innerText();
+  assert(/^Compiled/.test(chip), `compile: ${chip}`);
+  const files = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
+  assert(files.length === 2 && !files.some((f) => f.endsWith('Circle.java')), `stack files: ${files}`);
+  const opts = (await pick.locator('option').allInnerTexts()).map((s) => s.trim());
+  assert(opts.length === 3 && opts.includes('Stack') && (await pick.inputValue()) !== shapes, `picker: ${opts}`);
+  // the shapes exercise was not touched
+  await pick.selectOption(shapes);
+  await page.waitForFunction(() => [...document.querySelector('#claude-java-ide-host').shadowRoot.querySelectorAll('.file-list:not(.refs) .file-name')].some((e) => /Circle\.java/.test(e.textContent)), null, { timeout: 5000 });
+  const back = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
+  assert(back.some((f) => f.endsWith('Shape.java')) && !back.some((f) => f.endsWith('IntStack.java')), `shapes files: ${back}`);
 });
 
 await check('interview tab: start an LLD round, estimate capacity, add a pattern to the workspace', async () => {

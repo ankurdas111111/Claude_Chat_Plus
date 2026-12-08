@@ -19,7 +19,7 @@ import { syncWidth, widthStateNow } from "../tools/width.js";
 import { attachInlineAsk } from "../tools/inline-ask.js";
 import { explainCompileError, explainRuntimeError } from "../prep/java-errors.js";
 import { copyFor } from "../prep/browser-copy.js";
-import { mergeFromChat, applySnapshot, snapshotPrompt, groupByExercise, pickExercise, matchSaved, splitTypes as collectTypes } from "../prep/collect.js";
+import { mergeFromChat, applySnapshot, snapshotPrompt, groupByExercise, pickExercise, matchSaved, placeCurrent } from "../prep/collect.js";
 import { planBackups, addReference } from "../prep/collect-backup.js";
 import { LEARNING_KEY_PATTERN, isLearningKey, mergeLearningData, learningCount, validLearningValue, BACKUP_VERSION } from "../prep/backup.js";
   function m(i, e = {}, ...t) {
@@ -28594,7 +28594,7 @@ ${qe(s)}
             onClick: (o) => this.toggleMenu(e, o),
           }, "▾");
         (e.append(
-          n("This exercise", "Only the exercise you are working on; your own classes stay where they fit", () => this.ctx.requestSnapshot("current")),
+          n("This exercise", "What you are building now, all of it so far, with your own classes where they fit; if the chat moved on, it opens as its own exercise", () => this.ctx.requestSnapshot("current")),
           n("All exercises, kept separate", "Every exercise in this chat, each saved as its own exercise with its own Main", () => this.ctx.requestSnapshot("all")),
         ),
           (this.collectMenu = e),
@@ -28604,7 +28604,7 @@ ${qe(s)}
           { class: "split-btn" },
           j("⇣ Collect", {
             class: "btn small ghost",
-            title: "Ask Claude for the complete code of this exercise; its reply loads here (one file per class) and compiles",
+            title: "Ask Claude for the complete code of what you are building now, everything so far; its reply loads here (one file per class) and compiles",
             onClick: () => this.ctx.requestSnapshot("current"),
           }),
           t,
@@ -33843,9 +33843,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
       async requestSnapshot(scope = "current") {
         let e = this.project;
         if (!e) return;
-        let types = (e.starter ?? []).flatMap((a) => (a.name.endsWith(".java") ? collectTypes(a.content).map((l) => l.name) : []));
         try {
-          await ei(snapshotPrompt({ scope, title: e.meta?.title ?? "", types, own: this.ownFiles(e) }));
+          await ei(snapshotPrompt({ scope, own: this.ownFiles(e) }));
         } catch (n) {
           this.toast(n.message, "error", 7e3);
           return;
@@ -33859,7 +33858,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           await this.saveNow(!1),
           this.watchSnapshot());
         let t = await aa(),
-          what = scope === "all" ? "every exercise. Each one is saved as its own exercise" : "this exercise's full code. It loads here and compiles";
+          what = scope === "all" ? "every exercise. Each one is saved as its own exercise" : "the full code of what you are working on now. It loads here and compiles";
         this.toast(
           t
             ? `Asked Claude for ${what} when the answer finishes.`
@@ -33923,8 +33922,11 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
         let blocks = r.map((a) => ({ text: a.text, language: a.language })),
           groups = scope === "all" ? groupByExercise(blocks) : [],
           mine = groups.length ? pickExercise(groups, { title: e.meta?.title ?? "", files: e.files }) : -1,
-          others = groups.length ? await this.storeExercises(groups.filter((a, l) => l !== mine)) : null;
+          others = groups.length ? (await this.storeExercises(groups.filter((a, l) => l !== mine))).length : null,
+          // This exercise = what the chat is building now; when that is not the open exercise it gets its own.
+          place = scope === "all" ? null : placeCurrent(blocks, { title: e.meta?.title ?? "", files: e.files });
         mine !== -1 && ((blocks = groups[mine].blocks), e.meta.title || (e.meta.title = groups[mine].title));
+        place?.here && place.title && !e.meta.title && (e.meta.title = place.title);
         let xm = [...s.querySelectorAll("pre code")].find((a) => /language-(mastery|json)/.test(a.className) || /"level"\s*:/.test(a.textContent ?? "")),
           xa = xm ? parseAssessment(xm.textContent) : [],
           xr = xa.length ? await applyAssessment(xa) : null,
@@ -33936,6 +33938,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.toast([xs || "Nothing was saved", "this exercise was left as it is", xt].filter(Boolean).join(" \xB7 "), "ok", 9e3);
           return;
         }
+        if (place && !place.here) return this.openCollected(e, place.title, blocks, xt);
         let { o, kept } = this.mergeCollected(e, blocks);
         groups.length && this.refreshExercises();
         if (!o.total) {
@@ -33988,12 +33991,35 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           .map(({ key: t, value: n }) => ({ key: t, project: ea(n, "") }))
           .sort((t, n) => (t.project.createdAt ?? 0) - (n.project.createdAt ?? 0));
       }
+      // The chat has moved on from the open exercise: Claude's code is saved as its own exercise (or updates the
+      // saved one it matches) and opened; the open exercise stays exactly as it was.
+      async openCollected(e, title, blocks, xt) {
+        let [hit] = await this.storeExercises([{ title, blocks }]);
+        if ((this.changed("snapshot"), !hit))
+          return this.toast(xt || "No Java classes found in Claude's reply.", xt ? "ok" : "warn", 7e3);
+        let was = e.meta.title || "The exercise you had open";
+        await this.useProject(hit.key, await Wb(hit.key), "", { detect: !1 });
+        (this.panel.hidden && (await this.openPanel({ focus: !1 })),
+          this.openTab("code"),
+          recordCodeEvidence(this.key, this.project.files),
+          this.toast(
+            [
+              `Collected ${title}: ${hit.total} file${hit.total === 1 ? "" : "s"}, opened as its own exercise`,
+              `${was} is kept as it was (switch under the title)`,
+              xt,
+            ].filter(Boolean).join(" \xB7 "),
+            "ok",
+            9e3,
+          ),
+          await this.views.code.run("compile"));
+      }
       // Save each exercise of an all-exercises reply as its own project: the saved exercise whose title matches
       // is updated (your edits go under References as usual), otherwise a new one is made.
+      // Returns [{ key, total }] for each exercise saved.
       async storeExercises(groups) {
         let list = (await this.chatExercises()).filter((a) => a.key !== this.key),
           now = Date.now(),
-          n = 0;
+          saved = [];
         for (let [idx, g] of groups.entries()) {
           let c = g.title.trim().toLowerCase(),
             i = matchSaved(g, list.map((a) => ({ title: a.project.meta.title ?? "", files: a.project.files }))),
@@ -34005,9 +34031,9 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           (p.meta.title || (p.meta.title = g.title),
             p.starter.some((a) => a.content.trim()) || (p.starter = p.files.map((a) => ({ ...a }))),
             hit || (p.collected = !0),
-            (await ua(key, p)) && (n += 1));
+            (await ua(key, p)) && saved.push({ key, total: o.total }));
         }
-        return n;
+        return saved;
       }
       // Header picker for the exercises of this chat (hidden while there is only one).
       async refreshExercises() {
