@@ -205,12 +205,22 @@ export function mergeFromChat(blocks, files, synced = {}, starters = {}) {
 }
 
 import { assessmentRequest } from './concepts.js';
+import { conversationBranch, sentText } from './saved-chat.js';
 
 // How each ⇣ Collect request starts. The old wording stays recognised so earlier Collect turns stay hidden.
 const ASK_CURRENT = 'Give me the complete, up-to-date code for the exercise we are working on now';
 const ASK_ALL = 'Give me the complete, up-to-date code for every exercise in this conversation so far';
 const ASK_OLD = 'Give me the complete, up-to-date code for everything we have built so far';
 export const isSnapshotRequest = (text) => [ASK_CURRENT, ASK_ALL, ASK_OLD].some((p) => String(text ?? '').trim().startsWith(p));
+/** Which ⇣ Collect a message is: 'all', 'current', or null when it is not one. */
+// Letters and digits only: claude.ai may save a pasted request with Markdown escapes or other line breaks.
+const alnum = (s) => String(s ?? '').replace(/[^A-Za-z0-9]+/g, '').toLowerCase();
+export const snapshotScope = (text) => {
+  const t = alnum(text);
+  return t.startsWith(alnum(ASK_ALL)) ? 'all' : [ASK_CURRENT, ASK_OLD].some((p) => t.startsWith(alnum(p))) ? 'current' : null;
+};
+/** The request somewhere in a text (a long paste can show as a "pasted text" card with a title before it). */
+export const mentionsSnapshotRequest = (text) => [ASK_CURRENT, ASK_ALL, ASK_OLD].some((p) => String(text ?? '').includes(p));
 
 const OWN_MAX = 12000; // characters of your own code sent along; the rest is named only
 
@@ -418,4 +428,132 @@ export function applySnapshot(blocks, files) {
   const kept = rest.filter((r) => !retire(r)).map((r) => r.f.name);
   const d = dedupeTypes(out.filter((f) => !retired.includes(f)));
   return { files: d.files, added, replaced, unchanged, kept, retired, trimmed: d.trimmed, backups: d.backups, total: latest.size };
+}
+
+// ---- Claude's reply as claude.ai saved it (its Markdown), whatever the page looks like ----
+
+/** Fenced code blocks of a Markdown text: [{ text, language }] in order. A fence left open (a reply that was
+ *  cut off) still counts: splitTypes skips the unfinished type. */
+export function markdownCodeBlocks(md) {
+  const out = [];
+  let open = null;
+  const done = () => out.push({ text: open.lines.join('\n').replace(/\s+$/, ''), language: open.language });
+  for (const line of String(md ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+    if (!open) {
+      const m = /^([ \t]*)(`{3,}|~{3,})[ \t]*([^\n]*)$/.exec(line);
+      if (m && !(m[2][0] === '`' && m[3].includes('`'))) open = { indent: m[1].length, fence: m[2], language: (/^[\w+#-]+/.exec(m[3])?.[0] ?? '').toLowerCase(), lines: [] };
+      continue;
+    }
+    const c = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+    if (c && c[1][0] === open.fence[0] && c[1].length >= open.fence.length) (done(), (open = null));
+    else open.lines.push(line.slice(Math.min(open.indent, /^[ \t]*/.exec(line)[0].length)));
+  }
+  if (open) done();
+  return out;
+}
+
+/** A file Claude wrote with a tool or as an artifact, as a code block (language java for Java files). */
+function fileBlocks({ path = '', language = '', type = '', content = '' }) {
+  if (/markdown|text\/plain/i.test(type)) return markdownCodeBlocks(content);
+  const name = String(path).split('/').pop() ?? '';
+  const ext = /\.(\w+)$/.exec(name)?.[1]?.toLowerCase() ?? '';
+  const java = ext === 'java' || /^java$/i.test(language);
+  return [{ text: String(content).replace(/\s+$/, ''), language: java ? 'java' : String(language || ext).toLowerCase() }];
+}
+
+const ARTIFACT = /<antArtifact\b([^>]*)>([\s\S]*?)(?:<\/antArtifact>|$)/g;
+const attr = (s, n) => new RegExp(`\\b${n}\\s*=\\s*"([^"]*)"`).exec(s)?.[1] ?? '';
+
+/** Code blocks of one text part: Markdown fences, plus any inline artifact. */
+function textBlocks(text) {
+  const out = [];
+  let last = 0;
+  for (const m of text.matchAll(ARTIFACT)) {
+    out.push(...markdownCodeBlocks(text.slice(last, m.index)));
+    out.push(...fileBlocks({ path: attr(m[1], 'title'), language: attr(m[1], 'language'), type: attr(m[1], 'type'), content: m[2] }));
+    last = m.index + m[0].length;
+  }
+  out.push(...markdownCodeBlocks(text.slice(last)));
+  return out;
+}
+
+// `cat > Foo.java << 'EOF' … EOF` and `cat << 'EOF' > Foo.java … EOF` in a shell step.
+const HEREDOCS = [
+  { re: /cat\s+>{1,2}\s*["']?([^\s"'<>|;&]+)["']?\s*<<-?\s*["']?(\w+)["']?[^\n]*\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g, path: 1, body: 3 },
+  { re: /cat\s+<<-?\s*["']?(\w+)["']?\s*>{1,2}\s*["']?([^\s"'<>|;&]+)["']?[^\n]*\n([\s\S]*?)\n[ \t]*\1[ \t]*(?=\n|$)/g, path: 2, body: 3 },
+];
+
+/** Follow the files a tool step creates or edits (file tools, artifacts, shell heredocs): files = Map id -> file. */
+function applyTool(files, input) {
+  if (!input || typeof input !== 'object') return;
+  const id = String(input.path ?? input.id ?? '');
+  const prev = files.get(id);
+  const body = typeof input.file_text === 'string' ? input.file_text : typeof input.content === 'string' ? input.content : null;
+  if (id && body != null) {
+    files.set(id, { path: String(input.path ?? input.title ?? prev?.path ?? ''), language: String(input.language ?? prev?.language ?? ''), type: String(input.type ?? prev?.type ?? ''), content: body });
+  } else if (prev && typeof input.old_str === 'string' && typeof input.new_str === 'string') {
+    const i = prev.content.indexOf(input.old_str);
+    if (i !== -1) prev.content = prev.content.slice(0, i) + input.new_str + prev.content.slice(i + input.old_str.length);
+  }
+  if (typeof input.command === 'string') {
+    for (const h of HEREDOCS) for (const m of input.command.matchAll(h.re)) files.set(m[h.path], { path: m[h.path], language: '', type: '', content: m[h.body] });
+  }
+}
+
+/** Code blocks of one saved message: [{ text, language }]. Thinking is left out; files Claude made with tools
+ *  come first and the code pasted in the text after them, so the pasted version wins. */
+export function messageBlocks(msg) {
+  const parts = Array.isArray(msg?.content) && msg.content.length ? msg.content : [{ type: 'text', text: msg?.text ?? '' }];
+  const files = new Map();
+  const text = [];
+  for (const p of parts) {
+    if (p?.type === 'text' && typeof p.text === 'string') text.push(...textBlocks(p.text));
+    else if (p?.type === 'tool_use') applyTool(files, p.input);
+  }
+  return [...[...files.values()].flatMap(fileBlocks), ...text];
+}
+
+/**
+ * The newest ⇣ Collect request in a saved claude.ai conversation and Claude's reply to it:
+ * { scope, at (ms, server clock; 0 if unknown), reply: [messages], blocks, text, truncated } or null.
+ * reply is empty while claude.ai has not saved the answer yet.
+ */
+export function collectExchange(conv) {
+  const branch = conversationBranch(conv);
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    if (branch[i].sender !== 'human') continue;
+    const scope = sentText(branch[i]).map(snapshotScope).find(Boolean);
+    if (!scope) continue;
+    const reply = [];
+    for (let j = i + 1; j < branch.length && branch[j].sender !== 'human'; j += 1) reply.push(branch[j]);
+    return {
+      scope,
+      at: Date.parse(branch[i].created_at ?? '') || 0,
+      reply,
+      blocks: reply.flatMap(messageBlocks),
+      text: reply.map((m) => sentText(m)[0]).join('\n'),
+      truncated: reply.some((m) => m.truncated === true || m.stop_reason === 'max_tokens'),
+    };
+  }
+  return null;
+}
+
+/** Number of Java types the blocks hold (0 = nothing to load). */
+export const javaTypeCount = (blocks) => latestTypes(blocks).latest.size;
+
+/** The topic-rating block of a ⇣ Collect reply (its JSON text), or ''. */
+export const masteryText = (blocks) => blocks.find((b) => /^(mastery|json)$/i.test(b.language ?? '') || /"level"\s*:/.test(b.text))?.text ?? '';
+
+/** Why a finished reply gave nothing to load, in plain words ('' when it holds Java classes). */
+export function collectProblem(blocks, { text = '', truncated = false } = {}) {
+  if (javaTypeCount(blocks)) return '';
+  const code = blocks.filter((b) => b.text.trim() && !/^(mastery|json)$/i.test(b.language ?? '') && !/"level"\s*:/.test(b.text));
+  if (truncated) return "Claude's reply was cut off before a complete class";
+  if (!code.length) {
+    return /\b\w+\.java\b/.test(text)
+      ? "Claude named the Java files but did not write their code in the chat (it may have put them in a file or artifact)"
+      : "Claude's reply has no code";
+  }
+  const langs = [...new Set(code.map((b) => b.language || 'unlabelled'))].join(', ');
+  return `Claude's reply has ${code.length} code block${code.length === 1 ? '' : 's'} (${langs}) but no complete Java class`;
 }

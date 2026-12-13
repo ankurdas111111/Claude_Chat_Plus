@@ -7,8 +7,11 @@ import { toMarkdown } from './markdown.js';
 import { replyKey } from '../prep/helper-message.js';
 import { routeOf } from './route.js';
 import { claimQuestion, releaseQuestion, onceFor, markSent, repeatResult } from './side-seen.js';
+import { savedConversation } from './conversation-api.js';
+import { savedReply } from '../prep/saved-chat.js';
 
-const MAX_MS = 5 * 60 * 1000;
+const MAX_MS = 5 * 60 * 1000; // how long a first question's new chat address is watched for
+const GIVE_UP_MS = 60 * 60 * 1000; // a question nobody polls any more stops being watched after an hour
 const BUSY_MS = 3 * 60 * 1000; // longest wait for the previous answer before a new question is typed
 const WRITE_EVERY_MS = 300; // streaming updates to the workspace, at most ~3 a second
 const COMPOSER_MS = 30000;
@@ -101,19 +104,46 @@ function reportNewChat(lesson, convAtSend) {
   return () => reported && report(reported);
 }
 
-/** Wait for Claude's next reply after `before` assistant messages; report it as it streams. */
-function streamReply(id, before, onDone) {
+// Questions still waiting for their answer: id -> poll() (the workspace that asked polls them, helper:poll).
+const streams = new Map();
+
+/**
+ * Claude's answer as claude.ai saved it: the page of a background tab may not be redrawn while it is hidden, so
+ * the answer is also read from the saved chat. { markdown, finished } or null (not there yet / not readable).
+ */
+async function savedAnswer(text, since) {
+  try {
+    const s = await savedConversation();
+    return s ? savedReply(s.conv, { text, after: since + s.skew - 2 * 60 * 1000 }) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Wait for Claude's next reply after `before` assistant messages; report it as it streams. No time limit: it is
+ * answered when Claude has answered (the page, or claude.ai's saved chat, shows the finished answer).
+ */
+function streamReply(id, before, onDone, text = '') {
   let replied = false;
   let last = '';
   let lastWrite = 0;
   let quiet = null;
+  let finished = false;
+  let savedLast = '';
+  let savedSame = 0;
+  let polled = Date.now();
   const started = Date.now();
   // The whole body: a first question moves /new to /chat/<id>, and claude.ai can swap <main> on the way,
   // which left an observer on the old <main> waiting for an answer that never came.
   const root = document.body;
   const finish = (value) => {
+    if (finished) return;
+    finished = true;
     obs.disconnect();
     clearTimeout(quiet);
+    clearTimeout(tick);
+    streams.delete(id);
     put(id, value);
     onDone?.();
   };
@@ -124,7 +154,8 @@ function streamReply(id, before, onDone) {
   };
   let reply = null; // the answer's element, found once (not re-found on every streamed character)
   const check = (records = []) => {
-    if (Date.now() - started > MAX_MS) return finish({ done: true, markdown: last, error: last ? null : 'Claude did not answer in 5 minutes.' });
+    if (finished) return;
+    if (Date.now() - polled > GIVE_UP_MS) return finish({ done: true, markdown: last, error: last ? null : 'Nobody was waiting for this answer any more.' });
     // Until the reply exists only added nodes or the streaming flag can matter; text edits cannot.
     if (!replied && records.length && !records.some((r) => r.type === 'attributes' || r.addedNodes?.length)) return;
     if (!reply?.isConnected) {
@@ -143,9 +174,53 @@ function streamReply(id, before, onDone) {
     lastWrite = Date.now();
     put(id, { done: false, markdown: md });
   };
+  // Asked every few seconds by the workspace that is waiting (and by a timer here): re-read the page, then the
+  // saved chat. A saved answer is final once claude.ai records why it stopped, or it stays the same for 3 reads.
+  const poll = async (asked = true) => {
+    if (asked) polled = Date.now();
+    check();
+    if (finished) return 'done';
+    const saved = await savedAnswer(text, started);
+    if (finished) return 'done';
+    if (saved?.markdown) {
+      savedSame = saved.markdown === savedLast ? savedSame + 1 : 0;
+      savedLast = saved.markdown;
+      if (saved.finished || savedSame >= 2) {
+        finish({ done: true, markdown: saved.markdown });
+        return 'done';
+      }
+      if (saved.markdown !== last) {
+        last = saved.markdown;
+        put(id, { done: false, markdown: saved.markdown });
+      }
+      return 'answering';
+    }
+    return replied || saved ? 'answering' : 'waiting';
+  };
+  let tick = null;
+  const every = () => {
+    if (finished) return;
+    tick = setTimeout(() => poll(false).finally(() => finished || every()), 5000);
+  };
+  streams.set(id, poll);
   const obs = new MutationObserver(check);
   obs.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-is-streaming'] });
   check();
+  every();
+}
+
+/**
+ * helper:poll { id, since }: how the question is doing ('waiting' | 'answering' | 'done' | 'unknown'). A page that
+ * was reloaded since it was asked no longer watches it, but claude.ai's saved chat still has the answer.
+ */
+async function pollQuestion({ id, since }) {
+  const poll = streams.get(id);
+  if (poll) return poll();
+  if (!since) return 'unknown';
+  const saved = await savedAnswer('', since);
+  if (!saved?.markdown || !saved.finished) return saved ? 'answering' : 'unknown';
+  await put(id, { done: true, markdown: saved.markdown });
+  return 'done';
 }
 
 /** Registered before anything in the page is awaited (src/tools/index.js), so side:ready means this can answer. */
@@ -155,6 +230,10 @@ export function startHelperTab(api) {
       pendingFirst?.();
       reply({ conv: createdConv });
       return false;
+    }
+    if (msg?.type === 'helper:poll') {
+      pollQuestion(msg).then((state) => reply({ state }), () => reply({ state: 'waiting' }));
+      return true;
     }
     if (msg?.type !== 'helper:deliver') return false;
     // A repeat while the first handover is still being handled here waits for, and shares, its result.
@@ -184,7 +263,7 @@ export function startHelperTab(api) {
       await markSent(msg.id);
       // Only a first question (sent from /new, no known address) reports the chat it created.
       const onDone = msg.expectConv || conv ? null : reportNewChat(msg.lesson, conv);
-      streamReply(msg.id, before, onDone);
+      streamReply(msg.id, before, onDone, msg.text);
       return { ok: true };
     }).then(reply, (e) => reply({ ok: false, error: e?.message ?? String(e) }));
     return true;

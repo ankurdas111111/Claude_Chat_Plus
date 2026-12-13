@@ -134,6 +134,20 @@ async function show(msg, sender) {
   return { ok: true };
 }
 
+/**
+ * The workspace waiting for an answer asks every few seconds how it is doing (helper-tab.js pollQuestion). Asking
+ * the tab wakes its page even when the browser slows a hidden tab's timers. 'gone' = the helper tab was closed.
+ */
+async function poll(msg) {
+  const link = (await load())[msg.lesson];
+  const tab = await liveTab(link?.tabId);
+  if (!tab) return { state: 'gone' };
+  return chrome.tabs.sendMessage(tab.id, { type: 'helper:poll', id: msg.id, since: msg.since }).then(
+    (r) => r ?? { state: 'unknown' },
+    () => ({ state: 'unreachable' }),
+  );
+}
+
 /** Is the asking tab a helper chat? (It then keeps out of the learning records.) Never records an address. */
 function whoami(msg, sender) {
   const tabId = sender.tab?.id;
@@ -189,6 +203,6 @@ async function sideRole(_msg, sender) {
 
 export function startHelper() {
   // side:keepalive: a page waiting on a handover pings every few seconds; each message keeps Firefox's background awake.
-  listen({ 'helper:ask': ask, 'helper:show': show, 'helper:whoami': whoami, 'helper:conv': adopt, 'side:role': sideRole, 'side:keepalive': async () => ({ ok: true }) });
+  listen({ 'helper:ask': ask, 'helper:poll': poll, 'helper:show': show, 'helper:whoami': whoami, 'helper:conv': adopt, 'side:role': sideRole, 'side:keepalive': async () => ({ ok: true }) });
   forgetTabs(update, ['tabId', 'awaitingTab']);
 }

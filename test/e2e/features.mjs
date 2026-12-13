@@ -44,7 +44,27 @@ const ctx = await chromium.launchPersistentContext(profile, {
   acceptDownloads: true,
   args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--host-resolver-rules=MAP claude.ai 127.0.0.1:9'],
 });
-await ctx.route('https://claude.ai/**', (route) => route.fulfill({ contentType: 'text/html', body: fixture }));
+// claude.ai's saved-chat API: answers for the helper chat when a check sets savedHelper, else 404 (fixture HTML for pages).
+let savedHelper = null;
+await ctx.route('https://claude.ai/**', (route) => {
+  const u = new URL(route.request().url());
+  if (!u.pathname.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: fixture });
+  const headers = { date: new Date().toUTCString() };
+  if (u.pathname === '/api/organizations') return route.fulfill({ contentType: 'application/json', headers, body: '[{"uuid":"org-e2e"}]' });
+  if (!savedHelper || !/^\/api\/organizations\/org-e2e\/chat_conversations\/doubts-/.test(u.pathname)) return route.fulfill({ status: 404, contentType: 'application/json', headers, body: '{}' });
+  const root = '00000000-0000-4000-8000-000000000000';
+  return route.fulfill({
+    contentType: 'application/json',
+    headers,
+    body: JSON.stringify({
+      current_leaf_message_uuid: 'a',
+      chat_messages: [
+        { uuid: 'h', parent_message_uuid: root, sender: 'human', content: [{ type: 'text', text: savedHelper.question }], created_at: savedHelper.at },
+        { uuid: 'a', parent_message_uuid: 'h', sender: 'assistant', content: [{ type: 'thinking', thinking: 'x' }, { type: 'text', text: savedHelper.answer }], stop_reason: 'end_turn' },
+      ],
+    }),
+  });
+});
 // let: a check stops the background on purpose, and later checks talk to the one that starts after it.
 let sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'));
 const page = ctx.pages()[0] ?? (await ctx.newPage());
@@ -129,6 +149,26 @@ await check('inline ask: a follow-up reuses the helper chat, no intro, answer ap
   assert(!leftovers.length, `reply keys left behind: ${leftovers}`);
 });
 
+await check("inline ask: an answer the helper tab never draws still arrives, read from claude.ai's saved chat (no time limit)", async () => {
+  const card = ws.locator('.ia-card');
+  const n = await card.locator('.ia-a').count();
+  await helperPage.evaluate(() => (window.__noDomReply = true));
+  const k = (await helperPage.evaluate(() => window.__sent)).length;
+  await card.locator('.ia-foot input').fill('Is it O(n)?');
+  await card.locator('.ia-foot input').press('Enter');
+  await helperPage.waitForFunction((x) => (window.__sent ?? []).length > x, k, { timeout: 15000 });
+  const question = (await helperPage.evaluate(() => window.__sent)).pop();
+  // Claude answers while the tab is hidden: nothing changes on its page for a while, then claude.ai has saved it
+  await page.waitForTimeout(6000);
+  assert(/Claude is answering/.test(await card.locator('.ia-status').last().innerText()), await card.locator('.ia-status').last().innerText());
+  savedHelper = { question, at: new Date().toISOString(), answer: 'Saved answer: yes, **O(n)**, one pass.' };
+  await card.locator('.ia-a').nth(n).filter({ hasText: 'Saved answer' }).waitFor({ timeout: 20000 });
+  await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(n).waitFor({ timeout: 5000 });
+  assert(/one pass/.test(await card.locator('.ia-a').nth(n).innerText()), await card.locator('.ia-a').nth(n).innerText());
+  savedHelper = null;
+  await helperPage.evaluate(() => (window.__noDomReply = false));
+});
+
 await check('inline ask: a zero-size message box (minimised Firefox window) still gets the question and Send', async () => {
   const card = ws.locator('.ia-card');
   // Firefox can lay a minimised page out at 0x0: the box and Send exist but have no size.
@@ -137,11 +177,11 @@ await check('inline ask: a zero-size message box (minimised Firefox window) stil
     await card.locator('.ia-foot input').fill('Is the sum an int or a long?');
     await card.locator('.ia-foot input').press('Enter');
     const sentNow = () => helperPage.evaluate(() => window.__sent);
-    await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(2).waitFor({ timeout: 30000 }).catch(async (e) => {
+    await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(3).waitFor({ timeout: 30000 }).catch(async (e) => {
       throw new Error(`${e.message.split('\n')[0]}\n status: ${await card.locator('.ia-status').last().innerText()}\n sent: ${JSON.stringify(await sentNow())}`);
     });
     const sent = await sentNow();
-    assert(sent.length === 3 && /Question: Is the sum an int or a long\?\s*$/.test(sent[2]), JSON.stringify(sent));
+    assert(sent.length === 4 && /Question: Is the sum an int or a long\?\s*$/.test(sent[3]), JSON.stringify(sent));
     assert(!/\bnull\b/.test(await card.locator('.ia-status').last().innerText()), 'status shows "null"');
   } finally {
     await hide.evaluate((el) => el.remove());
@@ -156,7 +196,7 @@ await check('inline ask: a handover the browser drops, or whose reply is lost, i
   await sw.evaluate(() => (globalThis.__ccpTestHooks = { drop: 1, lose: 1 }));
   await card.locator('.ia-foot input').fill('Could xs be null here?');
   await card.locator('.ia-foot input').press('Enter');
-  await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(3).waitFor({ timeout: 45000 }).catch(async (e) => {
+  await card.locator('.ia-btn', { hasText: 'Copy answer' }).nth(4).waitFor({ timeout: 45000 }).catch(async (e) => {
     throw new Error(`${e.message.split('\n')[0]}\n status: ${await card.locator('.ia-status').last().innerText()}\n sent: ${JSON.stringify(await sentNow())}`);
   });
   const sent = await sentNow();

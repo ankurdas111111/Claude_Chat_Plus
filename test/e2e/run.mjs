@@ -56,8 +56,18 @@ const launchOptions = {
 };
 const ctx = await launch();
 await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://claude.ai' });
+// What claude.ai's saved-chat API answers, per conversation id (missing: 404, like a chat it does not have).
+const savedChat = {};
+let apiReads = 0;
 await ctx.route('https://claude.ai/**', (route) => {
   const u = new URL(route.request().url());
+  if (u.pathname.startsWith('/api/')) {
+    const headers = { date: new Date().toUTCString() };
+    if (u.pathname === '/api/organizations') return route.fulfill({ contentType: 'application/json', headers, body: JSON.stringify([{ uuid: 'org-e2e' }]) });
+    const chat = /^\/api\/organizations\/org-e2e\/chat_conversations\/([\w-]+)$/.exec(u.pathname);
+    if (chat && savedChat[chat[1]]) return (apiReads += 1), route.fulfill({ contentType: 'application/json', headers, body: JSON.stringify(savedChat[chat[1]]) });
+    return route.fulfill({ status: 404, contentType: 'application/json', headers, body: '{"error":"not_found"}' });
+  }
   if (u.pathname.startsWith('/login')) return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Sign in - Claude</title><main><button>Continue with email</button></main>' });
   return route.fulfill({ contentType: 'text/html', body: fixture });
 });
@@ -700,6 +710,67 @@ await check('collect this exercise after the chat moved on: the new exercise ope
   await page.waitForFunction(() => [...document.querySelector('#claude-java-ide-host').shadowRoot.querySelectorAll('.file-list:not(.refs) .file-name')].some((e) => /Circle\.java/.test(e.textContent)), null, { timeout: 5000 });
   const back = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
   assert(back.some((f) => f.endsWith('Shape.java')) && !back.some((f) => f.endsWith('IntStack.java')), `shapes files: ${back}`);
+});
+
+await check("collect reads claude.ai's saved reply: a request shown as a pasted card, code only in files Claude made, and Load Claude's last reply after a reply with no code", async () => {
+  const toast = () => page.evaluate(() => document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.toast:not([hidden])')?.textContent ?? '');
+  const fence = '```';
+  const answer = (parts) => ({ uuid: 'a9', parent_message_uuid: 'h9', sender: 'assistant', content: parts, stop_reason: 'end_turn' });
+  const ask = async (parts) => {
+    const n = (await page.evaluate(() => window.__sent ?? [])).length;
+    await ws.locator('button', { hasText: 'Collect' }).first().click();
+    await page.waitForFunction((k) => (window.__sent ?? []).length > k, n, { timeout: 5000 });
+    const asked = (await page.evaluate(() => window.__sent)).pop();
+    savedChat['e2e-conv-1'] = {
+      uuid: 'e2e-conv-1',
+      current_leaf_message_uuid: 'a9',
+      chat_messages: [
+        // claude.ai turned the long request into a pasted-text attachment: the message has no text of its own
+        { uuid: 'h9', parent_message_uuid: '00000000-0000-4000-8000-000000000000', sender: 'human', content: [{ type: 'text', text: '' }], attachments: [{ file_name: 'paste.txt', extracted_content: asked }], created_at: new Date().toISOString() },
+        answer(parts),
+      ],
+    };
+    // the page draws the request as a card and the answer without any <pre> this extension recognises
+    await page.evaluate(() => {
+      const u = document.createElement('div');
+      u.setAttribute('data-testid', 'user-message');
+      u.textContent = 'PASTED 3 KB';
+      const m = document.createElement('div');
+      m.className = 'font-claude-response';
+      m.textContent = 'Here is everything.';
+      const bar = document.createElement('div');
+      bar.setAttribute('data-testid', 'message-actions');
+      m.append(bar);
+      document.querySelector('main').append(u, m);
+    });
+  };
+  // 1. Claude asks a question instead of giving code: nothing changes and the toast says why
+  const before = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
+  const reads = apiReads;
+  await ask([{ type: 'text', text: 'Which exercise do you mean, the shapes or the stack?' }]);
+  await page.waitForFunction(() => /has no code/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.toast:not([hidden])')?.textContent ?? ''), null, { timeout: 20000 });
+  assert(/Nothing in your workspace changed/.test(await toast()) && apiReads > reads, `${await toast()} (reads ${apiReads - reads})`);
+  assert(JSON.stringify((await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim())) === JSON.stringify(before), 'files changed');
+  // 2. the answer now holds the code (a file Claude made with a tool, the rest in the text): ▾ → Load Claude's last reply
+  savedChat['e2e-conv-1'].chat_messages[1] = answer([
+    { type: 'thinking', thinking: `${fence}java\npublic class Draft { }\n${fence}` },
+    { type: 'tool_use', name: 'create_file', input: { path: '/mnt/user-data/outputs/Square.java', file_text: 'public class Square implements Shape {\n    private final double s;\n    public Square(double s) { this.s = s; }\n    public double area() { return s * s; }\n}' } },
+    { type: 'text', text: `${fence}java\n// Exercise: Shapes\n// File: Shape.java\npublic interface Shape {\n    double area();\n}\n${fence}\n\n${fence}java\n// File: Circle.java\npublic class Circle implements Shape {\n    private final double r;\n    public Circle(double r) { this.r = r; }\n    public double area() { return Math.PI * r * r; }\n}\n${fence}\n\n${fence}java\n// File: Main.java\npublic class Main {\n    public static void main(String[] args) {\n        System.out.println(new Square(3).area() + new Circle(1).area());\n    }\n}\n${fence}` },
+  ]);
+  await ws.getByRole('button', { name: 'More ways to collect' }).click();
+  assert(await ws.locator('.collect-menu .menu-item', { hasText: 'Copy Collect report' }).isVisible(), 'no report item after a failed Collect');
+  await ws.locator('.collect-menu .menu-item', { hasText: "Load Claude's last reply" }).click();
+  await page.waitForFunction(() => [...document.querySelector('#claude-java-ide-host').shadowRoot.querySelectorAll('.file-list:not(.refs) .file-name')].some((e) => /Square\.java/.test(e.textContent)), null, { timeout: 20000 });
+  await page.waitForFunction(() => /^(Compiled|Compilation failed)/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.chip')?.textContent ?? ''), null, { timeout: 30000 });
+  const chip = await ws.locator('.chip').first().innerText();
+  assert(/^Compiled/.test(chip), `compile: ${chip}`);
+  const files = (await ws.locator('.file-list:not(.refs) .file-name').allInnerTexts()).map((s) => s.trim());
+  assert(['Shape.java', 'Circle.java', 'Square.java', 'Main.java'].every((f) => files.some((x) => x.endsWith(f))) && !files.some((f) => /Draft/.test(f)), `files: ${files}`);
+  // 3. a fresh ⇣ Collect whose answer has the code loads by itself (no time limit, read from the saved chat)
+  await ask([{ type: 'text', text: `${fence}java\n// Exercise: Shapes\n// File: Square.java\npublic class Square implements Shape {\n    private final double s;\n    public Square(double s) { this.s = s; }\n    public double area() { return s * s * 1; }\n    public double side() { return s; }\n}\n${fence}` }]);
+  await page.waitForFunction(() => /side\(\)/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.cm-content')?.textContent ?? '') || /Collected/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.toast:not([hidden])')?.textContent ?? ''), null, { timeout: 20000 });
+  assert(/Collected/.test(await toast()), await toast());
+  delete savedChat['e2e-conv-1'];
 });
 
 await check('interview tab: start an LLD round, estimate capacity, add a pattern to the workspace', async () => {

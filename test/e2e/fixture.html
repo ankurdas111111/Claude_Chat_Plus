@@ -157,7 +157,8 @@ System.out.println(xs);</code></pre></div></div>
     if (location.pathname === '/new') history.pushState({}, '', '/chat/doubts-' + Math.random().toString(36).slice(2, 8));
     // Code-helper messages get a streamed reply (other tests do not expect new turns, so only these).
     const sent = window.__sent[window.__sent.length - 1];
-    if (sent.startsWith('[Code helper]')) streamReply(sent);
+    // __noDomReply: the page never draws the answer (a hidden tab claude.ai does not redraw); the saved chat has it.
+    if (sent.startsWith('[Code helper]') && !window.__noDomReply) streamReply(sent);
   });
   function streamReply(sent) {
     const main = document.querySelector('main');

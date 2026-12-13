@@ -7,7 +7,8 @@ import { h } from './dom.js';
 import { plainError } from '../prep/side-transport.js';
 import { askBackground } from './side-ask.js';
 
-const NO_REPLY_MS = 120000;
+const POLL_MS = 5000; // how often a waiting card asks the helper chat how its question is doing
+const MISSES = 6; // that many polls in a row without contact (30 s) = say so; no other time limit
 
 const CSS = `
 /* The workspace host is pointer-events: none (only its panels take clicks); these float above it. */
@@ -347,10 +348,33 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
       const key = replyKey(id);
       let done = false;
       let timer = null;
-      // A watchdog for progress, not a deadline: long answers keep it alive while they stream.
-      const arm = () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => finish('No reply for 2 minutes. Claude may be busy or the helper window was closed.'), NO_REPLY_MS);
+      let misses = 0;
+      const askedAt = Date.now();
+      // No deadline: the card waits as long as Claude takes, and asks the helper chat every few seconds how the
+      // question is doing (that also wakes a background tab the browser slows down). It says so only when the
+      // helper tab is closed or cannot be reached.
+      const pollOnce = async () => {
+        if (done) return;
+        let r;
+        try {
+          r = await chrome.runtime.sendMessage({ type: 'helper:poll', id, lesson, since: askedAt });
+        } catch {
+          r = null;
+        }
+        if (done) return;
+        const state = r?.state ?? 'unreachable';
+        if (state === 'gone') return finish('The code-helper chat tab was closed, so its answer cannot come back. Ask again to reopen it.');
+        misses = state === 'unreachable' || state === 'unknown' ? misses + 1 : 0;
+        if (misses >= MISSES) {
+          return finish(
+            state === 'unknown'
+              ? "The code-helper chat no longer has this question (its page reloaded). Show helper chat to see Claude's answer there, or ask again."
+              : "Can't reach the code-helper chat tab. Show helper chat to read the answer there.",
+          );
+        }
+        const min = Math.floor((Date.now() - askedAt) / 60000);
+        if (!answer.textContent) status.lastChild.textContent = `Claude is answering…${min ? ` (${min} min so far)` : ''}`;
+        timer = setTimeout(pollOnce, POLL_MS);
       };
       const stop = () => {
         done = true;
@@ -363,7 +387,6 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
         if (area !== 'local' || !changes[key]?.newValue) return;
         const r = changes[key].newValue;
         if (r.error) return finish(r.error);
-        arm();
         const html = mdToHtml(r.markdown ?? ''); // escaped by mdToHtml: only its own tags reach the DOM
         // A "Show code" fold opened while the answer streams stays open when the answer is redrawn.
         const open = [...answer.querySelectorAll('details.ia-fold')].map((d) => /** @type {HTMLDetailsElement} */ (d).open);
@@ -429,7 +452,7 @@ export function attachInlineAsk({ host, output, editor, file, language = 'java',
       if (!res?.ok) return finish(plainError(res?.error ?? 'Could not reach the code-helper chat.', 'code-helper chat'));
       if (done) return;
       status.lastChild.textContent = res.first ? 'Opened your code-helper chat in a background tab. Claude is answering…' : 'Claude is answering…';
-      arm();
+      timer = setTimeout(pollOnce, POLL_MS);
     }
     return card;
   }

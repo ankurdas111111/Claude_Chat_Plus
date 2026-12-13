@@ -1,6 +1,7 @@
 // claude.ai page adapter for the chat tools. Every selector the tools depend on lives here.
 import { conversationKey, isConversationPath } from './route.js';
 import { PALETTES } from './look.js';
+import { mentionsSnapshotRequest } from '../prep/collect.js';
 
 const USER_SEL = '[data-testid="user-message"]';
 const ASSISTANT_SEL = [
@@ -75,6 +76,56 @@ export function isStreaming() {
   const s = streamingSignals();
   return !s.finished && (s.attr > 0 || s.stop);
 }
+
+/** A finished answer's action bar (Copy, Retry) is on this turn. */
+export const hasActionBar = (el) => !!el.querySelector(ACTIONS_SEL);
+
+const LINE_NO = '.linenumber, .react-syntax-highlighter-line-number, [class*="line-number" i], [data-line-number]';
+
+/** Code blocks inside these turns, as shown: [{ text, language }]. Line-number gutters are left out. */
+export function codeBlocksIn(els) {
+  return els.flatMap((el) => [...el.querySelectorAll('pre')]).map((pre) => {
+    const code = pre.querySelector('code') ?? pre;
+    let node = code;
+    if (code.querySelector(LINE_NO)) {
+      node = /** @type {Element} */ (code.cloneNode(true));
+      node.querySelectorAll(LINE_NO).forEach((n) => n.remove());
+    }
+    const lang = [...code.classList, ...pre.classList].find((l) => l.startsWith('language-'))?.slice(9) ?? '';
+    return { text: (node.textContent ?? '').replace(/\s+$/, ''), language: lang };
+  });
+}
+
+/**
+ * The newest ⇣ Collect request on the page and Claude's turns after it: { replies: [el], finished } or null.
+ * requests: how many requests the page showed before this one was sent, so an older pair is never taken.
+ * assistants: how many answers the page showed then; used when the request does not read as one on the page.
+ */
+export function collectTurns({ requests = -1, assistants = -1 } = {}) {
+  const turns = listTurns();
+  let at = -1;
+  let count = 0;
+  turns.forEach((t, i) => {
+    if (t.role === 'user' && mentionsSnapshotRequest(t.el.textContent)) (at = i), (count += 1);
+  });
+  const anchored = count > requests;
+  if (!anchored) {
+    const first = turns.filter((t) => t.role === 'assistant')[assistants];
+    if (!first) return null;
+    at = turns.indexOf(first) - 1;
+  }
+  // Found by count only, after a message that does not read as the request: maybe a pasted-text card, maybe the
+  // request was never sent. The caller trusts it only when claude.ai's saved chat cannot settle it.
+  const before = turns[at];
+  const guessed = !anchored && before?.role === 'user' && !!before.el.textContent?.trim() && !mentionsSnapshotRequest(before.el.textContent);
+  const replies = [];
+  let j = at + 1;
+  for (; j < turns.length && turns[j].role === 'assistant'; j += 1) replies.push(turns[j].el);
+  return { replies, anchored, guessed, request: anchored ? (turns[at].el.textContent ?? '') : '', finished: replies.some(hasActionBar) || j < turns.length };
+}
+
+/** How many ⇣ Collect requests the page shows. */
+export const collectRequestCount = () => listTurns().filter((t) => t.role === 'user' && mentionsSnapshotRequest(t.el.textContent)).length;
 
 /** Headings inside an assistant turn, for the outline. */
 export function headings(el) {

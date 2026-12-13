@@ -11,7 +11,8 @@ import { quizSubmitted, recordRunResult, recordReview, applyAssessment, recordCo
 import { parseAssessment, quizPrompt } from "../prep/concepts.js";
 import { createJavaView, javaViewSheet } from "../tools/java-view.js";
 import { createDesignView } from "../tools/design-view.js";
-import { assistantTurns, isStreaming } from "../tools/page.js";
+import { assistantTurns, isStreaming, collectTurns, collectRequestCount, codeBlocksIn, streamingSignals, copyText } from "../tools/page.js";
+import { savedConversation } from "../tools/conversation-api.js";
 import { conversationKey, isConversationPath } from "../tools/route.js";
 import { lookWidthCss, lookCss, paletteDark, normalizeLook, codeFontStack, READING_FONTS } from "../tools/look.js";
 import { ensureFonts } from "../tools/fonts.js";
@@ -19,7 +20,7 @@ import { syncWidth, widthStateNow } from "../tools/width.js";
 import { attachInlineAsk } from "../tools/inline-ask.js";
 import { explainCompileError, explainRuntimeError } from "../prep/java-errors.js";
 import { copyFor } from "../prep/browser-copy.js";
-import { mergeFromChat, applySnapshot, snapshotPrompt, groupByExercise, pickExercise, matchSaved, placeCurrent } from "../prep/collect.js";
+import { mergeFromChat, applySnapshot, snapshotPrompt, groupByExercise, pickExercise, matchSaved, placeCurrent, collectExchange, javaTypeCount, masteryText, collectProblem, snapshotScope } from "../prep/collect.js";
 import { planBackups, addReference } from "../prep/collect-backup.js";
 import { LEARNING_KEY_PATTERN, isLearningKey, mergeLearningData, learningCount, validLearningValue, BACKUP_VERSION } from "../prep/backup.js";
   function m(i, e = {}, ...t) {
@@ -28591,12 +28592,16 @@ ${qe(s)}
             "aria-label": "More ways to collect",
             "aria-haspopup": "menu",
             "aria-expanded": "false",
-            onClick: (o) => this.toggleMenu(e, o),
-          }, "▾");
+            onClick: (o) => ((r.hidden = !this.ctx.collectReport()), this.toggleMenu(e, o)),
+          }, "▾"),
+          r = n("Copy Collect report", "What ⇣ Collect saw when it could not load a reply (no code or chat text), to send with a bug report", () => this.ctx.copyCollectReport());
         (e.append(
           n("This exercise", "What you are building now, all of it so far, with your own classes where they fit; if the chat moved on, it opens as its own exercise", () => this.ctx.requestSnapshot("current")),
           n("All exercises, kept separate", "Every exercise in this chat, each saved as its own exercise with its own Main", () => this.ctx.requestSnapshot("all")),
+          n("Load Claude's last reply", "No new message: loads Claude's answer to your last ⇣ Collect again, e.g. after Continue or once the code is in the chat", () => this.ctx.loadLastSnapshot()),
+          r,
         ),
+          (r.hidden = !0),
           (this.collectMenu = e),
           (e.cxToggle = t));
         return m(
@@ -33742,6 +33747,9 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           importBlock: (t, n) => e.importBlock(t, n),
           collectFromChat: (t) => e.collectFromChat(t),
           requestSnapshot: (t) => e.requestSnapshot(t),
+          loadLastSnapshot: () => e.loadLastSnapshot(),
+          collectReport: () => e.collectReport(),
+          copyCollectReport: () => e.copyCollectReport(),
           importFiles: (t) => e.importFiles(t),
           mistakes: () => e.views.review.mistakes,
           projectKey: () => e.key,
@@ -33852,8 +33860,10 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
         ((e.pendingSnapshot = {
           at: Date.now(),
           assistants: assistantTurns().length,
+          requests: collectRequestCount(),
           scope,
         }),
+          (this.snapshotSeen = null),
           this.changed("snapshot"),
           await this.saveNow(!1),
           this.watchSnapshot());
@@ -33861,11 +33871,32 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           what = scope === "all" ? "every exercise. Each one is saved as its own exercise" : "the full code of what you are working on now. It loads here and compiles";
         this.toast(
           t
-            ? `Asked Claude for ${what} when the answer finishes.`
+            ? `Asked Claude for ${what} when the answer finishes (no time limit: it waits for Claude).`
             : "The request is in Claude's message box: press Send. The code loads here when Claude answers.",
           "ok",
           7e3,
         );
+      }
+      // ▾ → Load Claude's last reply: read Claude's answer to the newest ⇣ Collect again, without a new message.
+      async loadLastSnapshot() {
+        let e = this.project;
+        if (!e) return;
+        if (e.pendingSnapshot) return this.toast("Still waiting for Claude's answer to ⇣ Collect: it loads by itself when Claude finishes.", "ok", 7e3);
+        if (isStreaming()) return this.toast("Claude is still writing. Try again when the answer has finished.", "warn", 7e3);
+        let c = collectTurns({ requests: -1, assistants: assistantTurns().length - 1 }),
+          got = await this.readCollectReply(null, c, 6e4);
+        if (got.wait) return this.collectFailed(got.note || "No answer to a ⇣ Collect request was found in this chat", got, c);
+        await this.loadCollected(e, got, got.scope ?? snapshotScope(c?.request) ?? "current", c);
+      }
+      collectReport() {
+        return this.lastCollectReport ?? null;
+      }
+      async copyCollectReport() {
+        let r = this.lastCollectReport;
+        if (!r) return this.toast("Nothing to report yet: the report is made when ⇣ Collect cannot load a reply.", "ok", 6e3);
+        (await copyText(JSON.stringify(r, null, 2)))
+          ? this.toast("Collect report copied (no code or chat text in it). Paste it to whoever is fixing this.", "ok", 7e3)
+          : this.toast("Couldn't copy the report.", "warn", 6e3);
       }
       // Re-check a pending ⇣ Collect every second: the end of an answer may add no node to the page.
       watchSnapshot() {
@@ -33875,50 +33906,127 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
               this.project?.pendingSnapshot && this.loadedConversation === ji() && this.applyPendingSnapshot();
             }, 1e3)));
       }
+      // No time limit: a pending ⇣ Collect waits until Claude has answered (⇣ Collect again asks anew).
       async applyPendingSnapshot() {
         let e = this.project,
           t = e?.pendingSnapshot;
-        if (!t) return;
-        if (Date.now() - t.at > 15 * 6e4) {
-          ((e.pendingSnapshot = null),
-            (this.snapshotSeen = null),
-            this.changed("snapshot"),
-            this.toast("Claude's full code did not arrive within 15 minutes. Press \u21E3 Collect to ask again.", "warn", 9e3));
-          return;
-        }
+        if (!t || this.snapshotBusy) return;
         this.watchSnapshot();
-        if (isStreaming()) return this.setStatus("Waiting for Claude to finish the full code\u2026");
-        let n = assistantTurns();
-        if (n.length <= t.assistants) return this.setStatus("Waiting for Claude's full code\u2026");
-        // Read the reply's own code blocks: Mi() drops blocks whose text appeared earlier in the chat,
-        // and an unchanged class repeated in the full-code reply must still be loaded.
-        let s = n[t.assistants].el,
-          len = (s.textContent ?? "").length;
-        // Apply only a finished reply: its text unchanged for 1.5 s (a pause mid-answer is not the end).
-        if (this.snapshotSeen?.el !== s || this.snapshotSeen.len !== len) {
-          this.snapshotSeen = { el: s, len, at: Date.now() };
-          return this.setStatus("Waiting for Claude to finish the full code\u2026");
+        if (isStreaming()) return this.setStatus("Waiting for Claude to finish the full code…");
+        let c = collectTurns({ requests: t.requests ?? 1 / 0, assistants: t.assistants }),
+          els = c?.replies ?? [],
+          len = els.reduce((a, r) => a + (r.textContent ?? "").length, 0),
+          seen = this.snapshotSeen;
+        // The answer on the page must be still for a while before it is read: 1.5 s once its action bar shows,
+        // 4 s without one (a pause mid-answer is not the end). Nothing on the page yet: claude.ai's saved chat is
+        // read every 8 s, in case the page draws the request or answer in a way not recognised here.
+        if (!seen || seen.el !== els[0] || seen.len !== len) {
+          this.snapshotSeen = { el: els[0], len, at: Date.now(), read: 0 };
+          return this.setStatus("Waiting for Claude's full code…");
         }
-        if (Date.now() - this.snapshotSeen.at < 1500) return;
-        (clearTimeout(this.snapshotTimer), (this.snapshotSeen = null));
-        let r = [...s.querySelectorAll("pre code")].map((a) => ({
-            text: (a.textContent ?? "").replace(/\s+$/, ""),
-            language: [...a.classList].find((l) => l.startsWith("language-"))?.slice(9) ?? "",
-          }));
-        let scope = t.scope ?? "current";
-        if (((e.pendingSnapshot = null), !r.length)) {
-          (this.changed("snapshot"), this.toast("Claude's reply had no code blocks. Press \u21E3 Collect to ask again.", "warn", 7e3));
-          return;
+        let now = Date.now(),
+          quiet = now - seen.at;
+        if (quiet < (els.length ? (c.finished ? 1500 : 4e3) : 8e3) || now - seen.read < 8e3) return;
+        seen.read = now;
+        this.snapshotBusy = !0;
+        let got;
+        try {
+          got = await this.readCollectReply(t, c, quiet);
+        } finally {
+          this.snapshotBusy = !1;
         }
+        if (e !== this.project || e.pendingSnapshot !== t) return;
+        if (got.never) {
+          // Claude cannot answer a request that never reached the chat (Send was not pressed): stop waiting, say so.
+          ((e.pendingSnapshot = null), (this.snapshotSeen = null), clearTimeout(this.snapshotTimer), this.changed("snapshot"), this.setStatus(""));
+          return this.toast("The ⇣ Collect request never reached this chat (Send was not pressed?), so nothing is waiting for it any more. Press ⇣ Collect to ask again.", "warn", 12e3);
+        }
+        if (got.wait) return this.setStatus("Waiting for Claude's full code…");
+        // A reply without Java classes may still be growing (tool steps, a long pause): read it again while it
+        // changes, and report only once it has surely finished.
+        if (!javaTypeCount(got.blocks) && !c?.finished && quiet < (got.source === "saved" ? 2e4 : 6e4)) return;
+        ((e.pendingSnapshot = null), (this.snapshotSeen = null), clearTimeout(this.snapshotTimer), this.changed("snapshot"));
+        await this.loadCollected(e, got, t.scope ?? got.scope ?? "current", c);
+      }
+      // Claude's answer to the newest ⇣ Collect request: from claude.ai's saved chat when it can be read (exactly what
+      // Claude wrote: its code blocks and any files it made with tools), else from the page.
+      // t = the pending request (null: any request). Returns { blocks, scope, text, truncated, source, note } or
+      // { wait: true, note } while the answer is not there yet.
+      async readCollectReply(t, c, quiet = 0) {
+        let note = "",
+          saved = null;
+        try {
+          let s = await savedConversation();
+          if (s) {
+            let x = collectExchange(s.conv),
+              // only a request sent after this Collect started (claude.ai's clock corrected, 2 min of slack)
+              fresh = !!x && (!t || !x.at || x.at - s.skew >= t.at - 12e4);
+            saved = { read: !0, request: fresh, replyMessages: fresh ? x.reply.length : 0, parts: fresh ? x.reply.flatMap((m) => (Array.isArray(m.content) ? m.content : []).map((p) => p?.type ?? "?")) : [] };
+            this.lastSaved = saved;
+            if (fresh && x.reply.length) return { blocks: x.blocks, scope: x.scope, text: x.text, truncated: x.truncated, source: "saved", saved };
+            // The request is saved but not the answer yet; the page's finished answer is used if it never arrives.
+            if (fresh && !(c?.anchored && c.finished && quiet >= 2e4)) return { wait: !0, saved };
+            // The saved chat has no new request: it was not sent, or the page shows it in a way that is matched there.
+            if (!fresh && !(c?.anchored && c.replies.length))
+              return { wait: !0, saved, never: !!t && Date.now() - t.at > 30 * 6e4, note: "Claude's saved chat has no ⇣ Collect request yet" };
+            note = fresh ? "used the page: claude.ai had not saved the answer" : "used the page: claude.ai's saved chat did not show this request";
+          }
+        } catch (err) {
+          note = `claude.ai's saved chat could not be read (${err?.message ?? err})`;
+          saved = { read: !1, error: String(err?.message ?? err).slice(0, 120) };
+        }
+        if (!c?.replies.length || (c.guessed && quiet < 3e4)) return { wait: !0, note, saved };
+        return {
+          blocks: codeBlocksIn(c.replies),
+          scope: snapshotScope(c.request),
+          text: c.replies.map((r) => r.textContent ?? "").join("\n"),
+          truncated: !1,
+          source: "page",
+          note,
+          saved,
+        };
+      }
+      // Load a read reply, or say plainly why nothing could be loaded.
+      async loadCollected(e, got, scope, c) {
+        let problem = collectProblem(got.blocks, got);
+        if (problem) return this.collectFailed(problem, got, c);
+        this.lastCollectReport = null;
         // Switching exercise while this runs would merge it into the other one: the picker waits (openExercise).
         this.collecting = !0;
         try {
-          await this.applyCollected(e, s, r, scope);
+          await this.applyCollected(e, got.blocks, scope, got);
         } finally {
           this.collecting = !1;
         }
       }
-      async applyCollected(e, s, r, scope) {
+      collectFailed(problem, got, c) {
+        let sig = streamingSignals();
+        // What was seen, without any code or chat text, so the cause can be found from it.
+        this.lastCollectReport = {
+          version: chrome.runtime.getManifest?.().version ?? "",
+          at: new Date().toISOString(),
+          problem,
+          source: got.source ?? "none",
+          note: got.note ?? "",
+          route: location.pathname.split("/")[1] ?? "",
+          page: {
+            requestFound: !!c?.anchored,
+            replyTurns: c?.replies.length ?? 0,
+            finished: !!c?.finished,
+            codeBlocks: c ? codeBlocksIn(c.replies).map((b) => ({ language: b.language || "none", lines: b.text.split("\n").length, javaTypes: javaTypeCount([b]) })) : [],
+            streaming: sig,
+          },
+          saved: got.saved ?? this.lastSaved ?? null,
+          blocks: (got.blocks ?? []).map((b) => ({ language: b.language || "none", lines: b.text.split("\n").length, javaTypes: javaTypeCount([b]) })),
+        };
+        this.setStatus("⇣ Collect: nothing loaded", "warn");
+        this.toast(
+          `${problem}. Nothing in your workspace changed. When the code is in the chat, press ▾ → Load Claude's last reply (no new message), or ⇣ Collect to ask again.`,
+          "warn",
+          15e3,
+        );
+      }
+      async applyCollected(e, r, scope, info = {}) {
         let blocks = r.map((a) => ({ text: a.text, language: a.language })),
           groups = scope === "all" ? groupByExercise(blocks) : [],
           mine = groups.length ? pickExercise(groups, { title: e.meta?.title ?? "", files: e.files }) : -1,
@@ -33927,10 +34035,13 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           place = scope === "all" ? null : placeCurrent(blocks, { title: e.meta?.title ?? "", files: e.files });
         mine !== -1 && ((blocks = groups[mine].blocks), e.meta.title || (e.meta.title = groups[mine].title));
         place?.here && place.title && !e.meta.title && (e.meta.title = place.title);
-        let xm = [...s.querySelectorAll("pre code")].find((a) => /language-(mastery|json)/.test(a.className) || /"level"\s*:/.test(a.textContent ?? "")),
-          xa = xm ? parseAssessment(xm.textContent) : [],
+        let xm = masteryText(r),
+          xa = xm ? parseAssessment(xm) : [],
           xr = xa.length ? await applyAssessment(xa) : null,
-          xt = xr ? `Topics rated: ${xr.strong} strong, ${xr.ok} ok, ${xr.weak} weak (see the Java and LLD tabs)` : "",
+          xt = [
+            xr ? `Topics rated: ${xr.strong} strong, ${xr.ok} ok, ${xr.weak} weak (see the Java and LLD tabs)` : "",
+            info.truncated ? "Claude's reply was cut off: press Continue in the chat, then ▾ → Load Claude's last reply" : "",
+          ].filter(Boolean).join(" \xB7 "),
           xs = others ? `${others} ${mine === -1 ? "" : "other "}exercise${others === 1 ? "" : "s"} saved separately (pick one under the title)` : scope === "all" && !groups.length ? "Claude did not name the exercises, so everything loaded here" : "";
         if (groups.length && mine === -1) {
           // None of Claude's exercises is the one open here: it is left exactly as it was.

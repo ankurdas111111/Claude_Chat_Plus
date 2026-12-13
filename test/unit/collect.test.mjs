@@ -238,3 +238,96 @@ test('placeCurrent: "this exercise" loads into the open one when it is the same 
   assert.equal(placeCurrent(cache, { title: 'Exercise 1', files: [{ name: 'Main.java', content: 'public class Main { }' }] }).here, true);
   assert.deepEqual(placeCurrent([java('public class LruCache { }')], open), { title: '', here: true });
 });
+
+import { markdownCodeBlocks, messageBlocks, collectExchange, collectProblem, javaTypeCount, masteryText, snapshotPrompt, snapshotScope, mentionsSnapshotRequest } from '../../src/prep/collect.js';
+
+const FENCE = '```';
+const ANSWER = [
+  '// Exercise: Shapes',
+  'Here you go.',
+  `${FENCE}java`,
+  '// File: Shape.java',
+  'public interface Shape { double area(); }',
+  FENCE,
+  '',
+  `  ${FENCE}java title=Circle.java`,
+  '  // File: Circle.java',
+  '  public class Circle implements Shape {',
+  '      public double area() { return 3; }',
+  '  }',
+  `  ${FENCE}`,
+  `${FENCE}mastery`,
+  '{"interfaces": {"level": "ok", "why": "x"}}',
+  FENCE,
+].join('\n');
+
+test('markdownCodeBlocks: fences with languages, indented fences, and a fence left open by a cut-off reply', () => {
+  const b = markdownCodeBlocks(ANSWER);
+  assert.deepEqual(b.map((x) => x.language), ['java', 'java', 'mastery']);
+  assert.match(b[1].text, /^\/\/ File: Circle\.java\npublic class Circle/);
+  assert.equal(javaTypeCount(b), 2);
+  assert.match(masteryText(b), /"level"/);
+  const cut = markdownCodeBlocks(`${FENCE}java\npublic class A { }\npublic class B {\n  int x;`);
+  assert.equal(cut.length, 1);
+  assert.equal(javaTypeCount(cut), 1); // A is complete, B was cut off
+});
+
+test('messageBlocks: thinking is skipped; files Claude made with tools count; the code in the text wins', () => {
+  const msg = {
+    sender: 'assistant',
+    content: [
+      { type: 'thinking', thinking: `${FENCE}java\npublic class Draft { }\n${FENCE}` },
+      { type: 'tool_use', name: 'create_file', input: { path: '/mnt/user-data/outputs/Stack.java', file_text: 'public class Stack { int n; }' } },
+      { type: 'tool_use', name: 'str_replace', input: { path: '/mnt/user-data/outputs/Stack.java', old_str: 'int n;', new_str: 'int n; void push() { n++; }' } },
+      { type: 'tool_use', name: 'bash_tool', input: { command: "cd /tmp && cat > Main.java << 'EOF'\npublic class Main {\n  public static void main(String[] a) { new Stack().push(); }\n}\nEOF\njavac *.java" } },
+      { type: 'tool_use', name: 'artifacts', input: { command: 'create', id: 'q', type: 'application/vnd.ant.code', language: 'java', title: 'Queue', content: 'class Queue { }' } },
+      { type: 'tool_result', content: [{ type: 'text', text: 'ok' }] },
+      { type: 'text', text: 'Done: Stack.java, Main.java.' },
+    ],
+  };
+  const b = messageBlocks(msg);
+  const names = b.flatMap((x) => (x.language === 'java' ? [x.text.match(/class (\w+)/)?.[1]] : []));
+  assert.deepEqual(names, ['Stack', 'Main', 'Queue']);
+  assert.match(b[0].text, /void push\(\)/); // the edit was applied
+  assert.ok(!b.some((x) => /Draft/.test(x.text)), 'code from thinking was taken');
+  // an inline artifact in older replies, and a reply that is plain text only
+  assert.equal(javaTypeCount(messageBlocks({ text: '<antArtifact identifier="a" type="application/vnd.ant.code" language="java" title="Main.java">public class Main { }</antArtifact>' })), 1);
+  assert.equal(messageBlocks({ content: [{ type: 'text', text: 'Which exercise do you mean?' }] }).length, 0);
+});
+
+test('collectExchange: the newest Collect request on the current branch, also when it was pasted as a card', () => {
+  const ask = snapshotPrompt();
+  const conv = {
+    current_leaf_message_uuid: 'a2',
+    chat_messages: [
+      { uuid: 'h1', parent_message_uuid: '00000000-0000-4000-8000-000000000000', sender: 'human', content: [{ type: 'text', text: ask }], created_at: '2026-12-13T10:00:00Z' },
+      { uuid: 'a1', parent_message_uuid: 'h1', sender: 'assistant', content: [{ type: 'text', text: `${FENCE}java\nclass Old { }\n${FENCE}` }] },
+      // the request again, as a pasted-text attachment with no text of its own
+      { uuid: 'h2', parent_message_uuid: 'a1', sender: 'human', content: [{ type: 'text', text: '' }], attachments: [{ file_name: 'paste.txt', extracted_content: ask }], created_at: '2026-12-13T11:00:00Z' },
+      { uuid: 'a2x', parent_message_uuid: 'h2', sender: 'assistant', content: [{ type: 'text', text: `${FENCE}java\nclass Retried { }\n${FENCE}` }] }, // another branch
+      { uuid: 'a2', parent_message_uuid: 'h2', sender: 'assistant', content: [{ type: 'text', text: ANSWER }], stop_reason: 'end_turn' },
+    ],
+  };
+  const x = collectExchange(conv);
+  assert.equal(x.scope, 'current');
+  assert.equal(x.at, Date.parse('2026-12-13T11:00:00Z'));
+  assert.equal(x.reply.length, 1);
+  assert.equal(javaTypeCount(x.blocks), 2);
+  assert.equal(x.truncated, false);
+  // the answer is not saved yet
+  conv.current_leaf_message_uuid = 'h2';
+  assert.deepEqual(collectExchange(conv).reply, []);
+  // a chat with no Collect request
+  assert.equal(collectExchange({ chat_messages: [{ uuid: 'z', sender: 'human', text: 'hello' }] }), null);
+  assert.equal(snapshotScope(snapshotPrompt({ scope: 'all' })), 'all');
+  assert.equal(snapshotScope('hello'), null);
+  assert.ok(mentionsSnapshotRequest(`Pasted text\n${ask.slice(0, 120)}`));
+});
+
+test('collectProblem: says plainly why a finished reply gave nothing to load', () => {
+  assert.equal(collectProblem(markdownCodeBlocks(ANSWER)), '');
+  assert.match(collectProblem([], { text: 'I created Main.java and Shape.java for you.' }), /named the Java files but did not write their code/);
+  assert.match(collectProblem([]), /no code/);
+  assert.match(collectProblem([{ text: '{"a": {"level": "ok"}}', language: 'mastery' }, { text: 'ls -la', language: 'bash' }]), /1 code block \(bash\) but no complete Java class/);
+  assert.match(collectProblem([{ text: 'public class A {', language: 'java' }], { truncated: true }), /cut off/);
+});
