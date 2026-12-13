@@ -134,6 +134,7 @@ Signed builds (rebuild with `node build.mjs --firefox --dev`, which must reprodu
 | 1.9.0 | — | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.9.0.xpi` | `9cec32fc24d271f4e5865e4617a38c6d09249892f8abc576ecea702e42e1449c` |
 | 1.9.1 | `v1.9.1-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.9.1.xpi` | `26898980ce0df395b6606fee281e38c004cbe3f6eef52abad694b8353bffe289` |
 | 1.9.2 | `v1.9.2-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.9.2.xpi` | `96183c351024f85047005e2c20c8ac31ed472ea720628151a5869249a01eb785` |
+| 1.9.3 | `v1.9.3-firefox` | `releases/firefox/{mac,windows}/claude-chat-plus-firefox-1.9.3.xpi` | `db9e4ef62a6559f62e793bd5706fde77eee6a2b0377dad98984f24be9f047924` |
 
 ## Keyboard
 
