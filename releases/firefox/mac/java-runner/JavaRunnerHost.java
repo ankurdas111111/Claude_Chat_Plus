@@ -18,6 +18,11 @@
 // native-messaging limit (later cases/tests are skipped once it is spent); the temporary folder is
 // deleted afterwards, also when the browser stops the runner mid-run.
 // Programs are NOT sandboxed: they run with your user's permissions, like code run in an IDE.
+//
+// C++ ("language":"cpp"): files must be plain names ending .cpp/.cc/.h/.hpp; "entry" lists the .cpp files to
+// compile (default: every .cpp/.cc). Built with the C++ compiler the installer found (-Dccp.cxx) or c++/clang++/g++
+// on PATH, -std=c++17 (or "std":"c++20"), with AddressSanitizer + UBSan where the toolchain has them. A fallback
+// <bits/stdc++.h> is on the include path (after the system one) for compilers that lack it (Apple clang).
 
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticCollector;
@@ -114,7 +119,14 @@ public class JavaRunnerHost {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         res.put("javacAvailable", compiler != null);
         res.put("actions", ACTIONS);
-        if (action.equals("ping")) return res;
+        res.put("languages", List.of("java", "cpp"));
+        if (action.equals("ping")) {
+            String cxx = Cpp.compiler();
+            res.put("cxx", cxx);
+            res.put("cxxVersion", cxx == null ? null : Cpp.version(cxx));
+            return res;
+        }
+        if ("cpp".equals(req.get("language"))) return Cpp.handle(req, res, action);
 
         if (compiler == null) {
             return fail(res, "This Java installation has no compiler (javac). Install a JDK 17+ and rerun the installer.");
@@ -303,6 +315,13 @@ public class JavaRunnerHost {
         ProcessBuilder pb = new ProcessBuilder(javaBin, "-ea", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-cp", classes.toString(), mainClass);
         pb.directory(classes.toFile());
         pb.environment().remove("JAVA_TOOL_OPTIONS"); // keep JVM banner noise out of program output
+        Map<String, Object> r = exec(pb, stdin, timeoutMs, maxChars);
+        r.put("mainClass", mainClass);
+        return r;
+    }
+
+    /** Starts `pb`, feeds `stdin`, kills it (and its children) at the timeout; exit code, both outputs, duration. */
+    static Map<String, Object> exec(ProcessBuilder pb, String stdin, long timeoutMs, int maxChars) throws Exception {
         long start = System.nanoTime();
         Process p = pb.start();
         running = p;
@@ -331,7 +350,6 @@ public class JavaRunnerHost {
         err.join(2000);
         running = null;
         Map<String, Object> r = new LinkedHashMap<>();
-        r.put("mainClass", mainClass);
         r.put("exitCode", finished ? p.exitValue() : null);
         r.put("timedOut", !finished);
         r.put("stdout", out.text());
@@ -386,6 +404,198 @@ public class JavaRunnerHost {
             synchronized (sb) {
                 return truncated ? sb + "\n[output truncated at " + max / 1024 + " KB]" : sb.toString();
             }
+        }
+    }
+
+    // ---------- C++ ----------
+
+    static final class Cpp {
+        static final Pattern FILE = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)*\\.(?:cpp|cc|cxx|h|hpp)");
+        static final Pattern SOURCE = Pattern.compile(".*\\.(?:cpp|cc|cxx)");
+        /** clang and gcc: "src/a.cpp:3:5: error: message". */
+        static final Pattern DIAG = Pattern.compile("^(.+?):(\\d+):(\\d+): (fatal error|error|warning): (.*)$", Pattern.MULTILINE);
+        static final List<String> STDS = List.of("c++17", "c++20");
+        static final String BITS = String.join("\n",
+                "// Fallback <bits/stdc++.h> for compilers without it (Apple clang). Found only after the system one.",
+                "#pragma once",
+                "#include <algorithm>", "#include <array>", "#include <bitset>", "#include <cassert>", "#include <cctype>",
+                "#include <chrono>", "#include <climits>", "#include <cmath>", "#include <complex>", "#include <cstdint>",
+                "#include <cstdio>", "#include <cstdlib>", "#include <cstring>", "#include <ctime>", "#include <deque>",
+                "#include <fstream>", "#include <functional>", "#include <iomanip>", "#include <iostream>", "#include <iterator>",
+                "#include <limits>", "#include <list>", "#include <map>", "#include <memory>", "#include <numeric>",
+                "#include <optional>", "#include <queue>", "#include <random>", "#include <set>", "#include <sstream>",
+                "#include <stack>", "#include <string>", "#include <string_view>", "#include <tuple>", "#include <unordered_map>",
+                "#include <unordered_set>", "#include <utility>", "#include <variant>", "#include <vector>",
+                "#if __cplusplus >= 202002L",
+                "#include <bit>", "#include <numbers>", "#include <ranges>", "#include <span>",
+                "#endif", "");
+
+        /** The compiler: -Dccp.cxx (set by the installer), $CXX, then c++ / clang++ / g++ on PATH. */
+        static String compiler() {
+            List<String> tries = new ArrayList<>();
+            String configured = System.getProperty("ccp.cxx", "");
+            if (!configured.isBlank()) tries.add(configured);
+            String env = System.getenv("CXX");
+            if (env != null && !env.isBlank()) tries.add(env);
+            String path = System.getenv("PATH");
+            List<String> dirs = new ArrayList<>(path == null ? List.of() : Arrays.asList(path.split(File.pathSeparator)));
+            if (!isWindows()) dirs.addAll(List.of("/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"));
+            for (String name : List.of("c++", "clang++", "g++")) {
+                for (String d : dirs) {
+                    if (d.isBlank()) continue;
+                    tries.add(Paths.get(d, isWindows() ? name + ".exe" : name).toString());
+                }
+            }
+            for (String t : tries) {
+                File f = new File(t);
+                if (f.isAbsolute() && f.isFile() && f.canExecute()) return f.getPath();
+            }
+            return null;
+        }
+
+        static String version(String cxx) {
+            try {
+                Map<String, Object> r = exec(new ProcessBuilder(cxx, "--version"), "", 5000, 2000);
+                String first = String.valueOf(r.get("stdout")).lines().findFirst().orElse("").trim();
+                return first.isEmpty() ? null : first;
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        static Map<String, Object> handle(Map<String, Object> req, Map<String, Object> res, String action) throws Exception {
+            if (!List.of("compile", "run", "cases").contains(action)) return fail(res, "C++ supports compile, run and cases, not " + action + ".");
+            String cxx = compiler();
+            if (cxx == null) {
+                return fail(res, isWindows()
+                        ? "No C++ compiler found. Install MSYS2 (pacman -S mingw-w64-ucrt-x86_64-gcc), add its bin folder to PATH, then rerun the installer."
+                        : "No C++ compiler found. On macOS run: xcode-select --install (Linux: install g++). Then rerun the installer.");
+            }
+            res.put("cxx", cxx);
+            List<Map<String, Object>> files = (List<Map<String, Object>>) req.getOrDefault("files", List.of());
+            if (files.isEmpty()) return fail(res, "No files to compile.");
+            if (files.size() > MAX_FILES) return fail(res, "Too many files (max " + MAX_FILES + ").");
+            String std = String.valueOf(req.getOrDefault("std", "c++17"));
+            if (!STDS.contains(std)) return fail(res, "Unsupported C++ standard: " + std);
+            boolean sanitize = !Boolean.FALSE.equals(req.get("sanitize")) && !isWindows();
+
+            Path dir = Files.createTempDirectory("ccp-cpp-");
+            workDir = dir;
+            try {
+                Path src = Files.createDirectories(dir.resolve("src"));
+                Path inc = Files.createDirectories(dir.resolve("include").resolve("bits"));
+                Files.writeString(inc.resolve("stdc++.h"), BITS, StandardCharsets.UTF_8);
+                int total = 0;
+                Set<String> names = new LinkedHashSet<>();
+                for (Map<String, Object> f : files) {
+                    String name = String.valueOf(f.get("name"));
+                    String content = String.valueOf(f.getOrDefault("content", ""));
+                    if (!FILE.matcher(name).matches()) return fail(res, "Invalid C++ file name: " + name + " (use names like Solution.cpp or util.h).");
+                    if (!names.add(name)) return fail(res, "Duplicate file: " + name);
+                    total += content.length();
+                    if (total > MAX_SOURCE_BYTES) return fail(res, "Source code too large (max 2 MB).");
+                    Files.writeString(src.resolve(name), content, StandardCharsets.UTF_8);
+                }
+                List<String> entry = new ArrayList<>();
+                Object requested = req.get("entry");
+                if (requested instanceof List<?> l && !l.isEmpty()) {
+                    for (Object e : l) {
+                        String n = String.valueOf(e);
+                        if (!names.contains(n) || !SOURCE.matcher(n).matches()) return fail(res, "Entry file not found or not a .cpp file: " + n);
+                        entry.add(n);
+                    }
+                } else {
+                    for (String n : names) if (SOURCE.matcher(n).matches()) entry.add(n);
+                }
+                if (entry.isEmpty()) return fail(res, "No .cpp file to compile.");
+
+                Path bin = dir.resolve(isWindows() ? "main.exe" : "main");
+                Map<String, Object> compile = compile(cxx, std, sanitize, src, dir.resolve("include"), entry, bin);
+                if (sanitize && !Boolean.TRUE.equals(compile.get("success")) && ((List<?>) compile.get("diagnostics")).isEmpty()) {
+                    // A toolchain without the sanitizer runtimes fails at link time: build again without them.
+                    sanitize = false;
+                    compile = compile(cxx, std, false, src, dir.resolve("include"), entry, bin);
+                }
+                compile.put("sanitized", sanitize);
+                res.put("compile", compile);
+                if (!Boolean.TRUE.equals(compile.get("success")) || action.equals("compile")) return res;
+
+                long timeout = timeoutOf(req);
+                if (action.equals("run")) {
+                    res.put("run", run(bin, String.valueOf(req.getOrDefault("stdin", "")), timeout, MAX_OUTPUT_CHARS));
+                    return res;
+                }
+                List<Object> cases = (List<Object>) req.getOrDefault("cases", List.of());
+                if (cases.size() > MAX_CASES) return fail(res, "Too many test cases (max " + MAX_CASES + ").");
+                List<Map<String, Object>> results = new ArrayList<>();
+                ReplyBudget budget = new ReplyBudget();
+                long started = System.nanoTime();
+                for (Object c : cases) {
+                    Map<String, Object> r;
+                    if ((System.nanoTime() - started) / 1_000_000 > MAX_CASES_TOTAL_MS) {
+                        r = skipped("Not run: the cases together took longer than " + MAX_CASES_TOTAL_MS / 1000 + " s.");
+                    } else if (budget.spent()) {
+                        r = skipped(ReplyBudget.SKIPPED);
+                    } else {
+                        Object in = c instanceof Map<?, ?> m ? m.get("stdin") : null;
+                        r = budget.fit(run(bin, in == null ? "" : String.valueOf(in), timeout, MAX_CASE_OUTPUT_CHARS));
+                    }
+                    results.add(r);
+                }
+                res.put("cases", results);
+                return res;
+            } finally {
+                deleteRecursively(dir);
+                workDir = null;
+            }
+        }
+
+        static Map<String, Object> compile(String cxx, String std, boolean sanitize, Path src, Path inc, List<String> entry, Path bin) throws Exception {
+            List<String> cmd = new ArrayList<>(List.of(cxx, "-std=" + std, "-g", "-O1", "-Wall", "-fdiagnostics-color=never", "-idirafter", inc.toString()));
+            if (sanitize) cmd.addAll(List.of("-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=undefined"));
+            cmd.add("-o");
+            cmd.add(bin.toString());
+            for (String e : entry) cmd.add(src.resolve(e).toString());
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.directory(src.toFile());
+            Map<String, Object> r = exec(pb, "", 60_000, MAX_OUTPUT_CHARS);
+            String out = String.valueOf(r.get("stderr")) + String.valueOf(r.get("stdout"));
+            String srcPrefix = src.toString() + File.separator;
+            String clean = out.replace(srcPrefix, "").replace(inc.toString() + File.separator, "");
+            List<Map<String, Object>> diagnostics = new ArrayList<>();
+            Matcher m = DIAG.matcher(clean);
+            while (m.find()) {
+                String file = Paths.get(m.group(1)).getFileName().toString();
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("file", file);
+                d.put("line", Long.parseLong(m.group(2)));
+                d.put("column", Long.parseLong(m.group(3)));
+                d.put("kind", m.group(4).equals("warning") ? "warning" : "error");
+                d.put("code", null);
+                d.put("message", m.group(5));
+                diagnostics.add(d);
+            }
+            Map<String, Object> result = new LinkedHashMap<>();
+            boolean ok = Integer.valueOf(0).equals(r.get("exitCode")) && Files.exists(bin);
+            result.put("success", ok);
+            result.put("diagnostics", diagnostics);
+            result.put("output", Boolean.TRUE.equals(r.get("timedOut")) ? "The compiler took longer than 60 s and was stopped." : clean);
+            result.put("durationMs", r.get("durationMs"));
+            return result;
+        }
+
+        static Map<String, Object> run(Path bin, String stdin, long timeoutMs, int maxChars) throws Exception {
+            ProcessBuilder pb = new ProcessBuilder(bin.toString());
+            pb.directory(bin.getParent().toFile());
+            Map<String, String> env = pb.environment();
+            env.put("ASAN_OPTIONS", "detect_leaks=0:color=never:abort_on_error=0");
+            env.put("UBSAN_OPTIONS", "print_stacktrace=1:color=never");
+            env.put("MallocNanoZone", "0"); // macOS: silences ASan's "nano zone abandoned" warning
+            Map<String, Object> r = exec(pb, stdin, timeoutMs, maxChars);
+            Object code = r.get("exitCode");
+            if (code instanceof Integer c && c > 128 && !isWindows()) r.put("signal", c - 128);
+            return r;
         }
     }
 
