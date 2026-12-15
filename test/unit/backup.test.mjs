@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isLearningKey, mergeLearning, mergeLearningData, learningCount, BACKUP_VERSION } from '../../src/prep/backup.js';
+import { isLearningKey, mergeLearning, mergeLearningData, learningCount, BACKUP_VERSION, LEARNING_KEY_PATTERN } from '../../src/prep/backup.js';
 
 test('learning keys are in, transient keys holding tab ids are out', () => {
   for (const k of ['ccpEvidence', 'ccpMarks', 'ccpActivity', 'ccpBadges', 'ccpQuizzes', 'ccpResults', 'ccpBookmarks', 'ccpPrompts', 'ccpKit', 'ccpRound', 'ccpRounds']) assert.ok(isLearningKey(k), k);
@@ -90,4 +90,30 @@ test('validLearningValue checks the shape per key', () => {
   assert.ok(!validLearningValue('ccpKit', 'x'));
   assert.ok(validLearningValue('ccpRounds', {}));
   assert.ok(!validLearningValue('ccpRounds', []));
+});
+
+test('notes: ccpNotes and ccpNoteImg:<id> keys are in a backup, lookalikes are not', () => {
+  assert.ok(isLearningKey('ccpNotes') && isLearningKey('ccpNoteImg:i1abc') && isLearningKey('ccpNoteImg:a_b-C9'));
+  for (const k of ['ccpNoteImg:', 'ccpNoteImg:a b', 'ccpNoteImg', 'ccpNotesX', 'xccpNoteImg:a']) assert.ok(!isLearningKey(k), k);
+  assert.ok(LEARNING_KEY_PATTERN.test('ccpNoteImg:i1abc') && LEARNING_KEY_PATTERN.test('ccpNotes') && !LEARNING_KEY_PATTERN.test('ccpNoteImg:a/b'));
+  assert.ok(validLearningValue('ccpNotes', {}) && !validLearningValue('ccpNotes', []));
+  assert.ok(validLearningValue('ccpNoteImg:i1', 'data:image/png;base64,AAAA') && !validLearningValue('ccpNoteImg:i1', { a: 1 }) && !validLearningValue('ccpNoteImg:i1', 'data:text/html;base64,AAAA'));
+  assert.equal(learningCount({ ccpNotes: {}, 'ccpNoteImg:a': 'x', 'ccpNoteImg:b': 'y', ccpMarks: {} }), 2, 'images are not counted as learning entries');
+});
+
+test('notes merge by id, the newest updatedAt wins; images are kept by key', () => {
+  const n = (id, title, updatedAt) => ({ id, chatKey: '', title, md: '', images: [], createdAt: 1, updatedAt });
+  const out = mergeLearning('ccpNotes', { a: n('a', 'mine', 50), b: n('b', 'only here', 5) }, { a: n('a', 'theirs', 40), c: n('c', 'only in backup', 9), b: n('b', 'newer', 6) });
+  assert.deepEqual(Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.title])), { a: 'mine', b: 'newer', c: 'only in backup' });
+  assert.equal(mergeLearning('ccpNoteImg:i1', 'data:image/png;base64,AAAA', 'data:image/png;base64,BBBB'), 'data:image/png;base64,AAAA');
+  assert.equal(mergeLearning('ccpNoteImg:i1', undefined, 'data:image/png;base64,BBBB'), 'data:image/png;base64,BBBB');
+  const all = mergeLearningData({ ccpNotes: { a: n('a', 'x', 1) } }, { ccpNotes: { a: n('a', 'y', 2) }, 'ccpNoteImg:i1': 'data:image/png;base64,AAAA' });
+  assert.equal(all.ccpNotes.a.title, 'y');
+  assert.equal(all['ccpNoteImg:i1'], 'data:image/png;base64,AAAA');
+
+  assert.ok(!('md' in all.ccpNotes.a), 'a merged index holds no text');
+  assert.ok(isLearningKey('ccpNote:a') && LEARNING_KEY_PATTERN.test('ccpNote:a') && !isLearningKey('ccpNote:'));
+  const t = mergeLearningData({ 'ccpNote:a': { md: 'mine', updatedAt: 9 } }, { 'ccpNote:a': { md: 'theirs', updatedAt: 4 }, 'ccpNote:b': { md: 'only in backup', updatedAt: 1 } });
+  assert.deepEqual([t['ccpNote:a'].md, t['ccpNote:b'].md], ['mine', 'only in backup']);
+  assert.equal(learningCount({ ccpNotes: {}, 'ccpNote:a': { md: '' } }), 1, 'note texts are not counted separately');
 });

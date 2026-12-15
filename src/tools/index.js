@@ -25,6 +25,7 @@ import { RERENDER_KEYS } from './java-view.js';
 import { BACKUP_KEYS } from '../prep/backup.js';
 import { studyNotesMarkdown, ankiCsv } from '../prep/study.js';
 import { startHelperTab, isHelperTab } from './helper-tab.js';
+import { NotesView, downloadAllNotes } from './notes-view.js';
 
 const BOOKMARKS_KEY = 'ccpBookmarks';
 const MAX_BOOKMARKS = BACKUP_KEYS[BOOKMARKS_KEY].cap; // the backup merge keeps the same number
@@ -40,6 +41,7 @@ const TAB_KEYS = {
   outline: [BOOKMARKS_KEY],
   prompts: [PROMPTS_KEY],
   bookmarks: [BOOKMARKS_KEY],
+  notes: [], // the Notes view is told about storage changes itself: a redraw would drop the caret while typing
   export: [],
 };
 /** <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> */
@@ -47,7 +49,7 @@ const kbd = (...keys) => keys.flatMap((x, i) => (i ? ['+', h('kbd', {}, x)] : [h
 
 const SHORTCUTS = [
   ['Alt+Shift+P', 'find any action or saved prompt'],
-  ['Alt+Shift+O', 'chat tools: plan, concepts, outline, saved, export'],
+  ['Alt+Shift+O', 'chat tools: plan, concepts, outline, notes, saved, export'],
   ['Alt+Shift+L', 'study plan'],
   ['Alt+Shift+W', 'open or close the code workspace'],
   ['Alt+Shift+D', 'switch between the lesson and its doubts chat'],
@@ -106,6 +108,7 @@ class Tools {
     this.planState = {};
     /** @type {HTMLElement | null} */
     this.floatToast = null;
+    this.notesView = new NotesView({ toast: (text, tone, float, action) => this.toast(text, tone, float, action) });
     this.floatTimer = 0;
     this.toastTimer = 0;
     this.enabled = true;
@@ -147,7 +150,8 @@ class Tools {
       if (changes[PROMPTS_KEY]) this.prompts = normalizePrompts(changes[PROMPTS_KEY].newValue);
       if (changes[BOOKMARKS_KEY]) this.bookmarks = /** @type {any[]} */ (changes[BOOKMARKS_KEY].newValue ?? []);
       if (changes.ccpDoubtLinks) this.doubts.refreshRole();
-      if (!this.panel.hidden && (TAB_KEYS[this.tab] ?? []).some((k) => changes[k])) this.render({ keepScroll: true });
+      const notesRedraw = this.notesView.onStorage(changes);
+      if (!this.panel.hidden && (notesRedraw && this.tab === 'notes' ? true : (TAB_KEYS[this.tab] ?? []).some((k) => changes[k]))) this.render({ keepScroll: true });
     });
     let timer = null;
     this.observer = new MutationObserver((records) => {
@@ -229,6 +233,7 @@ class Tools {
       ['Interview kit', '', () => this.open('interview')],
       ['Outline: search this chat', '', () => this.open('outline')],
       ['Saved messages and passages', '', () => this.open('bookmarks')],
+      ['Notes', '', () => this.open('notes')],
       ['Export this chat', '', () => this.open('export')],
       ['Bigger text', 'Alt+Shift+=', () => this.nudgeSize(1)],
       ['Smaller text', 'Alt+Shift+-', () => this.nudgeSize(-1)],
@@ -281,7 +286,7 @@ class Tools {
     root.adoptedStyleSheets = [sheet];
     for (const t of ['keydown', 'keypress', 'keyup']) this.host.addEventListener(t, (e) => e.stopPropagation());
 
-    this.fab = h('button', { class: 'fab', type: 'button', title: 'Chat tools: study plan, concepts, interview, outline, prompts, saved, export (Alt+Shift+O; plan: Alt+Shift+L)', 'aria-label': 'Chat tools', 'aria-expanded': 'false', onClick: () => this.toggle() }, '☰');
+    this.fab = h('button', { class: 'fab', type: 'button', title: 'Chat tools: study plan, concepts, interview, outline, prompts, notes, saved, export (Alt+Shift+O; plan: Alt+Shift+L)', 'aria-label': 'Chat tools', 'aria-expanded': 'false', onClick: () => this.toggle() }, '☰');
     this.tabButtons = [
       ['plan', 'Plan'],
       ['concepts', 'Concepts'],
@@ -289,6 +294,7 @@ class Tools {
       ['outline', 'Outline'],
       ['prompts', 'Prompts'],
       ['bookmarks', 'Saved'],
+      ['notes', 'Notes'],
       ['export', 'Export'],
     ].map(([id, label]) => h('button', { class: 'tab', type: 'button', role: 'tab', id: `ccp-tab-${id}`, 'aria-controls': 'ccp-panel', 'data-tab': id, onClick: () => this.openTab(id) }, label));
     this.body = h('div', { class: 'body', role: 'tabpanel', id: 'ccp-panel', tabindex: '-1' });
@@ -521,6 +527,8 @@ class Tools {
       b.setAttribute('aria-selected', String(on));
     }
     rovingTabs(this.tabButtons[0].parentElement);
+    // On a narrow screen the strip scrolls: keep the open tab in view.
+    this.tabButtons.find((b) => b.dataset.tab === this.tab)?.scrollIntoView?.({ inline: 'center', block: 'nearest' });
     this.body.setAttribute('aria-labelledby', `ccp-tab-${this.tab}`);
     const scroll = keepScroll ? this.body.querySelector('.scroll')?.scrollTop : 0;
     // The control that had focus is found again in the rebuilt view (chips, grade buttons, stars, selects…),
@@ -533,7 +541,7 @@ class Tools {
       if (!restoreFocus(focused, this.body)) /** @type {HTMLElement | null} */ (this.body.querySelector('[data-autofocus]') ?? (this.focusOnRender ? this.body.querySelector('input, button, select, [tabindex="0"]') : null))?.focus();
       this.focusOnRender = false;
       // Typing code needs room: the panel widens while a drill is on screen.
-      this.panel.classList.toggle('wide', this.tab === 'plan' && this.planState.section === 'drills' && !!this.planState.drill);
+      this.panel.classList.toggle('wide', this.tab === 'notes' || (this.tab === 'plan' && this.planState.section === 'drills' && !!this.planState.drill));
     };
     const asyncView = {
       plan: () =>
@@ -569,6 +577,7 @@ class Tools {
           this.interviewState,
           () => this.render({ keepScroll: true }),
         ),
+      notes: () => this.notesView.render(),
       concepts: () =>
         renderConcepts(
           {
@@ -1177,6 +1186,7 @@ class Tools {
           download('claude-chat-plus-anki.csv', ankiCsv({ passages, mistakes: await store.get('mistakes', []) }), 'text/csv');
           this.toast('Downloading Anki cards.');
         }),
+        study('All notes .docx', 'Every note from the Notes tab, oldest first, as one Word document with its pictures.', () => downloadAllNotes((text, tone) => this.toast(text, tone), () => this.notesView.flush())),
       ),
     );
   }

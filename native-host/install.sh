@@ -69,12 +69,28 @@ if [[ -n "$VERSION" && "$VERSION" -lt 17 ]]; then
 fi
 echo "Using JDK: $JAVA"
 
+# Optional C++ compiler for C++ practice (Java works without it). The browser starts the runner with a
+# short PATH, so the absolute path is recorded in the launcher.
+CXX_BIN=""
+for c in "${CXX:-}" c++ clang++ g++; do
+  [[ -z "$c" ]] && continue
+  p="$(command -v "$c" || true)"
+  if [[ -n "$p" ]] && "$p" --version >/dev/null 2>&1; then CXX_BIN="$p"; break; fi
+done
+CXX_ARG=""
+if [[ -n "$CXX_BIN" ]]; then
+  CXX_ARG="\"-Dccp.cxx=$CXX_BIN\" "
+  echo "Using C++ compiler: $CXX_BIN"
+else
+  echo "No C++ compiler found (optional, for C++ practice). macOS: xcode-select --install. Linux: install g++. Then run this again."
+fi
+
 mkdir -p "$DEST"
 cp "$SOURCE_DIR/JavaRunnerHost.java" "$DEST/"
 "$JAVAC" -encoding UTF-8 -d "$DEST" "$DEST/JavaRunnerHost.java"
 cat > "$DEST/run-host.sh" <<LAUNCH
 #!/usr/bin/env bash
-exec "$JAVA" -cp "$DEST" JavaRunnerHost
+exec "$JAVA" ${CXX_ARG}-cp "$DEST" JavaRunnerHost
 LAUNCH
 chmod +x "$DEST/run-host.sh"
 

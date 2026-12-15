@@ -195,8 +195,9 @@ export function isDarkPage() {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
 }
 
-export function download(name, text, type = 'text/markdown') {
-  const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
+/** Save a file: text (UTF-8) or bytes (a .docx); the charset is added for text only. */
+export function download(name, data, type = 'text/markdown') {
+  const url = URL.createObjectURL(new Blob([data], { type: typeof data === 'string' ? `${type};charset=utf-8` : type }));
   const a = Object.assign(document.createElement('a'), { href: url, download: name });
   document.body.append(a);
   a.click();

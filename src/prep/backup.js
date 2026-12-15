@@ -1,11 +1,18 @@
 // Backup / restore helpers for the learning history (ccp* storage keys). Pure (test/unit/backup.test.mjs).
 import { mergePlan } from './plan.js';
 import { mergeDrills } from './drills.js';
+import { NOTES_KEY, NOTE_IMG_PREFIX, NOTE_BODY_PREFIX, isNoteImgKey, isNoteBodyKey, isNoteBody, isImageDataUrl, mergeNotes, mergeNoteBody, notesIndex } from './notes.js';
 //
 // What a backup holds besides exercises and mistakes: evidence, concept marks, XP activity, badges, quiz
 // history and results, bookmarks, saved prompts, the interview kit and rounds. NOT the transient keys that
 // hold tab ids or one-off state (ccpHelperReply:*, ccpPendingQuiz, ccpSeenMsgs, ccpToolsTab, ccpJump,
 // ccpHelperLinks, ccpDoubtLinks): restoring them on another browser would point at tabs that do not exist.
+//
+// Notes: ccpNotes (the index), one ccpNote:<id> per note's text and one ccpNoteImg:<id> per pasted image, so a
+// restore is complete. SIZE: images are data URLs of up to 1600px (about 100 KB to 1 MB each), so a notebook with
+// many screenshots makes a backup file of tens of MB. The per-note keys are not in BACKUP_KEYS; isLearningKey and
+// LEARNING_KEY_PATTERN accept them by prefix. A merge keeps the stored image when both sides have one (an image id
+// never changes); a note and its text each keep the newer updatedAt.
 
 export const BACKUP_VERSION = 2;
 
@@ -28,11 +35,12 @@ export const BACKUP_KEYS = {
   ccpRounds: { cap: 20 }, // per problem
   ccpPlan: {}, // the Plan tab: topic states + graded sessions (prep/plan.js)
   ccpDrills: {}, // syntax drills: per-drill schedule, attempt log, skeleton rounds (prep/drills.js)
+  [NOTES_KEY]: {}, // the Notes tab: { [id]: note } (prep/notes.js)
 };
 
-export const LEARNING_KEY_PATTERN = new RegExp(`^(?:${Object.keys(BACKUP_KEYS).join('|')})$`);
+export const LEARNING_KEY_PATTERN = new RegExp(`^(?:${Object.keys(BACKUP_KEYS).join('|')}|(?:${NOTE_IMG_PREFIX}|${NOTE_BODY_PREFIX})[A-Za-z0-9_-]{1,64})$`);
 
-export const isLearningKey = (key) => Object.hasOwn(BACKUP_KEYS, key);
+export const isLearningKey = (key) => Object.hasOwn(BACKUP_KEYS, key) || isNoteImgKey(key) || isNoteBodyKey(key);
 
 const isObj = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
 const at = (x) => (x && typeof x.at === 'number' ? x.at : 0);
@@ -73,6 +81,8 @@ export function mergeLearning(key, current, incoming) {
   if (current === undefined || current === null) return incoming;
   if (incoming === undefined || incoming === null) return current;
   if (!validLearningValue(key, current) || !validLearningValue(key, incoming)) return incoming;
+  if (isNoteImgKey(key)) return current; // same id, same picture
+  if (isNoteBodyKey(key)) return mergeNoteBody(current, incoming);
   const cap = BACKUP_KEYS[key]?.cap ?? 0;
   switch (key) {
     case 'ccpEvidence':
@@ -108,6 +118,8 @@ export function mergeLearning(key, current, incoming) {
       return mergePlan(current, incoming);
     case 'ccpDrills':
       return mergeDrills(current, incoming);
+    case NOTES_KEY:
+      return notesIndex(mergeNotes(current, incoming)); // by id, the newest updatedAt wins
     default:
       return incoming;
   }
@@ -139,10 +151,12 @@ export function mergeLearningData(currentAll, incoming) {
 
 /** A value of the right shape for its key (a hand-edited or damaged file must not poison storage). */
 export function validLearningValue(key, value) {
+  if (isNoteImgKey(key)) return isImageDataUrl(value);
+  if (isNoteBodyKey(key)) return isNoteBody(value);
   return BACKUP_KEYS[key]?.list ? Array.isArray(value) : isObj(value);
 }
 
 /** Number of learning entries in a backup, for the import dialog. */
 export function learningCount(data) {
-  return Object.keys(data ?? {}).filter(isLearningKey).length;
+  return Object.keys(data ?? {}).filter((k) => isLearningKey(k) && !isNoteImgKey(k) && !isNoteBodyKey(k)).length;
 }

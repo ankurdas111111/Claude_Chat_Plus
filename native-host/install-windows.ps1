@@ -26,9 +26,15 @@ Copy-Item (Join-Path $source 'JavaRunnerHost.java') $dest -Force
 & $javac -encoding UTF-8 -d $dest (Join-Path $dest 'JavaRunnerHost.java')
 if ($LASTEXITCODE -ne 0) { Write-Host 'Compiling the runner failed.' -ForegroundColor Red; exit 1 }
 
+# Optional C++ compiler (MinGW g++ or clang++ on PATH) for C++ practice; Java works without it.
+$cxx = $null
+foreach ($name in @('g++', 'clang++')) { $c = Get-Command $name -ErrorAction SilentlyContinue; if ($c -and -not $cxx) { $cxx = $c.Source } }
+if ($cxx) { Write-Host "Using C++ compiler: $cxx" } else { Write-Host 'No C++ compiler found (optional, for C++ practice): install MSYS2 + mingw-w64 gcc, add it to PATH, run this again.' -ForegroundColor Yellow }
+$cxxProp = if ($cxx) { " `"-Dccp.cxx=$cxx`"" } else { '' }
+
 # 3. Launcher Chrome starts (absolute java path, so PATH changes later don't break it).
 $launcher = Join-Path $dest 'run-host.bat'
-[IO.File]::WriteAllText($launcher, "@echo off`r`n`"$java`" -cp `"%~dp0.`" JavaRunnerHost`r`n")
+[IO.File]::WriteAllText($launcher, "@echo off`r`n`"$java`"$cxxProp -cp `"%~dp0.`" JavaRunnerHost`r`n")
 
 # 4. Host manifest (written without a BOM) and registry entries.
 $manifestPath = Join-Path $dest "$hostName.json"

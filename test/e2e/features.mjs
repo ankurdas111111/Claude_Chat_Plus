@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readZip } from '../unit/zip-reader.mjs';
 
 const require = createRequire((process.env.NODE_PATH ?? '.') + '/');
 const { chromium } = require('playwright');
@@ -1240,6 +1241,124 @@ await check('popup: Quick look lists what changed incl. width, Undo restores; Re
   assert(p.palette === 'graphite' && p.fontSize === 18 && p.lineWidth === 1000, `undo after reset: ${JSON.stringify(p)}`);
   await pop.close();
   await sw.evaluate(async (b) => chrome.storage.local.set({ chatPrefs: b }), baseline);
+});
+
+await check('notes: paste HTML and a screenshot, autosave survives a reload, .docx downloads, delete has Undo', async () => {
+  await sw.evaluate(async () => chrome.storage.local.remove(['ccpNotes', 'ccpToolsTab', ...Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith('ccpNote'))]));
+  await page.goto(LESSON);
+  await page.waitForTimeout(1500);
+  await page.keyboard.press('Alt+Shift+O');
+  const tools = page.locator('#ccp-tools-host');
+  await tools.getByRole('tab', { name: 'Notes' }).click();
+  const title = tools.getByRole('textbox', { name: 'Note title' });
+  const text = tools.getByRole('textbox', { name: 'Note text' });
+  await text.waitFor({ timeout: 4000 });
+  assert((await title.inputValue()) === 'Sum of N numbers', `title: ${await title.inputValue()}`);
+  assert((await text.getAttribute('placeholder')).startsWith('Paste text or a screenshot'), 'placeholder');
+  await page.waitForTimeout(900);
+  assert(!(await sw.evaluate(async () => (await chrome.storage.local.get('ccpNotes')).ccpNotes)), 'a note was created on visit');
+  // HTML from a Claude reply becomes Markdown; nothing from the clipboard HTML is put into the page.
+  await text.click();
+  await text.evaluate((ta) => {
+    const dt = new DataTransfer();
+    dt.setData('text/html', '<h2>Heap</h2><p>A <strong>min-heap</strong> keeps the smallest first.</p><ul><li>push</li><li>pop</li></ul><pre><code class="language-java">int x = 1;</code></pre>');
+    dt.setData('text/plain', 'Heap A min-heap keeps the smallest first. push pop int x = 1;');
+    ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true, composed: true }));
+  });
+  const md = await text.inputValue();
+  assert(/## Heap/.test(md) && /\*\*min-heap\*\*/.test(md) && /^- push/m.test(md) && /```java\nint x = 1;\n```/.test(md), md);
+  // A picture: a 2400x1200 PNG is stored at most 1600 px wide.
+  await text.evaluate(async (ta) => {
+    const c = document.createElement('canvas');
+    c.width = 2400;
+    c.height = 1200;
+    const g = c.getContext('2d');
+    g.fillStyle = '#336699';
+    g.fillRect(0, 0, 2400, 1200);
+    g.fillStyle = '#fff';
+    g.fillRect(100, 100, 800, 300);
+    const blob = await new Promise((ok) => {
+      c.toBlob(ok, 'image/png');
+    });
+    const dt = new DataTransfer();
+    dt.items.add(new File([blob], 'image.png', { type: 'image/png' }));
+    ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true, composed: true }));
+  });
+  await page.waitForFunction(() => document.querySelector('#ccp-tools-host')?.shadowRoot?.querySelector('textarea.n-ta')?.value.includes('ccp-img:'), null, { timeout: 8000 });
+  await tools.locator('.n-thumb-img').waitFor({ timeout: 4000 });
+  await page.waitForFunction(() => document.querySelector('#ccp-tools-host')?.shadowRoot?.querySelector('.n-thumb-img')?.naturalWidth > 0, null, { timeout: 4000 });
+  await page.waitForTimeout(900);
+  const stored = await sw.evaluate(async () => {
+    const all = await chrome.storage.local.get(null);
+    const key = Object.keys(all).find((k) => k.startsWith('ccpNoteImg:'));
+    return { key, url: key ? all[key].slice(0, 30) : '', notes: all.ccpNotes };
+  });
+  assert(stored.key && stored.url.startsWith('data:image/'), `no image key: ${JSON.stringify(stored).slice(0, 200)}`);
+  const ids = Object.keys(stored.notes ?? {});
+  assert(ids.length === 1 && !('md' in stored.notes[ids[0]]), `the notes list should hold no text: ${JSON.stringify(stored.notes).slice(0, 200)}`);
+  const body = await sw.evaluate(async (k) => (await chrome.storage.local.get(k))[k], `ccpNote:${ids[0]}`);
+  assert(/## Heap/.test(body?.md ?? ''), `note text key: ${JSON.stringify(body).slice(0, 120)}`);
+  const w = await sw.evaluate(async (k) => {
+    const url = (await chrome.storage.local.get(k))[k];
+    const bmp = await createImageBitmap(await (await fetch(url)).blob());
+    return bmp.width;
+  }, stored.key);
+  assert(w <= 1600 && w > 1000, `stored width ${w}`);
+  assert(/Saved \d\d:\d\d/.test(await tools.locator('.n-status').innerText()), 'status after save');
+  // Type, then reload at once: the pagehide flush keeps the last words.
+  await text.evaluate((ta) => {
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  });
+  await page.keyboard.type('\n\nlast words');
+  await page.reload();
+  await page.waitForTimeout(1800);
+  await page.keyboard.press('Alt+Shift+O');
+  await tools.getByRole('tab', { name: 'Notes' }).click();
+  await text.waitFor({ timeout: 4000 });
+  const after = await text.inputValue();
+  assert(/last words/.test(after) && /## Heap/.test(after) && /ccp-img:/.test(after), `after reload: ${after.slice(-120)}`);
+  await page.waitForFunction(() => document.querySelector('#ccp-tools-host')?.shadowRoot?.querySelector('.n-thumb-img')?.naturalWidth > 0, null, { timeout: 4000 });
+  // Read view: the same Markdown drawn as headings, lists, code and the picture.
+  await tools.getByRole('button', { name: 'Read', exact: true }).click();
+  assert(await tools.locator('.n-md h4', { hasText: 'Heap' }).count(), 'read view heading');
+  assert((await tools.locator('.n-md ul li').count()) === 2 && (await tools.locator('.n-md pre.code').count()) === 1, 'read view list or code');
+  await tools.getByRole('button', { name: 'Write', exact: true }).click();
+  // Keyboard: the picker opens with Enter and Escape closes it without closing the panel.
+  await tools.getByRole('button', { name: /^Notes \(1\)/ }).focus();
+  await page.keyboard.press('Enter');
+  assert(await tools.getByRole('searchbox', { name: 'Search notes' }).isVisible(), 'picker did not open');
+  assert((await tools.locator('.n-item').count()) === 1, 'picker rows');
+  await page.keyboard.press('Escape');
+  assert(!(await tools.getByRole('searchbox', { name: 'Search notes' }).isVisible()) && (await tools.getByRole('textbox', { name: 'Note text' }).isVisible()), 'Escape closed more than the picker');
+  // Downloads: this note, all notes (Notes footer and Export tab).
+  const unzip = async (dl) => Object.fromEntries(readZip(new Uint8Array(fs.readFileSync(await dl.path()))).map((f) => [f.name, new TextDecoder().decode(f.data.subarray(0, 400000))]));
+  const [one] = await Promise.all([page.waitForEvent('download'), tools.getByRole('button', { name: 'Download this note .docx' }).click()]);
+  assert(/\.docx$/.test(one.suggestedFilename()), one.suggestedFilename());
+  const parts = await unzip(one);
+  assert(/w:val="Heading1"/.test(parts['word/document.xml']) && /<w:drawing>/.test(parts['word/document.xml']) && /last words/.test(parts['word/document.xml']), `document.xml: ${parts['word/document.xml'].slice(-600)}`);
+  assert(Object.keys(parts).some((n) => /^word\/media\/image1\.(png|jpeg)$/.test(n)), Object.keys(parts).join());
+  const [all] = await Promise.all([page.waitForEvent('download'), tools.getByRole('button', { name: 'Download all notes .docx' }).click()]);
+  assert((await all.suggestedFilename()) === 'learning-notes.docx' && /w:val="Title"/.test((await unzip(all))['word/document.xml']), 'all notes file');
+  await tools.getByRole('tab', { name: 'Export' }).click();
+  const [viaExport] = await Promise.all([page.waitForEvent('download'), tools.getByRole('button', { name: 'All notes .docx' }).click()]);
+  assert(viaExport.suggestedFilename() === 'learning-notes.docx', 'export tab row');
+  // Delete asks in the panel (no browser dialog), Undo brings the note and its picture back.
+  await tools.getByRole('tab', { name: 'Notes' }).click();
+  await text.waitFor();
+  page.once('dialog', () => assert(false, 'a browser dialog opened'));
+  await tools.getByRole('button', { name: 'Delete', exact: true }).click();
+  await tools.getByText('Delete this note and its pictures?').waitFor();
+  await tools.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.waitForTimeout(500);
+  assert(!(await sw.evaluate(async () => Object.keys(await chrome.storage.local.get(null)).some((k) => k.startsWith('ccpNoteImg:')))), 'image left after delete');
+  assert(!Object.keys((await sw.evaluate(async () => (await chrome.storage.local.get('ccpNotes')).ccpNotes)) ?? {}).length, 'note left after delete');
+  assert(!(await sw.evaluate(async () => Object.keys(await chrome.storage.local.get(null)).some((k) => k.startsWith('ccpNote:')))), 'note text left after delete');
+  await tools.getByRole('button', { name: 'Undo' }).click();
+  await page.waitForTimeout(600);
+  assert(/last words/.test(await text.inputValue()), 'undo did not bring the text back');
+  assert(await sw.evaluate(async () => Object.keys(await chrome.storage.local.get(null)).some((k) => k.startsWith('ccpNoteImg:'))), 'undo did not bring the picture back');
+  await page.keyboard.press('Escape');
 });
 
 await check('no page errors', async () => assert(!errors.length, errors.join('\n')));
