@@ -30235,7 +30235,7 @@ ${this.contextFor(e.file, e.line)}`
     return (
       document.querySelectorAll("pre code").forEach((t) => {
         if (xb(t) || t.closest("[data-ccp-hidden]") || skip.some((el) => el.contains(t))) return;
-        if (/\blanguage-(mastery|scorecard|drills)\b/.test(t.className)) return;
+        if (/\blanguage-(mastery|scorecard|drills|dsa-problem|dsa-review)\b/.test(t.className)) return;
         let n = (t.textContent ?? "").replace(/\s+$/, "");
         // claude.ai draws the newest reply first, before its request and before language classes: know a Collect reply by its text.
         if (/^\s*\/\/ Exercise: /.test(n) || /^\s*\{\s*"[\w-]+"\s*:\s*\{\s*"level"\s*:/.test(n)) return;
@@ -32370,6 +32370,7 @@ ${n}`;
       ["datastructure", "Data structure choice"],
       ["concurrency", "Concurrency / transactions"],
       ["tradeoff", "Missed trade-off"],
+      ["dsa", "DSA / C++ practice"],
       ["other", "Other"],
     ],
     Rk = Object.fromEntries(Ws),
@@ -36609,6 +36610,8 @@ ${u}
         send: aa,
         findComposer: Ms,
         runner: cd,
+        // The workspace's code editor (CodeMirror), for the C++ practice screen.
+        createEditor: (o) => Ig(o),
         get workspace() {
           return i;
         },

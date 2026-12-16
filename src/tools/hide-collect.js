@@ -1,6 +1,7 @@
 // ⇣ Collect leaves a request + a full-code reply in the lesson. claude.ai cannot delete single messages,
 // so hide that pair from view and leave a one-line marker (Show / Hide). Claude still has it in context.
 import { isSnapshotRequest } from '../prep/collect.js';
+import { isTestsRequest } from '../prep/dsa.js';
 import { h } from './dom.js';
 
 const HIDDEN = 'data-ccp-hidden';
@@ -33,6 +34,17 @@ const LABELS = {
   loading: '⇣ Claude finished. Loading the code into the workspace…',
   done: '⇣ Collect request and Claude\'s full code (hidden)',
 };
+// The C++ practice panel's "Get test cases" exchange: hidden the same way.
+const TEST_LABELS = {
+  asked: '⇣ Test cases asked. Waiting for Claude to start…',
+  writing: '⇣ Claude is writing the test cases…',
+  loading: '⇣ Claude finished. Loading the tests into C++ practice…',
+  done: '⇣ Test cases for C++ practice (hidden)',
+};
+const KINDS = [
+  { match: isSnapshotRequest, labels: LABELS, count: true },
+  { match: isTestsRequest, labels: TEST_LABELS, count: false },
+];
 let css = null;
 
 /** Code lines Claude has written so far in a reply (its code blocks only). */
@@ -46,7 +58,7 @@ export function stageOf({ newest, hasReply, live, streaming, pending }) {
   return pending ? 'loading' : 'done';
 }
 
-function marker() {
+function marker(labels) {
   /** @type {HTMLElement & { rows?: Iterable<Element>, update?: (stage: Stage, lines: number) => void, stage?: Stage }} */
   const host = document.createElement(MARK);
   const root = host.attachShadow({ mode: 'open' });
@@ -80,7 +92,7 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }`);
   const box = h('div', { class: 'm' }, dot, text, count, btn);
   root.append(box);
   host.update = (stage, lines) => {
-    if (host.stage !== stage) text.textContent = LABELS[stage];
+    if (host.stage !== stage) text.textContent = labels[stage];
     host.stage = stage;
     box.classList.toggle('busy', stage !== 'done');
     count.textContent = stage === 'writing' && lines ? `${lines} line${lines === 1 ? '' : 's'} so far` : '';
@@ -92,31 +104,35 @@ export const isHidden = (el) => !!el.closest(`[${HIDDEN}]`);
 
 /**
  * Run after every page update. turns: listTurns() output (page order); pending: the workspace still waits for the
- * newest Collect. Returns true while that Collect is still in progress (the caller re-runs this to move the stage on).
+ * newest Collect; testsPending: C++ practice waits for its test cases. Returns true while either is still in
+ * progress (the caller re-runs this to move the stage on).
  */
-export function hideCollectTurns(turns, streaming, pending = false) {
+export function hideCollectTurns(turns, streaming, pending = false, testsPending = false) {
   let busy = false;
-  const asks = turns.map((t, i) => (t.role === 'user' && isSnapshotRequest(t.el.textContent) ? i : -1)).filter((i) => i >= 0);
-  const newestAsk = asks[asks.length - 1];
-  for (const i of asks) {
-    const t = turns[i];
-    const reply = turns[i + 1]?.role === 'assistant' ? turns[i + 1] : null;
-    // Only the newest reply can still be streaming; older Collect markers always read "collected".
-    const live = streaming && !!reply && i + 1 === turns.length - 1;
-    const newest = i === newestAsk && i >= turns.length - 2;
-    const stage = stageOf({ newest, hasReply: !!reply, live, streaming, pending });
-    busy ||= stage !== 'done';
-    const rows = [rowOf(t.el, turns), ...(reply ? [rowOf(reply.el, turns)] : [])];
-    if (rows.some((r) => shown.has(r))) continue;
-    ensureStyle();
-    for (const r of rows) if (!r.hasAttribute(HIDDEN)) r.setAttribute(HIDDEN, '');
-    let m = /** @type {any} */ (rows[0].previousElementSibling);
-    if (m?.tagName?.toLowerCase() !== MARK) {
-      m = marker();
-      rows[0].before(m);
+  for (const kind of KINDS) {
+    const asks = turns.map((t, i) => (t.role === 'user' && kind.match(t.el.textContent) ? i : -1)).filter((i) => i >= 0);
+    const newestAsk = asks[asks.length - 1];
+    const waiting = kind.match === isTestsRequest ? testsPending : pending;
+    for (const i of asks) {
+      const t = turns[i];
+      const reply = turns[i + 1]?.role === 'assistant' ? turns[i + 1] : null;
+      // Only the newest reply can still be streaming; older markers always read "done".
+      const live = streaming && !!reply && i + 1 === turns.length - 1;
+      const newest = i === newestAsk && i >= turns.length - 2;
+      const stage = stageOf({ newest, hasReply: !!reply, live, streaming, pending: waiting });
+      busy ||= stage !== 'done';
+      const rows = [rowOf(t.el, turns), ...(reply ? [rowOf(reply.el, turns)] : [])];
+      if (rows.some((r) => shown.has(r))) continue;
+      ensureStyle();
+      for (const r of rows) if (!r.hasAttribute(HIDDEN)) r.setAttribute(HIDDEN, '');
+      let m = /** @type {any} */ (rows[0].previousElementSibling);
+      if (m?.tagName?.toLowerCase() !== MARK) {
+        m = marker(kind.labels);
+        rows[0].before(m);
+      }
+      m.update?.(stage, live && kind.count ? codeLines(reply?.el) : 0);
+      m.rows = rows; // the reply row appears after the marker: Show must reveal it too
     }
-    m.update?.(stage, live ? codeLines(reply?.el) : 0);
-    m.rows = rows; // the reply row appears after the marker: Show must reveal it too
   }
   return busy;
 }

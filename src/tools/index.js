@@ -21,6 +21,7 @@ import { explainPrompt } from '../prep/concepts.js';
 import { restoreResults } from './results.js';
 import { renderInterview } from './interview-view.js';
 import { hideCollectTurns, isHidden } from './hide-collect.js';
+import { DsaPractice } from './dsa-view.js';
 import { RERENDER_KEYS } from './java-view.js';
 import { BACKUP_KEYS } from '../prep/backup.js';
 import { studyNotesMarkdown, ankiCsv } from '../prep/study.js';
@@ -68,6 +69,7 @@ const SHORTCUTS = [
   ['Alt+Shift+1…8', 'open a tools tab: Plan, Concepts, Interview, Outline, Prompts, Saved, Notes, Export'],
   ['Alt+Shift+L', 'study plan'],
   ['Alt+Shift+W', 'open or close the code workspace'],
+  ['Alt+Shift+C', 'C++ practice: a problem, your C++ code, tests, submit to Claude'],
   ['Alt+Shift+D', 'switch between the lesson and its doubts chat'],
   ['Alt+Shift+A', 'reach the popup for selected text'],
   ['Alt+Shift+=', 'bigger text (- smaller)'],
@@ -183,10 +185,13 @@ class Tools {
         lastHide = now;
         this.hideCollect();
       }
-      // claude.ai redraws for seconds while a chat loads: run at least every 1.5 s instead of waiting for quiet.
+      // claude.ai keeps redrawing (its sidebar about every second) and a background window slows timers down: run
+      // at least every 1.5 s, and never push back a run that is already due, or it can wait forever.
       first ||= now;
+      if (timer && now - first >= 1500) return;
       clearTimeout(timer);
       timer = setTimeout(() => {
+        timer = null;
         first = 0;
         this.onPageChange();
       }, Math.max(0, Math.min(400, first + 1500 - now)));
@@ -199,6 +204,8 @@ class Tools {
       setInterval(() => (extensionAlive() ? this.syncShift() : this.retire()), 1000),
       // A Collect in progress moves on (Claude finished, code loaded) without touching the page: refresh its marker.
       setInterval(() => this.collectBusy && this.enabled && isChatPage() && this.hideCollect(), 1000),
+      // A C++ problem or review being written: check each second whether it has finished.
+      setInterval(() => this.dsa.state.pending && this.enabled && isChatPage() && this.dsa.scan().catch(() => {}), 1000),
       // The system-design round guide shows elapsed minutes: refresh it while it is on screen.
       setInterval(() => !this.panel.hidden && this.tab === 'interview' && this.interviewState.section === 'hld' && this.render({ keepScroll: true }), 30000),
     ];
@@ -274,6 +281,7 @@ class Tools {
     return [
       ['Study plan: today', 'Alt+Shift+L', plan('today')],
       ['Open code workspace', 'Alt+Shift+W', () => this.openWorkspace()],
+      ['C++ practice (LeetCode-style)', 'Alt+Shift+C', () => this.dsa.open(), 'dsa, leetcode, cpp, problem, submit'],
       ['Chat tools panel', 'Alt+Shift+O', () => this.open()],
       this.doubts.role ? [this.doubts.role === 'doubts' ? 'Back to the lesson' : 'Switch to the doubts chat', 'Alt+Shift+D', () => this.doubts.switchWindow()] : null,
       ['Syntax drills', '', plan('drills')],
@@ -353,6 +361,11 @@ class Tools {
     this.palette = h('div', { class: 'palette-wrap', hidden: true, onClick: (e) => e.target === this.palette && this.closePalette() });
     root.append(this.fab, this.panel, this.palette, this.live, this.liveAlert);
     this.doubts = new Doubts(root, this.api, (t, tone) => this.toast(t, tone, true), { save: (quote, node) => this.savePassage(quote, node) });
+    this.dsa = new DsaPractice(this.api, {
+      toast: (text, tone, float, action) => this.toast(text, tone, float, action),
+      openReview: () => this.openWorkspace('review'),
+      askDoubt: (d) => this.doubts.ask(d),
+    });
     chrome.runtime.onMessage.addListener((msg) => {
       if (msg?.type === 'doubt:switch-key') this.doubts.switchWindow();
     });
@@ -405,7 +418,7 @@ class Tools {
   /** Step aside while the code workspace is open (its panel owns the right edge). */
   syncShift() {
     const panel = this.api.workspace?.panel;
-    this.host.toggleAttribute('data-shift', !!panel && !panel.hidden);
+    this.host.toggleAttribute('data-shift', (!!panel && !panel.hidden) || !!this.dsa?.isOpen);
     applyDock(this.host);
     this.placePanel();
   }
@@ -442,6 +455,7 @@ class Tools {
     }
     this.sync();
     if (this.enabled && isChatPage()) this.hideCollect();
+    if (this.enabled && isChatPage()) this.dsa.scan().catch((e) => console.warn('[Claude Chat Plus] Reading C++ practice blocks failed:', e));
     if (this.enabled && isChatPage()) markDrillBlocks(isStreaming(), (text) => this.addDrillsFrom([text]));
     if (this.enabled && isChatPage()) this.learnFromPage().catch((e) => console.warn('[Claude Chat Plus] Reading the chat for learning records failed:', e));
     if (!this.panel.hidden && (this.tab === 'outline' || this.tab === 'export')) this.render({ keepScroll: true });
@@ -450,7 +464,7 @@ class Tools {
   /** Hide ⇣ Collect pairs and show which stage the newest one is in. */
   hideCollect() {
     const pending = !!this.api.workspace?.project?.pendingSnapshot;
-    this.collectBusy = hideCollectTurns(listTurns(), isStreaming(), pending);
+    this.collectBusy = hideCollectTurns(listTurns(), isStreaming(), pending, this.dsa?.state.pending?.kind === 'tests');
   }
 
   /** Once Claude has finished writing: read quiz grading, note lesson topics, count doubts typed in the doubts chat. */
@@ -506,6 +520,7 @@ class Tools {
       BracketLeft: () => this.nudgeWidth(-1),
       BracketRight: () => this.nudgeWidth(1),
       KeyL: () => (!this.panel.hidden && this.tab === 'plan' ? this.close() : (store.set('ccpToolsTab', 'plan'), this.open('plan'))),
+      KeyC: () => this.dsa.toggle(),
       ...Object.fromEntries(TABS.map(([id], i) => [`Digit${i + 1}`, () => this.goTab(id)])),
     }[e.code];
     if (!action) return;
