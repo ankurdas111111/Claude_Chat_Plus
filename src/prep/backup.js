@@ -2,6 +2,7 @@
 import { mergePlan } from './plan.js';
 import { mergeDrills } from './drills.js';
 import { mergeDsa } from './dsa.js';
+import { mergeBoards } from './board.js';
 import { NOTES_KEY, NOTE_IMG_PREFIX, NOTE_BODY_PREFIX, isNoteImgKey, isNoteBodyKey, isNoteBody, isImageDataUrl, mergeNotes, mergeNoteBody, notesIndex } from './notes.js';
 //
 // What a backup holds besides exercises and mistakes: evidence, concept marks, XP activity, badges, quiz
@@ -38,6 +39,8 @@ export const BACKUP_KEYS = {
   ccpDrills: {}, // syntax drills: per-drill schedule, attempt log, skeleton rounds (prep/drills.js)
   [NOTES_KEY]: {}, // the Notes tab: { [id]: note } (prep/notes.js)
   ccpDsa: {}, // C++ practice: problems, your code, reviews (prep/dsa.js)
+  ccpBoards: {}, // HLD whiteboard pages (prep/board.js)
+  ccpSql: {}, // SQL practice: tasks, your queries and predictions, reviews (prep/sql.js; same shape)
 };
 
 export const LEARNING_KEY_PATTERN = new RegExp(`^(?:${Object.keys(BACKUP_KEYS).join('|')}|(?:${NOTE_IMG_PREFIX}|${NOTE_BODY_PREFIX})[A-Za-z0-9_-]{1,64})$`);
@@ -123,7 +126,10 @@ export function mergeLearning(key, current, incoming) {
     case NOTES_KEY:
       return notesIndex(mergeNotes(current, incoming)); // by id, the newest updatedAt wins
     case 'ccpDsa':
+    case 'ccpSql':
       return mergeDsa(current, incoming);
+    case 'ccpBoards':
+      return mergeBoards(current, incoming);
     default:
       return incoming;
   }

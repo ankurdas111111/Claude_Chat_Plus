@@ -30227,6 +30227,13 @@ ${this.contextFor(e.file, e.line)}`
   function chatUndrawn() {
     return ji() !== "new" && !document.querySelector('[data-testid="user-message"]');
   }
+  function isJson(t) {
+    try {
+      return (JSON.parse(t), !0);
+    } catch {
+      return !1;
+    }
+  }
   function Mi() {
     let i = new Set(),
       e = [],
@@ -30235,10 +30242,12 @@ ${this.contextFor(e.file, e.line)}`
     return (
       document.querySelectorAll("pre code").forEach((t) => {
         if (xb(t) || t.closest("[data-ccp-hidden]") || skip.some((el) => el.contains(t))) return;
-        if (/\blanguage-(mastery|scorecard|drills|dsa-problem|dsa-review)\b/.test(t.className)) return;
+        if (/\blanguage-(mastery|scorecard|drills|dsa-problem|dsa-review|sql-task|sql-review)\b/.test(t.className)) return;
         let n = (t.textContent ?? "").replace(/\s+$/, "");
         // claude.ai draws the newest reply first, before its request and before language classes: know a Collect reply by its text.
         if (/^\s*\/\/ Exercise: /.test(n) || /^\s*\{\s*"[\w-]+"\s*:\s*\{\s*"level"\s*:/.test(n)) return;
+        // A JSON block (C++/SQL practice tests, reviews) is data for the extension, never an exercise.
+        if (/^\s*\{[\s\S]*\}\s*$/.test(n) && isJson(n)) return;
         if (n.trim().length < 2 || i.has(n)) return;
         i.add(n);
         let s = [...t.classList].find((l) => l.startsWith("language-")),
@@ -32202,6 +32211,8 @@ ${n}`;
       pushChat: !0,
       wrapLines: !0,
       autoCollect: !1,
+      track: "lld",
+      trackTabs: {},
     };
   function Xn(i) {
     let e = 2166136261;
@@ -32371,6 +32382,7 @@ ${n}`;
       ["concurrency", "Concurrency / transactions"],
       ["tradeoff", "Missed trade-off"],
       ["dsa", "DSA / C++ practice"],
+      ["sql", "SQL practice"],
       ["other", "Other"],
     ],
     Rk = Object.fromEntries(Ws),
@@ -33232,6 +33244,24 @@ code, pre, kbd { font-family: var(--mono); }
 .tabs { flex: none; display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .tab { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; cursor: pointer; padding: 8px 10px; font-size: 12.5px; color: var(--muted); border-bottom: 2px solid transparent; white-space: nowrap; }
 .tab:hover { color: var(--text); }
+/* track switch: one pill slides under the chosen track */
+.tracks { position: relative; flex: none; display: grid; grid-template-columns: repeat(4, 1fr); margin: 8px 12px 4px; padding: 3px; border-radius: 12px; background: var(--bg-input); border: 1px solid var(--border); }
+.track { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; border: 0; background: transparent; padding: 5px 4px; border-radius: 9px; cursor: pointer; color: var(--muted); min-width: 0; }
+.track:hover { color: var(--text); }
+.track-name { font-weight: 700; font-size: 12.5px; letter-spacing: .05em; }
+.track-sub { font-size: 10.5px; opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.track[aria-checked="true"] { color: var(--text); }
+.track[data-track="lld"][aria-checked="true"] .track-name { color: var(--accent-soft); }
+.track[data-track="dsa"][aria-checked="true"] .track-name { color: var(--ok); }
+.track[data-track="sql"][aria-checked="true"] .track-name { color: var(--ref-fg); }
+.track[data-track="hld"][aria-checked="true"] .track-name { color: var(--warn); }
+.track-glider { position: absolute; z-index: 0; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / 4); border-radius: 9px; background: var(--bg-3); border: 1px solid var(--border-2); box-shadow: 0 2px 8px rgba(0, 0, 0, .35); transition: transform .22s cubic-bezier(.2, .8, .2, 1); }
+.tracks[data-at="1"] .track-glider { transform: translateX(100%); }
+.tracks[data-at="2"] .track-glider { transform: translateX(200%); }
+.tracks[data-at="3"] .track-glider { transform: translateX(300%); }
+@media (prefers-reduced-motion: reduce) { .track-glider { transition: none; } }
+.panel:not([data-track="lld"]) #mode, .panel:not([data-track="lld"]) #exercisePick, .panel:not([data-track="lld"]) #title { display: none; }
+.mount-view > * { flex: 1; min-height: 0; }
 .tab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .body[data-cols="two"] { grid-template-columns: minmax(300px, 38%) minmax(0, 1fr); }
@@ -33554,10 +33584,31 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
       ["lld", "Design"],
       ["java", "Java"],
       ["lldsheet", "LLD"],
+      ["cpp", "C++ practice"],
+      ["sql", "SQL practice"],
+      ["board", "Whiteboard"],
       ["hld", "System design"],
       ["review", "Review"],
       ["progress", "Progress"],
     ],
+    // The switch at the top: one practice track at a time; Review and Progress belong to all of them.
+    TRACK_LIST = [
+      ["lld", "LLD", "Java"],
+      ["dsa", "DSA", "C++"],
+      ["sql", "SQL", "PostgreSQL"],
+      ["hld", "HLD", "System design"],
+    ],
+    TRACK_TABS = { lld: ["code", "lld", "java", "lldsheet"], dsa: ["cpp"], sql: ["sql"], hld: ["board", "hld"] },
+    SHARED_TABS = ["review", "progress"],
+    trackOf = (t) => Object.keys(TRACK_TABS).find((k) => TRACK_TABS[k].includes(t)) ?? null,
+    // A tab whose content comes from the chat tools (C++ and SQL practice): they mount it when it opens.
+    mountView = (label, get) => ({
+      root: m("section", { class: "view mount-view", "aria-label": label }),
+      load() {
+        let x = get();
+        return x ? x.mount(this.root) : void (this.root.textContent = "Starting…");
+      },
+    }),
     t0 = {
       guided: "Guided",
       independent: "Independent",
@@ -33659,6 +33710,22 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
               n,
             ),
           )),
+          (this.trackButtons = TRACK_LIST.map(([t, n, s]) =>
+            m(
+              "button",
+              {
+                type: "button",
+                role: "radio",
+                class: "track",
+                dataset: { track: t },
+                "aria-checked": "false",
+                tabindex: "-1",
+                onClick: () => this.setTrack(t),
+              },
+              m("span", { class: "track-name" }, n),
+              m("span", { class: "track-sub" }, s),
+            ),
+          )),
           (this.tabButtons = e0.map(([t, n]) =>
             m(
               "button",
@@ -33675,6 +33742,9 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
                   lldsheet: "LLD principles, design patterns and interview skills: what you know, what to revise",
                   lld: "Your design, drawn from your code: class diagram, design checks, interviewer review",
                   hld: "Design notebook for system design problems: requirements, capacity, APIs, architecture diagram",
+                  cpp: "Solve the chat's DSA problem in C++: tests, your own cases, Submit to Claude",
+                  sql: "Write PostgreSQL queries by hand, predict, and have Claude judge them",
+                  board: "Sketch a system design: drag components, write on them, draw arrows; one page per design",
                   review: "Your mistakes, brought back on a spaced-repetition schedule",
                   progress: "Exercises, mock interviews, backups",
                 }[t],
@@ -33740,6 +33810,12 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
                 }),
               ),
             ),
+            (this.tracksEl = m(
+              "div",
+              { class: "tracks", role: "radiogroup", "aria-label": "Practice track", onKeydown: (t) => this.trackKey(t) },
+              m("span", { class: "track-glider", "aria-hidden": "true" }),
+              this.trackButtons,
+            )),
             m(
               "nav",
               {
@@ -33771,6 +33847,9 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           hld: new _s(e, "hld"),
           review: new ma(e),
           progress: new ga(e),
+          cpp: mountView("C++ practice", () => globalThis.__ccpTools?.dsa),
+          sql: mountView("SQL practice", () => globalThis.__ccpTools?.sql),
+          board: mountView("HLD whiteboard", () => globalThis.__ccpTools?.board),
           lldsheet: createJavaView(e, {
             sheet: "lld",
             send: async (t) => {
@@ -34358,6 +34437,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.prefs.tab === "progress" && (await this.views.progress.load()),
           this.prefs.tab === "java" && (await this.views.java.load()),
           this.prefs.tab === "lldsheet" && (await this.views.lldsheet.load()),
+          ["cpp", "sql", "board"].includes(this.prefs.tab) && (await this.views[this.prefs.tab].load()),
           this.updateBadges());
       }
       async openPanel({ focus: e = !0, starter: t = null } = {}) {
@@ -34374,7 +34454,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.applyLayout(),
           e && this.prefs.tab === "code" && this.views.code.editor?.focus(),
           this.prefs.tab === "java" && this.views.java.load(),
-          this.prefs.tab === "lldsheet" && this.views.lldsheet.load());
+          this.prefs.tab === "lldsheet" && this.views.lldsheet.load(),
+          ["cpp", "sql", "board"].includes(this.prefs.tab) && this.views[this.prefs.tab].load());
       }
       async closePanel() {
         (await this.saveNow(!1),
@@ -34415,7 +34496,26 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           this.updatePrefs({ layout: e, tab: this.prefs.tab }),
           this.applyLayout());
       }
+      setTrack(t) {
+        if (!TRACK_TABS[t]) return;
+        let tabs = { ...(this.prefs.trackTabs ?? {}) },
+          cur = trackOf(this.prefs.tab);
+        cur && (tabs[cur] = this.prefs.tab);
+        this.updatePrefs({ track: t, trackTabs: tabs });
+        return this.openTab(TRACK_TABS[t].includes(tabs[t]) ? tabs[t] : TRACK_TABS[t][0]);
+      }
+      // Arrow keys move along the switch (a radio group: one stop for Tab, arrows inside).
+      trackKey(t) {
+        let n = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[t.key];
+        if (!n) return;
+        t.preventDefault();
+        let s = TRACK_LIST.findIndex(([r]) => r === (this.prefs.track ?? "lld")),
+          r = TRACK_LIST[(s + n + TRACK_LIST.length) % TRACK_LIST.length][0];
+        (this.setTrack(r), this.trackButtons.find((o) => o.dataset.track === r)?.focus());
+      }
       async openTab(e) {
+        let tr = trackOf(e);
+        tr && tr !== this.prefs.track && this.updatePrefs({ track: tr });
         e0.some(([t]) => t === e) &&
           ((e === "lld" || e === "hld") && (this.lastDesignTab = e),
           this.updatePrefs({ tab: e }),
@@ -34424,6 +34524,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           e === "java" && (await this.views.java.load()),
           e === "lldsheet" && (await this.views.lldsheet.load()),
           e === "lld" && this.views.lld.load(),
+          ["cpp", "sql", "board"].includes(e) && (await this.views[e].load()),
           e === "review" && this.views.review.render());
       }
       applyLayout() {
@@ -34441,9 +34542,17 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           : (t === "lld" || t === "hld") &&
             e === "design" &&
             (n.push(t), (s = "code"));
-        let r = t;
+        let r = t,
+          tr = TRACK_TABS[this.prefs.track] ? this.prefs.track : trackOf(t) ?? "lld",
+          at = TRACK_LIST.findIndex(([o]) => o === tr);
+        ((this.panel.dataset.track = tr),
+          (this.tracksEl.dataset.at = String(at)),
+          this.trackButtons.forEach((o) => {
+            let a = o.dataset.track === tr;
+            (o.setAttribute("aria-checked", String(a)), (o.tabIndex = a ? 0 : -1));
+          }));
         (this.tabButtons.forEach((o) => {
-          o.dataset.tab === "hld" && (o.hidden = !(t === "hld" || this.project?.meta?.track === "hld"));
+          o.hidden = !(TRACK_TABS[tr]?.includes(o.dataset.tab) || SHARED_TABS.includes(o.dataset.tab));
           let a = o.dataset.tab === r;
           (o.setAttribute("aria-selected", String(a)),
             o.classList.toggle("active", a));

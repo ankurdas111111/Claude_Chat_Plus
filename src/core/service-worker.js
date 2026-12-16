@@ -3,9 +3,11 @@ import { startDoubts } from "../background/doubts.js";
 import { startHelper } from "../background/helper.js";
 import { classifyRunnerError } from "../prep/runner-errors.js";
 import { copyFor } from "../prep/browser-copy.js";
+import { startSqlEngine } from "../background/sql-engine.js";
 
 startDoubts();
 startHelper();
+startSqlEngine();
   const t = "com.claudechatplus.javarunner";
   async function a() {
     try {

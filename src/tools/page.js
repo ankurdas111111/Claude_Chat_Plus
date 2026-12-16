@@ -3,6 +3,7 @@ import { conversationKey, isConversationPath } from './route.js';
 import { PALETTES } from './look.js';
 import { mentionsSnapshotRequest, isSnapshotRequest } from '../prep/collect.js';
 import { isTestsRequest } from '../prep/dsa.js';
+import { isTaskRequest } from '../prep/sql.js';
 
 const USER_SEL = '[data-testid="user-message"]';
 const ASSISTANT_SEL = [
@@ -54,7 +55,7 @@ export function collectExchangeEls() {
   turns.forEach((t, i) => {
     // A Collect reply also gives itself away by its ```mastery rating, even when its request is not drawn yet.
     if (t.role === 'assistant' && t.el.querySelector('code.language-mastery')) return out.push(t.el);
-    if (t.role !== 'user' || !(isSnapshotRequest(t.el.textContent) || mentionsSnapshotRequest(t.el.textContent) || isTestsRequest(t.el.textContent))) return;
+    if (t.role !== 'user' || !(isSnapshotRequest(t.el.textContent) || mentionsSnapshotRequest(t.el.textContent) || isTestsRequest(t.el.textContent) || isTaskRequest(t.el.textContent))) return;
     out.push(t.el);
     if (turns[i + 1]?.role === 'assistant') out.push(turns[i + 1].el);
   });

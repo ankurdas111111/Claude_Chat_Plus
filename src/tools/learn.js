@@ -439,11 +439,11 @@ export async function checkScorecard(assistantEls, { round: known, turns } = {})
 
 // ---------- the review notebook ----------
 
-/** Mistakes Claude named in a C++ practice review join the review notebook (1-2-4-8… day schedule). */
-export async function addDsaMistakes(problem, review) {
+/** Mistakes Claude named in a practice review (type 'dsa' for C++, 'sql') join the review notebook (1-2-4-8… days). */
+export async function addPracticeMistakes(type, problem, review) {
   for (const m of review.mistakes) {
     await addMistake({
-      type: 'dsa',
+      type,
       title: m.title,
       what: `${problem.title}: ${m.what}`.slice(0, 700),
       principle: m.fix,
@@ -452,6 +452,8 @@ export async function addDsaMistakes(problem, review) {
     });
   }
 }
+
+export const addDsaMistakes = (problem, review) => addPracticeMistakes('dsa', problem, review);
 
 async function addMistake({ type, title, what, principle, question, concepts = [], evidence = true, qid = null }) {
   const now = Date.now();

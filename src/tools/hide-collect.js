@@ -2,6 +2,7 @@
 // so hide that pair from view and leave a one-line marker (Show / Hide). Claude still has it in context.
 import { isSnapshotRequest } from '../prep/collect.js';
 import { isTestsRequest } from '../prep/dsa.js';
+import { isTaskRequest } from '../prep/sql.js';
 import { h } from './dom.js';
 
 const HIDDEN = 'data-ccp-hidden';
@@ -41,9 +42,16 @@ const TEST_LABELS = {
   loading: '⇣ Claude finished. Loading the tests into C++ practice…',
   done: '⇣ Test cases for C++ practice (hidden)',
 };
+const TASK_LABELS = {
+  asked: '⇣ SQL task asked. Waiting for Claude to start…',
+  writing: '⇣ Claude is writing the SQL task…',
+  loading: '⇣ Claude finished. Loading the task into SQL practice…',
+  done: '⇣ SQL practice task (hidden)',
+};
 const KINDS = [
-  { match: isSnapshotRequest, labels: LABELS, count: true },
-  { match: isTestsRequest, labels: TEST_LABELS, count: false },
+  { id: 'collect', match: isSnapshotRequest, labels: LABELS, count: true },
+  { id: 'tests', match: isTestsRequest, labels: TEST_LABELS, count: false },
+  { id: 'task', match: isTaskRequest, labels: TASK_LABELS, count: false },
 ];
 let css = null;
 
@@ -104,15 +112,15 @@ export const isHidden = (el) => !!el.closest(`[${HIDDEN}]`);
 
 /**
  * Run after every page update. turns: listTurns() output (page order); pending: the workspace still waits for the
- * newest Collect; testsPending: C++ practice waits for its test cases. Returns true while either is still in
+ * newest Collect; waits: { tests, task } the C++ / SQL practice waits for its hidden answer. Returns true while one is still in
  * progress (the caller re-runs this to move the stage on).
  */
-export function hideCollectTurns(turns, streaming, pending = false, testsPending = false) {
+export function hideCollectTurns(turns, streaming, pending = false, waits = {}) {
   let busy = false;
   for (const kind of KINDS) {
     const asks = turns.map((t, i) => (t.role === 'user' && kind.match(t.el.textContent) ? i : -1)).filter((i) => i >= 0);
     const newestAsk = asks[asks.length - 1];
-    const waiting = kind.match === isTestsRequest ? testsPending : pending;
+    const waiting = kind.id === 'collect' ? pending : !!waits[kind.id];
     for (const i of asks) {
       const t = turns[i];
       const reply = turns[i + 1]?.role === 'assistant' ? turns[i + 1] : null;

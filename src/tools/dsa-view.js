@@ -1,6 +1,5 @@
-// C++ practice: a panel docked to the right of the chat (the chat moves over, nothing is covered). You read the
-// problem in the chat; the panel is for writing the C++ solution, running the sample tests and your own cases,
-// and submitting to Claude. "Get test cases" asks Claude for the problem's tests and a starter in a ```dsa-problem
+// C++ practice: the DSA track of the code workspace (its "C++ practice" tab). You read the problem in the chat;
+// this view is for writing the C++ solution, running the sample tests and your own cases, and submitting to Claude. "Get test cases" asks Claude for the problem's tests and a starter in a ```dsa-problem
 // block; that exchange is hidden like a Collect (hide-collect.js). Submit sends the code for a review that
 // teaches; the mistakes its ```dsa-review block names go to the review notebook and can be recorded in the plan.
 import { h, store } from './dom.js';
@@ -15,13 +14,10 @@ const FILE = 'main.cpp';
 const RUN_KEYS = keyText('Mod', 'Shift', 'Enter');
 const SUBMIT_KEYS = keyText('Mod', 'Enter');
 const STATUS = { passed: 'Passed', wrong: 'Wrong answer', error: 'Runtime error', timeout: 'Time limit exceeded', skipped: 'Not run', ran: 'Ran' };
-const MIN_W = 420;
-const widthFor = (w) => Math.max(MIN_W, Math.min(w || Math.round(window.innerWidth * 0.46), window.innerWidth - 360));
 
 const DSA_CSS = `
-.dsa { position: fixed; top: 0; right: 0; bottom: 0; width: var(--dsa-w, 560px); z-index: 2147483001; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 13px/1.5 var(--sans); border-left: 1px solid var(--border); box-shadow: var(--shadow); }
-.grip { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 3; }
-.grip:hover, .grip:focus-visible { background: color-mix(in srgb, var(--accent) 35%, transparent); outline: none; }
+:host { display: flex !important; flex-direction: column; flex: 1; min-height: 0; }
+.dsa { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 13px/1.5 var(--sans); }
 .d-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg-2); }
 .d-head h2 { margin: 0 4px 0 0; font-size: 13.5px; font-weight: 650; white-space: nowrap; }
 .d-head select { max-width: 220px; }
@@ -85,7 +81,8 @@ pre.io { background: var(--bg-2); border: 1px solid var(--border); border-radius
 `;
 
 let sheets = null;
-const styleSheets = () => {
+/** The practice tracks' styles (C++ and SQL share them). */
+export const styleSheets = () => {
   if (sheets) return sheets;
   const a = new CSSStyleSheet();
   // Only the colour tokens and resets: the tools panel's class rules (.tabs, .card, .btn…) are not for this panel.
@@ -95,22 +92,17 @@ const styleSheets = () => {
   return (sheets = [a, b]);
 };
 
-/** Make room for the panel: the page's body narrows by its width (as the workspace does). 0 = undock. */
-function dockPage(width) {
-  const root = document.documentElement;
-  if (!document.getElementById('ccp-dsa-dock')) {
-    const s = document.createElement('style');
-    s.id = 'ccp-dsa-dock';
-    s.textContent = 'html[data-ccp-dsa] body { margin-right: var(--ccp-dsa-w, 0px) !important; } [data-ccp-dsa-block] { display: none !important; }';
-    (document.head ?? root).append(s);
-  }
-  if (!width || window.innerWidth <= 760) return root.removeAttribute('data-ccp-dsa');
-  root.style.setProperty('--ccp-dsa-w', `${width}px`);
-  root.setAttribute('data-ccp-dsa', '');
+/** The JSON blocks Claude sends for the practice tracks are data: hidden, with a card in their place. */
+export function hideBlockStyle() {
+  if (document.getElementById('ccp-dsa-dock')) return;
+  const st = document.createElement('style');
+  st.id = 'ccp-dsa-dock';
+  st.textContent = '[data-ccp-dsa-block] { display: none !important; }';
+  (document.head ?? document.documentElement).append(st);
 }
 
 /** The block around a code element as claude.ai draws it (label + Copy + <pre>), but never the whole message. */
-function blockOf(code) {
+export function blockOf(code) {
   let el = code.closest('pre') ?? code;
   const len = (code.textContent ?? '').length;
   for (let p = el.parentElement; p && !p.matches('[data-testid="user-message"], .font-claude-response, [data-is-streaming]'); p = p.parentElement) {
@@ -123,7 +115,7 @@ function blockOf(code) {
 export class DsaPractice {
   /**
    * @param {any} api the content script's api: insert, send, runner, createEditor, workspace
-   * @param {{ toast: (text: string, tone?: string, float?: boolean, action?: any) => void, openReview: () => void, askDoubt: (d: { quote: string, question: string }) => void }} actions
+   * @param {{ toast: (text: string, tone?: string, float?: boolean, action?: any) => void, openReview: () => void, openTrack: (tab: string) => any, askDoubt: (d: { quote: string, question: string }) => void }} actions
    */
   constructor(api, actions) {
     this.api = api;
@@ -139,13 +131,14 @@ export class DsaPractice {
     this.ask = { topic: '', difficulty: 'Medium' };
     this.decorated = new WeakSet();
     this.saveTimer = 0;
-    this.width = 0;
     /** @type {HTMLElement | null} */
     this.host = null;
   }
 
+  /** Showing: the workspace is open on the C++ practice tab. */
   get isOpen() {
-    return !!this.host && !this.host.hidden;
+    const ws = this.api.workspace;
+    return !!this.host?.isConnected && !!ws?.panel && !ws.panel.hidden && ws.prefs?.tab === 'cpp';
   }
 
   /** A message: inside the panel while it is open (it covers the page's toasts there), else the chat tools' toast. */
@@ -162,7 +155,6 @@ export class DsaPractice {
   async load() {
     try {
       this.state = D.normalizeDsa(await store.read(D.DSA_KEY, null));
-      this.width = this.state.width ?? 0;
       this.loaded = true;
     } catch {
       this.say('Could not read your C++ practice: browser storage is unavailable.', 'error');
@@ -193,41 +185,31 @@ export class DsaPractice {
     return this.isOpen ? this.close() : this.open();
   }
 
-  async open() {
+  /** Open the workspace on its DSA track (it calls mount()). */
+  open() {
+    return this.actions.openTrack('cpp');
+  }
+
+  close() {
+    this.flushCode();
+    return this.actions.openTrack('code');
+  }
+
+  /** The workspace's C++ practice tab opened: draw into it. */
+  async mount(container) {
     if (!this.loaded) await this.load();
     if (!this.host) this.build();
-    // One panel on the right at a time: the code workspace steps aside.
-    const ws = this.api.workspace;
-    if (ws?.panel && !ws.panel.hidden) ws.togglePanel?.();
-    this.host.dataset.theme = isDarkPage() ? 'dark' : 'light';
-    this.host.hidden = false;
-    this.applyWidth();
-    this.opener = document.activeElement;
+    if (this.host.parentNode !== container) container.replaceChildren(this.host);
+    this.host.dataset.theme = 'dark'; // the workspace is dark
     this.render();
     this.editor?.view?.requestMeasure(); // it was measured while hidden
     const p = this.problem();
     if (p && !D.workOf(this.state, p.id).startedAt) await this.update((s) => D.setWork(s, p.id, { startedAt: Date.now() }));
-    (p ? this.editor?.view : this.root.querySelector('.empty .btn'))?.focus();
-  }
-
-  close() {
-    if (!this.host) return;
-    this.flushCode();
-    this.host.hidden = true;
-    dockPage(0);
-    /** @type {any} */ (this.opener)?.focus?.();
-  }
-
-  applyWidth() {
-    const w = widthFor(this.width);
-    this.host.style.setProperty('--dsa-w', `${w}px`);
-    dockPage(w);
   }
 
   build() {
     this.host = document.createElement('cx-dsa');
     this.host.id = 'ccp-dsa-host';
-    this.host.hidden = true;
     const root = this.host.attachShadow({ mode: 'open' });
     root.adoptedStyleSheets = styleSheets();
     // claude.ai sends typing to its own message box: keep keys inside this panel.
@@ -236,12 +218,9 @@ export class DsaPractice {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         if (this.form) this.setForm(null);
-        else this.close();
       }
     });
     this.root = root;
-    const grip = h('div', { class: 'grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize C++ practice (arrow keys)', tabindex: '0' });
-    this.bindGrip(grip);
     this.ui = {
       pick: h('select', { 'aria-label': 'Problem', onChange: (e) => this.select(e.target.value) }),
       form: h('div', { class: 'd-form', hidden: true }),
@@ -254,15 +233,14 @@ export class DsaPractice {
     const head = h(
       'header',
       { class: 'd-head' },
-      h('h2', { id: 'dsa-title' }, 'C++ practice'),
+      h('h2', { id: 'dsa-title', class: 'sr-only' }, 'C++ practice'),
       this.ui.pick,
       h('span', { class: 'spacer' }),
       h('button', { type: 'button', class: 'btn', title: "Ask Claude for this chat's problem: its sample tests and a starter (hidden from the chat, like Collect)", onClick: () => this.requestTests() }, '⇣ Get test cases'),
       h('button', { type: 'button', class: 'btn', onClick: () => this.setForm(this.form === 'problem' ? null : 'problem') }, 'New problem'),
       h('button', { type: 'button', class: 'btn', onClick: () => this.setForm(this.form === 'doubt' ? null : 'doubt') }, 'Doubt'),
-      h('button', { type: 'button', class: 'x', 'aria-label': 'Close C++ practice', title: 'Close (Esc)', onClick: () => this.close() }, '✕'),
     );
-    root.append(h('aside', { class: 'dsa', role: 'complementary', 'aria-labelledby': 'dsa-title' }, grip, head, this.ui.form, this.ui.edbar, this.ui.empty, this.ui.edHost, this.ui.console, this.ui.toast));
+    root.append(h('div', { class: 'dsa', role: 'region', 'aria-labelledby': 'dsa-title' }, head, this.ui.form, this.ui.edbar, this.ui.empty, this.ui.edHost, this.ui.console, this.ui.toast));
     this.editor = this.api.createEditor?.({
       parent: this.ui.edHost,
       fontSize: 14,
@@ -275,31 +253,6 @@ export class DsaPractice {
         onSave: () => this.flushCode(),
         onChange: () => this.codeChanged(),
       },
-    });
-    window.addEventListener('resize', () => this.isOpen && this.applyWidth(), { passive: true });
-    document.body.append(this.host);
-  }
-
-  bindGrip(grip) {
-    const set = (w) => {
-      this.width = widthFor(w);
-      this.applyWidth();
-    };
-    const save = () => this.update((s) => ({ ...s, width: this.width }));
-    grip.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      grip.setPointerCapture(e.pointerId);
-      const move = (ev) => set(window.innerWidth - ev.clientX);
-      const up = () => (grip.removeEventListener('pointermove', move), grip.removeEventListener('pointerup', up), save());
-      grip.addEventListener('pointermove', move);
-      grip.addEventListener('pointerup', up);
-    });
-    grip.addEventListener('keydown', (e) => {
-      const d = { ArrowLeft: 32, ArrowRight: -32 }[e.key];
-      if (!d) return;
-      e.preventDefault();
-      set(widthFor(this.width) + d);
-      save();
     });
   }
 
@@ -434,7 +387,7 @@ export class DsaPractice {
         )
       : null;
     const tabs = p ? [tab('cases', 'Test cases'), tab('result', 'Result'), tab('reviews', 'Reviews'), tab('revision', 'Revision')] : [tab('revision', 'Revision')];
-    this.ui.console.replaceChildren(h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Tests and reviews' }, tabs), body, foot);
+    this.ui.console.replaceChildren(h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Tests and reviews' }, tabs), body, foot ?? '');
   }
 
   fillCases(body) {
@@ -753,7 +706,7 @@ export class DsaPractice {
     const parsed = isProblem ? D.parseProblem(code.textContent) : D.parseReview(code.textContent);
     if (!parsed) return; // a block Claude got wrong stays visible, as written
     this.decorated.add(code);
-    dockPage(this.isOpen ? widthFor(this.width) : 0); // installs the style that hides the JSON block
+    hideBlockStyle();
     const block = blockOf(code);
     block.setAttribute('data-ccp-dsa-block', '');
     if (block.previousElementSibling?.tagName !== 'CX-DSA-CARD') block.before(this.chatCard(isProblem, parsed));

@@ -33,6 +33,9 @@ fs.mkdirSync(out, { recursive: true });
 // static/ holds the manifest, popup files and fonts/ (packaged woff2 + their OFL licences).
 fs.cpSync(path.join(root, 'static'), out, { recursive: true });
 fs.cpSync(path.join(root, 'native-host'), path.join(out, 'native-host'), { recursive: true });
+// SQL practice's engine (PGlite): its wasm and data files, loaded by the background on the first Run.
+fs.mkdirSync(path.join(out, 'pglite'));
+for (const f of ['pglite.wasm', 'initdb.wasm', 'pglite.data']) fs.copyFileSync(path.join(root, 'node_modules/@electric-sql/pglite/dist', f), path.join(out, 'pglite', f));
 
 // The popup shares src/tools/look.js (palettes, code fonts) with the page, so it is bundled too.
 await esbuild.build({
@@ -47,9 +50,24 @@ await esbuild.build({
   logLevel: 'warning',
 });
 
+// PGlite's Emscripten loader evals code only when loading Postgres extensions (pgvector and the like), which SQL
+// practice never does; swap those two evals for an error so the bundle stays eval-free (CSP, store review).
+const noPgliteEval = {
+  name: 'no-pglite-eval',
+  setup(b) {
+    b.onLoad({ filter: /@electric-sql[\\/]pglite[\\/]dist[\\/].*\.js$/ }, async (args) => {
+      const src = await fs.promises.readFile(args.path, 'utf8');
+      return { contents: src.replace(/\beval\(func\)/g, '((f) => { throw new Error("Postgres extensions are not available here: " + f.slice(0, 40)); })(func)'), loader: 'js' };
+    });
+  },
+};
+
 await esbuild.build({
+  plugins: [noPgliteEval],
   entryPoints: [path.join(root, 'src/core/service-worker.js')],
   bundle: true,
+  // PGlite (SQL practice) has Node-only branches that import node:* modules; they never run in a browser.
+  external: ['node:*'],
   format: 'iife',
   target,
   banner,

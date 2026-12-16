@@ -87,7 +87,8 @@ Use an empty mistakes list when there were none.`;
 
 // ---------- parsing Claude's blocks ----------
 
-function json(text) {
+/** A fenced JSON block's text -> the object, or null (one trailing comma is forgiven). */
+export function json(text) {
   const s = String(text ?? '').trim().replace(/^```[\w-]*\n?/, '').replace(/```\s*$/, '');
   try {
     return JSON.parse(s);
