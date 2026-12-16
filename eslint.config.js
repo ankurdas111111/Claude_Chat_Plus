@@ -11,7 +11,7 @@ export default [
     languageOptions: {
       ecmaVersion: 2023,
       sourceType: 'module',
-      globals: { ...globals.browser, ...globals.webextensions, __FIREFOX__: 'readonly' },
+      globals: { ...globals.browser, ...globals.webextensions, __FIREFOX__: 'readonly', __SQL_ENGINE__: 'readonly' },
     },
   },
   {

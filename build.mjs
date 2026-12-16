@@ -25,7 +25,10 @@ const minify = !process.argv.includes('--dev') && !testBuild;
 const banner = firefox ? { js: 'if (typeof browser !== "undefined" && browser.runtime) globalThis.chrome = browser;' } : undefined;
 const target = firefox ? ['chrome110', `firefox${FIREFOX_MIN}`] : 'chrome110';
 // Which browser the bundle is for, fixed at build time (src/prep/browser-copy.js reads it).
-const define = { __FIREFOX__: JSON.stringify(firefox) };
+// --sql-engine: ship SQL practice's in-browser PostgreSQL (PGlite, ~6 MB in the package). Off by default since 1.11.0:
+// a company proxy (Zscaler) refused to upload a package with it to addons.mozilla.org for signing.
+const sqlEngine = process.argv.includes('--sql-engine');
+const define = { __FIREFOX__: JSON.stringify(firefox), __SQL_ENGINE__: JSON.stringify(sqlEngine) };
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
@@ -34,8 +37,17 @@ fs.mkdirSync(out, { recursive: true });
 fs.cpSync(path.join(root, 'static'), out, { recursive: true });
 fs.cpSync(path.join(root, 'native-host'), path.join(out, 'native-host'), { recursive: true });
 // SQL practice's engine (PGlite): its wasm and data files, loaded by the background on the first Run.
-fs.mkdirSync(path.join(out, 'pglite'));
-for (const f of ['pglite.wasm', 'initdb.wasm', 'pglite.data']) fs.copyFileSync(path.join(root, 'node_modules/@electric-sql/pglite/dist', f), path.join(out, 'pglite', f));
+if (sqlEngine) {
+  fs.mkdirSync(path.join(out, 'pglite'));
+  for (const f of ['pglite.wasm', 'initdb.wasm', 'pglite.data']) fs.copyFileSync(path.join(root, 'node_modules/@electric-sql/pglite/dist', f), path.join(out, 'pglite', f));
+}
+// Without the engine the background gets a stub (no PGlite in the bundle).
+const sqlEngineStub = {
+  name: 'sql-engine-stub',
+  setup(b) {
+    if (!sqlEngine) b.onResolve({ filter: /sql-engine\.js$/ }, () => ({ path: path.join(root, 'src/background/sql-engine-off.js') }));
+  },
+};
 
 // The popup shares src/tools/look.js (palettes, code fonts) with the page, so it is bundled too.
 await esbuild.build({
@@ -63,7 +75,7 @@ const noPgliteEval = {
 };
 
 await esbuild.build({
-  plugins: [noPgliteEval],
+  plugins: [sqlEngineStub, noPgliteEval],
   entryPoints: [path.join(root, 'src/core/service-worker.js')],
   bundle: true,
   // PGlite (SQL practice) has Node-only branches that import node:* modules; they never run in a browser.
@@ -105,6 +117,11 @@ for (const f of fs.readdirSync(out).filter((f) => f.endsWith('.js'))) {
   }
 }
 const manifest = JSON.parse(fs.readFileSync(path.join(out, 'manifest.json'), 'utf8'));
+// WebAssembly is needed only by the SQL engine.
+if (!sqlEngine) {
+  manifest.content_security_policy.extension_pages = manifest.content_security_policy.extension_pages.replace(" 'wasm-unsafe-eval'", '');
+  fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
+}
 if (!firefox) {
   // Chrome's public key pins the extension id that the Java runner's native host allows. It lives only in
   // original-1.0.1/manifest.json, so static/manifest.json carries no key and Firefox builds never see one.

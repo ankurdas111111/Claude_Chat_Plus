@@ -3,6 +3,9 @@
 /** Set by build.mjs (esbuild `define`): true in the Firefox build, false in Chrome; undefined in unit tests. */
 declare const __FIREFOX__: boolean | undefined;
 
+/** Set by build.mjs: true when the build ships SQL practice's PostgreSQL engine (--sql-engine); undefined in tests. */
+declare const __SQL_ENGINE__: boolean | undefined;
+
 /** Firefox's promise-based WebExtension namespace (only probed for, never required). */
 declare const browser: { runtime?: { getBrowserInfo?: () => Promise<unknown> } } | undefined;
 

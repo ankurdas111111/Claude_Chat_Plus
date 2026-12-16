@@ -14,6 +14,8 @@ import * as S from '../prep/sql.js';
 const FILE = 'query.sql';
 const SUBMIT_KEYS = keyText('Mod', 'Enter');
 const RUN_KEYS = keyText('Mod', 'Shift', 'Enter');
+/** The build ships the in-browser PostgreSQL (build.mjs --sql-engine); without it Claude judges every query. */
+const ENGINE = typeof __SQL_ENGINE__ !== 'undefined' && __SQL_ENGINE__;
 
 const SQL_CSS = `
 .sq-task { padding: 10px 12px; border-bottom: 1px solid var(--border); }
@@ -231,13 +233,13 @@ export class SqlPractice {
       ? h(
           'div',
           { class: 'd-foot' },
-          h('span', { class: 'muted small' }, this.running ? 'Running on PostgreSQL…' : 'PostgreSQL in your browser · Claude reviews on Submit'),
+          h('span', { class: 'muted small' }, this.running ? 'Running on PostgreSQL…' : ENGINE ? 'PostgreSQL in your browser · Claude reviews on Submit' : 'PostgreSQL · Claude acts as the database'),
           h('span', { class: 'spacer' }),
-          h('button', { type: 'button', class: 'btn', disabled: this.running, onClick: () => this.run() }, 'Run ', h('kbd', {}, RUN_KEYS)),
+          ENGINE ? h('button', { type: 'button', class: 'btn', disabled: this.running, onClick: () => this.run() }, 'Run ', h('kbd', {}, RUN_KEYS)) : null,
           h('button', { type: 'button', class: 'btn primary', disabled: busy, onClick: () => this.submit() }, busy ? 'Claude is judging…' : 'Submit to Claude ', busy ? null : h('kbd', {}, SUBMIT_KEYS)),
         )
       : null;
-    this.ui.console.replaceChildren(h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Result and reviews' }, t ? [tab('result', 'Result'), tab('expected', 'Expected result'), tab('reviews', 'Reviews')] : [], tab('revision', 'Revision')), body, foot ?? '');
+    this.ui.console.replaceChildren(h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Result and reviews' }, t ? [ENGINE ? tab('result', 'Result') : null, tab('expected', 'Expected result'), tab('reviews', 'Reviews')].filter(Boolean) : [], tab('revision', 'Revision')), body, foot ?? '');
   }
 
   fillResult(body) {
@@ -258,6 +260,7 @@ export class SqlPractice {
   /** Run on PGlite in the background (predict first, as with Submit). */
   async run() {
     const t = this.task();
+    if (!ENGINE) return this.submit();
     if (!t || this.running) return;
     await this.saveQuery();
     const query = this.query().replace(/^--.*$/gm, '').trim();
