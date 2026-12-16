@@ -109,6 +109,21 @@ export const noteForChat = (notes, chatKey) => (chatKey ? sortNotes(notes).find(
 
 export const imageCount = (n) => imageIds(n.md).length;
 
+/** Words and reading time of a note's Markdown, without its picture references and "adding image" stand-ins. */
+export function noteStats(md) {
+  const text = String(md ?? '').replace(/!\[[^\]\n]*\]\(ccp-img:[A-Za-z0-9_-]{1,64}\)/g, ' ').replace(/⟦Adding image \d+…⟧/g, ' ');
+  let words = 0;
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    for (const part of new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text)) if (part.isWordLike) words += 1;
+  } else words = text.match(/\S+/g)?.length ?? 0;
+  return { words, minutes: words ? Math.max(1, Math.round(words / 200)) : 0 };
+}
+
+/** '412 words · 2 min read' ('' for an empty note). */
+export function statsLabel({ words, minutes }) {
+  return words ? `${words.toLocaleString('en')} word${words === 1 ? '' : 's'} · ${minutes} min read` : '';
+}
+
 /** Of `ids`, the images no other note's text uses (safe to delete with `exceptId`'s note). @param {Record<string, Note>} notes */
 export function unusedImages(notes, ids, exceptId) {
   const used = new Set(Object.values(notes).filter((n) => n.id !== exceptId).flatMap((n) => imageIds(n.md)));
@@ -237,6 +252,12 @@ export function createSaver({ write, onStatus = () => {}, delay = SAVE_DELAY, se
     },
     flush,
     retry: flush,
+    /** Drop the unwritten value (the learner chose to discard it after a failed save). */
+    discard() {
+      clearTimer(timer);
+      timer = null;
+      pending = false;
+    },
     /** Something typed that is not stored yet. */
     isPending: () => pending || active,
   };

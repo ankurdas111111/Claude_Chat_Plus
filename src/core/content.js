@@ -11,7 +11,7 @@ import { quizSubmitted, recordRunResult, recordReview, applyAssessment, recordCo
 import { parseAssessment, quizPrompt } from "../prep/concepts.js";
 import { createJavaView, javaViewSheet } from "../tools/java-view.js";
 import { createDesignView } from "../tools/design-view.js";
-import { assistantTurns, isStreaming, collectTurns, collectRequestCount, codeBlocksIn, streamingSignals, copyText } from "../tools/page.js";
+import { assistantTurns, isStreaming, collectTurns, collectRequestCount, collectExchangeEls, codeBlocksIn, streamingSignals, copyText } from "../tools/page.js";
 import { savedConversation } from "../tools/conversation-api.js";
 import { conversationKey, isConversationPath } from "../tools/route.js";
 import { lookWidthCss, lookCss, paletteDark, normalizeLook, codeFontStack, READING_FONTS } from "../tools/look.js";
@@ -20,6 +20,7 @@ import { syncWidth, widthStateNow } from "../tools/width.js";
 import { attachInlineAsk } from "../tools/inline-ask.js";
 import { explainCompileError, explainRuntimeError } from "../prep/java-errors.js";
 import { copyFor } from "../prep/browser-copy.js";
+import { keyText, trackElapsed, secondsText } from "../tools/ux.js";
 import { mergeFromChat, applySnapshot, snapshotPrompt, groupByExercise, pickExercise, matchSaved, placeCurrent, collectExchange, javaTypeCount, masteryText, collectProblem, snapshotScope } from "../prep/collect.js";
 import { planBackups, addReference } from "../prep/collect-backup.js";
 import { LEARNING_KEY_PATTERN, isLearningKey, mergeLearningData, learningCount, validLearningValue, BACKUP_VERSION } from "../prep/backup.js";
@@ -27124,6 +27125,7 @@ public void \${update}() {
         c.of(As(d.fontSize)),
         hn.of([
           { key: "Mod-Enter", run: () => (n.onSubmit?.(), !0) },
+          { key: "Mod-Shift-Enter", run: () => (n.onRun?.(), !0) },
           { key: "Mod-s", run: () => (n.onSave?.(), !0) },
           { key: "Mod-Shift-f", run: ws },
           { key: "Shift-Alt-f", run: xf },
@@ -27359,7 +27361,7 @@ public void \${update}() {
       }),
       t.addEventListener("keydown", (r) => {
         let o = r.ctrlKey || r.metaKey;
-        if (o && r.key === "Enter") (r.preventDefault(), e.onSubmit?.());
+        if (o && r.key === "Enter") (r.preventDefault(), r.shiftKey ? e.onRun?.() : e.onSubmit?.());
         else if (o && r.key.toLowerCase() === "s")
           (r.preventDefault(), e.onSave?.());
         else if (r.key === "Tab") {
@@ -27718,7 +27720,8 @@ public void \${update}() {
       o
     );
   }
-  var tt = {
+  var RUN_KEYS = keyText("Mod", "Shift", "Enter"),
+    tt = {
       idle: "Not compiled",
       compiling: "Compiling\u2026",
       running: "Running\u2026",
@@ -28382,17 +28385,19 @@ ${qe(s)}
             },
           })),
           (this.compileBtn = j("Compile", {
-            class: "btn small",
+            class: "btn small ghost",
             title: "Compile all Java files (local JDK)",
             onClick: () => this.run("compile"),
           })),
           (this.runBtn = j("\u25B6 Run", {
-            class: "btn small",
-            title: "Compile and run the main class",
+            class: "btn small primary",
+            title: `Compile and run the main class (${RUN_KEYS})`,
+            "aria-keyshortcuts": RUN_KEYS.replace("\u2318", "Meta").replace("Ctrl", "Control"),
             onClick: () => this.run("run"),
           })),
+          this.runBtn.append(m("kbd", { class: "keycap", "aria-hidden": "true" }, RUN_KEYS)),
           (this.testBtn = j("Test", {
-            class: "btn small",
+            class: "btn small ghost",
             title:
               "Run classes named *Test that have a main method (assertions enabled)",
             onClick: () => this.run("test"),
@@ -28414,13 +28419,13 @@ ${qe(s)}
             onClick: () => this.toggleExplorer(),
           })),
           (this.submitMain = j("Submit", {
-            class: "btn small primary",
+            class: "btn small ghost",
             id: "submit",
             title: "Submit your solution to Claude (Ctrl+Enter)",
             onClick: () => this.submit("solution"),
           })),
           (this.submitMore = Pe("\u25BE", "More ways to send to Claude", {
-            class: "btn small primary split",
+            class: "btn small ghost split",
             onClick: (t) => this.toggleSubmitMenu(t),
           })),
           (this.submitMenu = this.buildSubmitMenu()),
@@ -28778,10 +28783,13 @@ ${qe(s)}
         let e = {
           onChange: (t, n) => this.onEdit(t, n),
           onSubmit: () => this.submit("solution"),
+          onRun: () => this.runBtn.disabled || this.run("run"),
           onSave: () => this.ctx.saveNow(!0),
           onSnippets: () => this.openSnippets(),
           onCursor: ({ line: t, column: n }) => {
-            this.cursorInfo.textContent = `Ln ${t}, Col ${n}`;
+            // Narrow panels hide the .lc-k labels and show the ":" so the position reads "5:2".
+            (this.cursorInfo.replaceChildren(m("span", { class: "lc-k" }, "Ln "), String(t), m("span", { class: "lc-k" }, ", Col "), m("span", { class: "lc-s" }, ":"), String(n)),
+              (this.cursorInfo.title = `Ln ${t}, Col ${n}`));
           },
         };
         try {
@@ -28833,7 +28841,11 @@ ${qe(s)}
           this.applyPrefs(),
           this.renderExplorer(),
           this.refreshRunTargets(),
-          this.restoreRunState());
+          this.restoreRunState(),
+          // Re-measure once layout has settled so the gutter rows follow the content lines (after Collect).
+          this.editor.view?.requestMeasure?.(),
+          requestAnimationFrame(() => this.editor?.view?.requestMeasure?.()),
+          document.fonts?.ready?.then(() => this.editor?.view?.requestMeasure?.()));
       }
       applyPrefs() {
         let e = this.ctx.prefs;
@@ -29166,7 +29178,7 @@ ${qe(s)}
           (this.mainSelect.hidden = t.length < 2),
           t.includes(s) && (this.mainSelect.value = s),
           (this.runBtn.title = t.length
-            ? `Compile and run ${t.length === 1 ? t[0] : "the selected class"}`
+            ? `Compile and run ${t.length === 1 ? t[0] : "the selected class"} (${RUN_KEYS})`
             : "Add a class with public static void main(String[] args) to run"),
           (this.testBtn.disabled = !n.length),
           (this.testBtn.title = n.length
@@ -29187,7 +29199,8 @@ ${qe(s)}
       restoreRunState() {
         let e = this.project.lastRun;
         if (((this.diagnosticsByFile = new Map()), !e)) {
-          (this.setChip(tt.idle), this.renderBottom());
+          // A run belongs to one chat's project: do not show the previous project's output.
+          ((this.lastResponse = null), this.setChip(tt.idle), this.renderBottom());
           return;
         }
         this.lastResponse = e;
@@ -29224,21 +29237,23 @@ ${qe(s)}
           [this.compileBtn, this.runBtn, this.testBtn].forEach((c) => {
             c.disabled = !0;
           }),
-          this.setChip(
-            e === "compile"
-              ? tt.compiling
-              : e === "run"
-                ? tt.running
-                : tt.testing,
-            "busy",
-          ));
+          (this.busyLabel = e === "compile" ? tt.compiling : e === "run" ? tt.running : tt.testing));
+        // A run under ~400 ms never shows "Running…"; a longer one counts its seconds (visual only: the chip's live text stays put).
+        let busyTimer = setTimeout(() => this.setChip(this.busyLabel, "busy"), 400),
+          stopElapsed = trackElapsed((n) => {
+            let sp = this.chip.querySelector(".elapsed") ?? this.chip.appendChild(m("span", { class: "elapsed", "aria-hidden": "true" }));
+            sp.textContent = ` ${secondsText(n)}`;
+          });
         let r = Jt(t),
-          o;
+          o,
+          proj = this.project;
         try {
           o = await cd(s);
         } finally {
-          ((this.busy = !1), this.refreshRunTargets());
+          (clearTimeout(busyTimer), stopElapsed(), (this.busy = !1), this.refreshRunTargets());
         }
+        // The learner opened another chat's project mid-run: do not land this result there.
+        if (this.project !== proj) return;
         let a = ta(e, o);
         if ((o?.ok !== !1 || o?.compile) && recordRunResult(o), this.setChip(a.label, a.tone), a.unavailable) {
           ((this.unavailable = { detail: a.detail }),
@@ -29303,9 +29318,16 @@ ${qe(s)}
         let e = this.lastResponse,
           t = e?.compile?.diagnostics ?? [],
           n = e?.tests ?? [];
-        ((this.tabProblems.textContent = t.length
-          ? `Problems (${t.length})`
-          : "Problems"),
+        let errs = t.filter((r) => r.kind === "error").length,
+          warns = t.filter((r) => r.kind === "warning").length;
+        (this.tabProblems.replaceChildren(
+          ...[
+          "Problems",
+          errs ? m("span", { class: "count err", title: `${errs} error${errs === 1 ? "" : "s"}` }, String(errs)) : null,
+          warns ? m("span", { class: "count warn", title: `${warns} warning${warns === 1 ? "" : "s"}` }, String(warns)) : null,
+          ].filter(Boolean),
+        ),
+          this.tabProblems.setAttribute("aria-label", errs || warns ? `Problems: ${errs} error${errs === 1 ? "" : "s"}, ${warns} warning${warns === 1 ? "" : "s"}` : "Problems"),
           (this.tabTests.textContent = n.length
             ? `Tests (${n.filter((r) => r.passed).length}/${n.length})`
             : "Tests"),
@@ -29390,7 +29412,7 @@ ${qe(s)}
           return m(
             "p",
             { class: "empty" },
-            "Press Compile, Run or Test to check your code with your local JDK. Nothing has been compiled yet.",
+            "Nothing compiled yet for this chat. Press Compile, Run or Test to check your code with your local JDK.",
           );
         if (!e.length && t.error)
           return m("div", { class: "problem" }, m("p", {}, t.error));
@@ -29461,15 +29483,30 @@ ${qe(s)}
           }),
         );
       }
+      // Copy what the run printed (and its errors); the result is said through the panel's status toast.
+      async copyOutput(e, t) {
+        let n = [e.stdout, e.stderr].filter(Boolean).join("\n"),
+          s = "Copied";
+        try {
+          await navigator.clipboard.writeText(n);
+        } catch {
+          s = "Copy blocked";
+        }
+        ((t.textContent = s),
+          this.ctx.toast(s, s === "Copied" ? "ok" : "warn", 1500),
+          setTimeout(() => (t.textContent = "Copy output"), 1500));
+      }
       renderOutput(e) {
         let t = e?.run;
+        // While a run is in flight the result is on its way: no "nothing here yet" copy.
+        if (this.busy) return m("div", { class: "empty", "aria-hidden": "true" });
         if (!t)
           return m(
             "p",
             { class: "empty" },
             e?.error
               ? e.error
-              : "Press \u25B6 Run to see your program's output here.",
+              : ["No run yet for this chat. Press Run ", m("kbd", { class: "keycap" }, RUN_KEYS), " to see the output here."],
           );
         let n = t.timedOut
             ? `timed out after ${this.ctx.prefs.runTimeoutSec ?? 10} s and was stopped`
@@ -29485,7 +29522,11 @@ ${qe(s)}
             {
               class: `run-status ${t.exitCode === 0 && !t.timedOut ? "ok" : "error"}`,
             },
-            `${t.mainClass} \xB7 ${n} \xB7 ${t.durationMs} ms`,
+            m("span", { class: `chip ${t.exitCode === 0 && !t.timedOut ? "ok" : "error"}` }, t.exitCode === 0 && !t.timedOut ? `Ran in ${(t.durationMs / 1e3).toFixed(1)} s` : "Error"),
+            ` ${t.mainClass} \xB7 ${n} \xB7 ${t.durationMs} ms `,
+            t.stdout || t.stderr
+              ? j("Copy output", { class: "btn tiny ghost", onClick: (c) => this.copyOutput(t, c.currentTarget) })
+              : null,
           ),
           t.stdout
             ? m(
@@ -29566,6 +29607,7 @@ ${qe(s)}
         );
       }
       renderTests(e) {
+        if (!e.length && this.busy) return m("div", { class: "empty", "aria-hidden": "true" });
         return e.length
           ? m(
               "div",
@@ -29615,12 +29657,16 @@ ${qe(s)}
               m(
                 "p",
                 {},
-                "Tests are classes whose name ends in Test with a main method. They run with assertions enabled; a test passes when it exits normally.",
+                this.lastResponse?.action === "test"
+                  ? "That run found no test classes. A test is a class whose name ends in Test and has a main method."
+                  : "No tests yet. A test is a class whose name ends in Test and has a main method; it passes when it exits normally, with assertions on.",
               ),
-              j("Insert a test class template", {
+              j("Insert test starter", {
                 class: "btn small",
+                title: "Add a ...Test class with one check, ready to run",
                 onClick: () => this.insertTestTemplate(),
               }),
+              m("p", { class: "muted small-print" }, "Test in the toolbar runs them; Run ", m("kbd", { class: "keycap" }, RUN_KEYS), " runs the main class."),
             );
       }
       insertTestTemplate() {
@@ -30177,13 +30223,22 @@ ${this.contextFor(e.file, e.line)}`
     }
     return "";
   }
+  // A chat is open but claude.ai has not drawn its messages yet (a reload draws the newest reply first).
+  function chatUndrawn() {
+    return ji() !== "new" && !document.querySelector('[data-testid="user-message"]');
+  }
   function Mi() {
     let i = new Set(),
-      e = [];
+      e = [],
+      // Collect turns count as hidden even before hide-collect marks them (a reload opens the workspace first).
+      skip = collectExchangeEls();
     return (
       document.querySelectorAll("pre code").forEach((t) => {
-        if (xb(t) || t.closest("[data-ccp-hidden]")) return;
+        if (xb(t) || t.closest("[data-ccp-hidden]") || skip.some((el) => el.contains(t))) return;
+        if (/\blanguage-(mastery|scorecard|drills)\b/.test(t.className)) return;
         let n = (t.textContent ?? "").replace(/\s+$/, "");
+        // claude.ai draws the newest reply first, before its request and before language classes: know a Collect reply by its text.
+        if (/^\s*\/\/ Exercise: /.test(n) || /^\s*\{\s*"[\w-]+"\s*:\s*\{\s*"level"\s*:/.test(n)) return;
         if (n.trim().length < 2 || i.has(n)) return;
         i.add(n);
         let s = [...t.classList].find((l) => l.startsWith("language-")),
@@ -33110,6 +33165,15 @@ ${n}`;
   --warn: #e7c46b;
   --error: #f19a9a;
   --danger: #8a3434;
+  --ok-line: #3e7a4a;
+  --warn-line: #7a6a2e;
+  --error-line: #7a3e3e;
+  --warn-bg: #5b4a1d;
+  --error-bg: #5b2424;
+  --file-bg: #3a3020;
+  --file-fg: #e8b169;
+  --ref-bg: #262f3d;
+  --ref-fg: #9ccbff;
   --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: dark;
@@ -33118,7 +33182,7 @@ ${n}`;
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 button, select, input, textarea { font: inherit; color: var(--text); }
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
 code, pre, kbd { font-family: var(--mono); }
 
 /* ---------- launcher and banner ---------- */
@@ -33196,8 +33260,8 @@ code, pre, kbd { font-family: var(--mono); }
 .btn.ghost { background: transparent; }
 .btn.danger { background: var(--danger); border-color: #a54848; color: #fff; }
 .btn.ghost.danger { background: transparent; color: var(--error); border-color: #6b3a3a; }
-.btn.ok { border-color: #3e7a4a; color: var(--ok); background: transparent; }
-.btn.warn { border-color: #7a6a2e; color: var(--warn); background: transparent; }
+.btn.ok { border-color: var(--ok-line); color: var(--ok); background: transparent; }
+.btn.warn { border-color: var(--warn-line); color: var(--warn); background: transparent; }
 .btn[aria-pressed="true"] { background: var(--bg-input); border-color: var(--accent-soft); }
 .icon { width: 28px; height: 28px; display: inline-grid; place-items: center; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--text); cursor: pointer; font-size: 14px; line-height: 1; }
 .icon.small { width: 24px; height: 24px; font-size: 13px; }
@@ -33211,9 +33275,9 @@ code, pre, kbd { font-family: var(--mono); }
 .textarea { width: 100%; resize: vertical; line-height: 1.5; padding: 6px 8px; }
 .textarea.mono, .mono { font-family: var(--mono); font-size: 12.5px; }
 .chip { font-size: 12px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border-2); color: var(--muted); white-space: nowrap; }
-.chip.ok { color: var(--ok); border-color: #3e7a4a; }
-.chip.error { color: var(--error); border-color: #7a3e3e; }
-.chip.busy { color: var(--warn); border-color: #7a6a2e; }
+.chip.ok { color: var(--ok); border-color: var(--ok-line); }
+.chip.error { color: var(--error); border-color: var(--error-line); }
+.chip.busy { color: var(--warn); border-color: var(--warn-line); }
 .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border-2); color: var(--muted); white-space: nowrap; }
 .tag.starter { color: #9ccbff; border-color: #34507a; }
 .tag.solution { color: var(--warn); border-color: #7a6a2e; }
@@ -33241,11 +33305,11 @@ code, pre, kbd { font-family: var(--mono); }
 .file { display: flex; align-items: center; border-radius: 6px; }
 .file.active { background: var(--bg-3); }
 .file-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 5px 6px; border: 0; background: transparent; cursor: pointer; text-align: left; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.file-icon { flex: none; width: 16px; height: 16px; display: inline-grid; place-items: center; border-radius: 4px; background: #3a3020; color: #e8b169; font: 700 10px var(--mono); }
-.file.ref .file-icon { background: #262f3d; color: #9ccbff; }
+.file-icon { flex: none; width: 16px; height: 16px; display: inline-grid; place-items: center; border-radius: 4px; background: var(--file-bg); color: var(--file-fg); font: 700 10px var(--mono); }
+.file.ref .file-icon { background: var(--ref-bg); color: var(--ref-fg); }
 .file-badge { flex: none; min-width: 16px; height: 16px; border-radius: 8px; font: 700 10px/16px var(--sans); text-align: center; padding: 0 4px; }
-.file-badge.warn { background: #5b4a1d; color: var(--warn); }
-.file-badge.err { background: #5b2424; color: var(--error); }
+.file-badge.warn { background: var(--warn-bg); color: var(--warn); }
+.file-badge.err { background: var(--error-bg); color: var(--error); }
 .file-actions { display: flex; opacity: 0; }
 .file:hover .file-actions, .file:focus-within .file-actions { opacity: 1; }
 .editor-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -33253,6 +33317,8 @@ code, pre, kbd { font-family: var(--mono); }
 .cm-host { flex: 1; min-height: 120px; overflow: hidden; }
 .cm-host .cm-editor { height: 100%; outline: none; }
 .cm-host .cm-scroller { font-family: var(--mono); line-height: 1.6; }
+.cm-host .cm-gutters, .cm-host .cm-content { line-height: 1.6; }
+.cm-host .cm-lineNumbers .cm-gutterElement { font-variant-numeric: tabular-nums; }
 .cm-host .cm-content { padding: 8px 0; }
 .cm-editor .cm-panels { background: var(--bg-2); color: var(--text); }
 .cm-editor .cm-panels input, .cm-editor .cm-panels button { font-size: 12px; }
@@ -33263,21 +33329,37 @@ textarea.fallback { flex: 1; width: 100%; height: 100%; resize: none; border: 0;
 .vresize { flex: none; height: 5px; cursor: row-resize; background: var(--bg-2); border-top: 1px solid var(--border); }
 .vresize:hover, .vresize:focus-visible { background: var(--accent); }
 .bottom { flex: none; height: 150px; min-height: 80px; display: flex; flex-direction: column; background: var(--bg-2); }
-.bottom-tabs .chip { font-size: 11.5px; padding: 1px 8px; margin-right: 8px; }
+.bottom-tabs .chip { white-space: nowrap; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; padding: 1px 8px; margin-right: 8px; }
 .toolbar { gap: 4px; }
 .toolbar .btn.small { padding: 4px 8px; }
 .more-menu { width: 260px; }
 .file-name { font-size: 12px; }
-.bottom-tabs { flex: none; display: flex; align-items: center; gap: 2px; padding: 0 6px; border-bottom: 1px solid var(--border); }
-.btab { border: 0; background: transparent; padding: 6px 9px; font-size: 12px; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; }
+.bottom-tabs { flex: none; display: flex; align-items: center; gap: 2px; padding: 0 6px; min-width: 0; white-space: nowrap; overflow: hidden; border-bottom: 1px solid var(--border); }
+.btab { flex: none; display: inline-flex; align-items: center; white-space: nowrap; border: 0; background: transparent; padding: 6px 9px; font-size: 12px; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; }
 .btab.active { color: var(--text); border-bottom-color: var(--accent); }
-.cursor-info { font: 11.5px var(--mono); color: var(--muted); margin-right: 6px; }
-.bottom-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 10px; font-size: 12.5px; }
+.cursor-info { font: 11.5px var(--mono); color: var(--muted); margin-right: 6px; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+.cursor-info .lc-s { display: none; }
+.bottom-tabs .icon { flex: none; }
+.panel[data-layout="chat"] .cursor-info .lc-k, .view[data-slot="left"] .cursor-info .lc-k { display: none; }
+.panel[data-layout="chat"] .cursor-info .lc-s, .view[data-slot="left"] .cursor-info .lc-s { display: inline; }
+.panel[data-layout="chat"] .bottom-tabs .chip, .view[data-slot="left"] .bottom-tabs .chip { max-width: 40%; }
+@media (max-width: 520px) { .cursor-info .lc-k { display: none; } .cursor-info .lc-s { display: inline; } }
+.keycap { display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font: 11px/1.5 var(--mono); opacity: .7; white-space: nowrap; }
+.empty .keycap, .small-print .keycap { margin: 0 2px; color: var(--muted); }
+.btab .count { display: inline-block; min-width: 16px; margin-left: 5px; padding: 0 4px; border-radius: 8px; font: 700 10px/16px var(--sans); text-align: center; }
+.btab .count.err { background: var(--error-bg); color: var(--error); }
+.btab .count.warn { background: var(--warn-bg); color: var(--warn); }
+.elapsed { font-variant-numeric: tabular-nums; }
+.run-status .btn { margin-left: 6px; }
+/* The Run cap leaves the toolbar when the panel is narrow (the toolbar must stay on one row); the key stays in the title. */
+.panel[data-layout="chat"] .toolbar .keycap, .panel:not([data-layout]) .toolbar .keycap { display: none; }
+@media (max-width: 520px) { .keycap { display: none; } }
+.bottom-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px 6px; font-size: 12.5px; }
 .problem { padding: 6px 0; border-bottom: 1px solid var(--border); }
 .problem-loc { border: 0; background: transparent; padding: 0; cursor: pointer; font: 12px var(--mono); color: var(--text); text-decoration: underline dotted; }
 .kind { font: 700 10.5px var(--sans); text-transform: uppercase; padding: 1px 5px; border-radius: 4px; }
-.kind.error { background: #5b2424; color: var(--error); }
-.kind.warning { background: #5b4a1d; color: var(--warn); }
+.kind.error { background: var(--error-bg); color: var(--error); }
+.kind.warning { background: var(--warn-bg); color: var(--warn); }
 .problem-msg { margin: 4px 0; white-space: pre-wrap; font-size: 12px; color: var(--text); }
 .problem-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .problem-actions .lbl { font-size: 11.5px; color: var(--muted); margin-right: 2px; }
@@ -33481,6 +33563,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
       revision: "Revision",
       interview: "Interview",
     },
+    QUIET_CHANGES = new Set(["run", "stats", "active", "snapshot"]),
     $d = class {
       constructor(e, t) {
         ((this.host = e),
@@ -33781,6 +33864,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
               ),
             ) ||
               (clearTimeout(this.mutationTimer),
+              // Re-choose the starter as soon as the messages are drawn; claude.ai can keep changing the page for seconds.
+              this.provisional && !chatUndrawn() && this.settleStarter(),
               (this.mutationTimer = setTimeout(
                 () => this.onPageSettled(),
                 400,
@@ -33827,6 +33912,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           (this.key = n),
           (this.loadedConversation = this.conversationId),
           (this.dirty = !1),
+          (this.quietDirty = !1),
           this.views.code.load(),
           this.views.exercise.load(),
           this.views.lld.load(),
@@ -33851,9 +33937,11 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
       async requestSnapshot(scope = "current") {
         let e = this.project;
         if (!e) return;
+        this.setStatus("Sending ⇣ Collect to Claude…");
         try {
           await ei(snapshotPrompt({ scope, own: this.ownFiles(e) }));
         } catch (n) {
+          this.setStatus("");
           this.toast(n.message, "error", 7e3);
           return;
         }
@@ -33912,7 +34000,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           t = e?.pendingSnapshot;
         if (!t || this.snapshotBusy) return;
         this.watchSnapshot();
-        if (isStreaming()) return this.setStatus("Waiting for Claude to finish the full code…");
+        let waited = (msg) => this.setStatus(msg, "", Math.floor((Date.now() - (t.at ?? Date.now())) / 1e3));
+        if (isStreaming()) return waited("Claude is writing your full code…");
         let c = collectTurns({ requests: t.requests ?? 1 / 0, assistants: t.assistants }),
           els = c?.replies ?? [],
           len = els.reduce((a, r) => a + (r.textContent ?? "").length, 0),
@@ -33922,11 +34011,12 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
         // read every 8 s, in case the page draws the request or answer in a way not recognised here.
         if (!seen || seen.el !== els[0] || seen.len !== len) {
           this.snapshotSeen = { el: els[0], len, at: Date.now(), read: 0 };
-          return this.setStatus("Waiting for Claude's full code…");
+          return waited(els.length ? "Claude is writing your full code…" : "Waiting for Claude to answer ⇣ Collect…");
         }
         let now = Date.now(),
           quiet = now - seen.at;
-        if (quiet < (els.length ? (c.finished ? 1500 : 4e3) : 8e3) || now - seen.read < 8e3) return;
+        if (quiet < (els.length ? (c.finished ? 1500 : 4e3) : 8e3) || now - seen.read < 8e3)
+          return els.length ? waited("Claude has stopped writing. Checking the answer is complete…") : void 0;
         seen.read = now;
         this.snapshotBusy = !0;
         let got;
@@ -33941,10 +34031,11 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
           ((e.pendingSnapshot = null), (this.snapshotSeen = null), clearTimeout(this.snapshotTimer), this.changed("snapshot"), this.setStatus(""));
           return this.toast("The ⇣ Collect request never reached this chat (Send was not pressed?), so nothing is waiting for it any more. Press ⇣ Collect to ask again.", "warn", 12e3);
         }
-        if (got.wait) return this.setStatus("Waiting for Claude's full code…");
+        if (got.wait) return waited("Waiting for Claude's full code…");
         // A reply without Java classes may still be growing (tool steps, a long pause): read it again while it
         // changes, and report only once it has surely finished.
         if (!javaTypeCount(got.blocks) && !c?.finished && quiet < (got.source === "saved" ? 2e4 : 6e4)) return;
+        this.setStatus("Loading Claude's code into the workspace…");
         ((e.pendingSnapshot = null), (this.snapshotSeen = null), clearTimeout(this.snapshotTimer), this.changed("snapshot"));
         await this.loadCollected(e, got, t.scope ?? got.scope ?? "current", c);
       }
@@ -34216,20 +34307,26 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
       }
       changed(e) {
         (e === "files" || e === "run") && this.views?.lld?.refreshSoon?.();
-        this.project &&
-          ((this.dirty = !0),
-          (this.project.updatedAt = Date.now()),
+        if (!this.project) return;
+        this.project.updatedAt = Date.now();
+        // Run results, counters, the open tab and Collect state are bookkeeping: save them without flagging your work unsaved.
+        if (QUIET_CHANGES.has(e)) return ((this.quietDirty = !0), this.saveSoon());
+        ((this.dirty = !0),
           this.setStatus("Unsaved changes"),
           (e === "files" || e === "meta") && this.updateTitle(),
           this.saveSoon());
       }
       saveSoon = ni(() => this.saveNow(!1), jk);
       async saveNow(e) {
-        if (!this.project || !this.key || (!this.dirty && !e)) return !0;
-        let t = JSON.parse(JSON.stringify(this.project));
+        if (!this.project || !this.key || (!this.dirty && !this.quietDirty && !e)) return !0;
+        let loud = this.dirty || e,
+          t = JSON.parse(JSON.stringify(this.project));
+        this.quietDirty = !1;
+        loud && this.setStatus("Saving\u2026");
+        let ok = await ua(this.key, t);
+        if (ok && !loud) return ((this.quietDirty ||= JSON.stringify(this.project) !== JSON.stringify(t)), !0);
         return (
-          this.setStatus("Saving\u2026"),
-          (await ua(this.key, t))
+          ok
             ? ((this.dirty =
                 JSON.stringify(this.project) !== JSON.stringify(t)),
               this.setStatus(
@@ -34272,7 +34369,7 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             ? await this.loadProject(t)
             : (!this.project ||
                 this.loadedConversation !== this.conversationId) &&
-              (await this.loadProject(this.latestStarter())),
+              (await this.loadProject(this.latestStarter()), (this.provisional = chatUndrawn())),
           this.applyLayout(),
           e && this.prefs.tab === "code" && this.views.code.editor?.focus(),
           this.prefs.tab === "java" && this.views.java.load(),
@@ -34465,9 +34562,17 @@ kbd { padding: 1px 5px; border: 1px solid var(--border-2); border-bottom-width: 
             ? "Unsaved changes"
             : "All changes saved"));
       }
-      setStatus(e, t = "") {
-        ((this.status.textContent = e),
-          (this.status.className = `status ${t}`.trim()));
+      // n > 0: seconds waited, shown after the text but outside what a screen reader announces.
+      setStatus(e, t = "", n = 0) {
+        if (((this.status.className = `status ${t}`.trim()), !(n > 0))) {
+          this.status.textContent = e;
+          return;
+        }
+        let sp = this.status.querySelector(".elapsed");
+        ((sp && this.status.firstChild?.nodeValue === e) ||
+          ((this.status.textContent = e),
+          (sp = this.status.appendChild(m("span", { class: "elapsed", "aria-hidden": "true" })))),
+          (sp.textContent = ` ${secondsText(n)}`));
       }
       toast(e, t = "ok", n = 3800) {
         ((this.toastEl.textContent = e),
@@ -34725,6 +34830,7 @@ ${c.content}`,
                 "ul",
                 {},
                 m("li", {}, m("kbd", {}, "Ctrl+Enter"), " submit to Claude"),
+                m("li", {}, m("kbd", {}, "Ctrl+Shift+Enter"), " run the main class"),
                 m("li", {}, m("kbd", {}, "Ctrl+S"), " save now"),
                 m(
                   "li",
@@ -34960,10 +35066,24 @@ ${c.content}`,
             this.prefs.tab === "code" &&
             !this.views.exercise.root.hidden &&
             this.views.exercise.renderBlocks(),
+          this.provisional && !chatUndrawn() && this.settleStarter(),
           this.project &&
             this.loadedConversation === ji() &&
             (this.applyPendingSnapshot(), this.prefs.autoCollect === !0 && this.collectFromChat()),
           this.checkSuggestion());
+      }
+      // The starter was chosen before the chat was drawn: choose again now, unless you already typed in it.
+      async settleStarter() {
+        this.provisional = !1;
+        if (this.panel.hidden || this.dirty || this.loadedConversation !== ji()) return;
+        let s = this.latestStarter(),
+          old = this.key,
+          was = this.project;
+        if (_b(ji(), Xn(s || "(empty)")) === old) return;
+        await this.loadProject(s);
+        // Drop the placeholder when nothing in it is yours (empty or still the starter), so it does not join the exercise list.
+        let untouched = was && !was.collected && was.files.every((f) => !f.content.trim() || f.content.trim() === (was.starter?.find((a) => a.name === f.name)?.content ?? "").trim());
+        untouched && (await Lb(old), await this.refreshExercises());
       }
       async onRouteChange() {
         let e = ji();
@@ -36157,7 +36277,7 @@ button {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 button:hover { border-color: #c15f3c; color: #a94f2f; }
-button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
+button:focus-visible { outline: 2px solid #c96442; outline-offset: 2px; }
 @media (prefers-color-scheme: dark) {
   button { color: #eee; background: rgba(40, 40, 40, 0.92); border-color: rgba(255, 255, 255, 0.2); }
   button:hover { color: #f2a07f; }
@@ -36196,8 +36316,10 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
   function kP() {
     if (((Rd = 0), !ye)) return;
     let i = Ms();
-    if (!i) {
+    // No lesson yet (empty new chat): nothing for the chips to act on, and they would cover the greeting.
+    if (!i || !document.querySelector(`${nP}, ${sP}`)) {
       ye.style.display = "none";
+      cxPad(0);
       return;
     }
     let t = (
@@ -36207,6 +36329,7 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
     ).getBoundingClientRect();
     if (!t.width || !cxAtBottom()) {
       ye.style.display = "none";
+      cxPad(0);
       return;
     }
     ((ye.style.display = ""),
@@ -36214,6 +36337,24 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
       (ye.style.width = `${Math.round(Math.max(120, t.width - cxReserve(t)))}px`));
     let n = ye.getBoundingClientRect().height || 30;
     ye.style.top = `${Math.round(t.top - n - 8)}px`;
+    cxPad(n + 8);
+  }
+  // Room under the last reply so the chips never sit on its final lines.
+  // Added on top of the page's own bottom padding (which often already clears the reply box); restored as found.
+  let cxPadded = null,
+    cxBase = { px: 0, inline: "" };
+  function cxUnpad() {
+    cxPadded && (cxPadded.style.setProperty("padding-bottom", cxBase.inline), (cxPadded = null));
+  }
+  function cxPad(px) {
+    let e = cxScroller;
+    if (cxPadded && cxPadded !== e) cxUnpad();
+    if (!e || !px) return cxUnpad();
+    if (!cxPadded) {
+      cxBase = { px: parseFloat(getComputedStyle(e).paddingBottom) || 0, inline: e.style.getPropertyValue("padding-bottom") };
+      cxPadded = e;
+    }
+    e.style.setProperty("padding-bottom", `${Math.round(cxBase.px + px)}px`);
   }
   // Room the lifted buttons take at the right end of the chips' line (0 when they sit in the corner).
   function cxReserve(t) {
@@ -36247,7 +36388,7 @@ button:focus-visible { outline: 2px solid #0b57d0; outline-offset: 2px; }
   }
   function k0(i, e, t) {
     if (((Ad = t ?? Ad), !i)) {
-      (ye?.remove(), (ye = null));
+      (ye?.remove(), (ye = null), cxPad(0));
       return;
     }
     ((!ye || !ye.isConnected) && $P(),

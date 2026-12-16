@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeNotes, newNote, listNotes, sortNotes, exportOrder, noteForChat, mergeNotes, externalChange, createSaver, displayTitle, unusedImages, isNoteImgKey, isImageDataUrl, formatNoteDate } from '../../src/prep/notes.js';
+import { normalizeNotes, newNote, listNotes, sortNotes, exportOrder, noteForChat, mergeNotes, externalChange, createSaver, displayTitle, unusedImages, noteStats, statsLabel, isNoteImgKey, isImageDataUrl, formatNoteDate } from '../../src/prep/notes.js';
 
 const note = (id, o = {}) => newNote({ id, now: 1000, ...o });
 
@@ -111,6 +111,16 @@ test('saver: a failed write keeps the text, says failed, and Retry writes it', a
   assert.equal(log.status.at(-1), 'saved');
 });
 
+test('saver: discard after a failed write drops the value, so flush (and leaving the note) succeeds', async () => {
+  const { saver, log } = rig({ fail: true });
+  saver.change('lost on purpose');
+  assert.equal(await saver.flush(), false);
+  saver.discard();
+  assert.equal(saver.isPending(), false);
+  assert.equal(await saver.flush(), true);
+  assert.deepEqual(log.writes, []);
+});
+
 test('saver: text typed during a write is written next, newest last', async () => {
   const writes = [];
   let release;
@@ -156,4 +166,15 @@ test('storage split: a save writes the index (no text) and only that note text; 
   assert.ok(isNoteBodyKey('ccpNote:a1') && !isNoteBodyKey('ccpNotes') && !isNoteBodyKey('ccpNote:a b'));
   assert.equal(mergeNoteBody({ md: 'new', updatedAt: 9 }, { md: 'old', updatedAt: 3 }).md, 'new');
   assert.equal(mergeNoteBody({ md: 'x', updatedAt: 3 }, { md: 'y', updatedAt: 3 }).md, 'y');
+});
+
+test('note stats count words, skip picture references and round the reading time', () => {
+  assert.deepEqual(noteStats(''), { words: 0, minutes: 0 });
+  assert.equal(noteStats('one two  three\nfour').words, 4);
+  assert.equal(noteStats('# Title\n\n- point one\n\n![Pasted image](ccp-img:abc_1)\n⟦Adding image 2…⟧ end').words, 4);
+  assert.deepEqual(noteStats('word '.repeat(412)), { words: 412, minutes: 2 });
+  assert.equal(noteStats('hi').minutes, 1);
+  assert.equal(statsLabel(noteStats('word '.repeat(412))), '412 words · 2 min read');
+  assert.equal(statsLabel(noteStats('one')), '1 word · 1 min read');
+  assert.equal(statsLabel(noteStats('![x](ccp-img:a)')), '');
 });

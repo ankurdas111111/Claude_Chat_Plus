@@ -38,6 +38,60 @@ const check = async (name, fn) => {
 const assert = (c, m) => {
   if (!c) throw new Error(m);
 };
+// WCAG ratios below 4.5 inside a shadow host: token text colours on token backgrounds, and visible chips/muted text as rendered.
+const lowContrast = (page, hostId, scopeSel, texts, dark = false) =>
+  page.evaluate(
+    ([hostId, scopeSel, texts, dark]) => {
+      const host = document.getElementById(hostId);
+      const theme = host.dataset.theme;
+      if (dark) host.dataset.theme = 'dark';
+      const scope = host.shadowRoot.querySelector(scopeSel);
+      const rgba = (s) => {
+        const [r, g, b, a = 1] = (s.match(/[\d.]+/g) ?? []).map(Number);
+        return [r, g, b, a];
+      };
+      const lum = ([r, g, b]) => {
+        const f = (c) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      };
+      const ratio = (x, y) => {
+        const [hi, lo] = [lum(x), lum(y)].sort((p, q) => q - p);
+        return (hi + 0.05) / (lo + 0.05);
+      };
+      const over = (top, under) => top.slice(0, 3).map((c, i) => top[3] * c + (1 - top[3]) * under[i]).concat(1);
+      const bgOf = (el) => {
+        const layers = [];
+        for (let e = el; e; e = e.parentElement ?? e.getRootNode().host) {
+          const c = rgba(getComputedStyle(e).backgroundColor);
+          if (c[3] > 0) layers.push(c);
+          if (c[3] === 1) break;
+        }
+        return layers.reduceRight((acc, l) => over(l, acc), [255, 255, 255, 1]);
+      };
+      const probe = document.createElement('span');
+      scope.append(probe);
+      const val = (v) => {
+        probe.style.color = `var(${v})`;
+        return rgba(getComputedStyle(probe).color);
+      };
+      const fails = [];
+      for (const t of texts)
+        for (const b of ['--bg', '--bg-2', '--bg-3']) {
+          const r = ratio(val(t), val(b));
+          if (r < 4.5) fails.push(`${t} on ${b}: ${r.toFixed(2)}`);
+        }
+      probe.remove();
+      for (const el of scope.querySelectorAll('.chip, .status, .muted, .empty, .meta, .hint')) {
+        if (!el.getClientRects().length || !el.textContent.trim() || getComputedStyle(el).visibility === 'hidden') continue;
+        const bg = bgOf(el);
+        const r = ratio(over(rgba(getComputedStyle(el).color), bg), bg);
+        if (r < 4.5) fails.push(`${el.className} "${el.textContent.trim().slice(0, 24)}": ${r.toFixed(2)}`);
+      }
+      if (dark) theme ? (host.dataset.theme = theme) : delete host.dataset.theme;
+      return fails;
+    },
+    [hostId, scopeSel, texts, dark],
+  );
 
 const ctx = await chromium.launchPersistentContext(profile, {
   headless: false,
@@ -320,6 +374,85 @@ await check('inline ask: if the helper window was used for another chat, nothing
   await card.locator('.ia-x').click();
 });
 
+await check('ui polish before collect: chips off the greeting and last reply; one primary per bar, 2px ring; another chat shows no run yet; dark text >= 4.5:1', async () => {
+  if (await ws.locator('#panel').isVisible()) await ws.locator('#close').click();
+  await page.waitForTimeout(600);
+  // AC-4: scrolled to the end, the chips sit below the last reply line.
+  await page.evaluate(() => {
+    for (const m of [document.querySelector('main'), document.scrollingElement]) m.scrollTop = m.scrollHeight;
+  });
+  await page.waitForTimeout(900);
+  const chips = () =>
+    page.evaluate(() => {
+      const q = document.querySelector('cx-quick');
+      const shown = !!q && getComputedStyle(q).display !== 'none';
+      const tops = [...(q?.shadowRoot.querySelectorAll('button') ?? [])].map((b) => b.getBoundingClientRect()).filter((r) => r.height).map((r) => r.top);
+      const replies = document.querySelectorAll('.font-claude-response');
+      const rg = document.createRange();
+      if (replies.length) rg.selectNodeContents(replies[replies.length - 1]);
+      // lines on screen only (the scroller clips the rest)
+      const view = document.querySelector('main').getBoundingClientRect();
+      const rects = [...rg.getClientRects()].filter((r) => r.height && r.bottom <= view.bottom + 0.5);
+      return { shown, chipsTop: Math.min(...tops), lastLine: rects.length ? Math.max(...rects.map((r) => r.bottom)) : null };
+    });
+  const long = await chips();
+  assert(long.shown && long.lastLine !== null && long.lastLine <= long.chipsTop, `chips cover the last reply line: ${JSON.stringify(long)}`);
+  // AC-4: an empty new chat shows no chips.
+  await page.evaluate(() => document.querySelector('main').replaceChildren());
+  await page.waitForTimeout(1500);
+  const empty = await chips();
+  assert(!empty.shown || empty.chipsTop === Infinity, `chips on an empty chat: ${JSON.stringify(empty)}`);
+  await page.goto(LESSON);
+  await page.waitForTimeout(1800);
+  // AC-6: the chat Run toolbar has one solid primary (Run again).
+  await page.locator('cx-code-toolbar').last().getByRole('button', { name: '▶ Run' }).click();
+  await page.locator('cx-run .box').last().locator('.status.ok, .status.err').waitFor({ timeout: 30000 });
+  const runPrim = await page.locator('cx-run').last().evaluate((r) => [...r.shadowRoot.querySelectorAll('button.primary')].filter((b) => b.getClientRects().length).map((b) => b.textContent.trim()));
+  assert(runPrim.length === 1 && /Run again/.test(runPrim[0]), `chat Run toolbar primaries: ${runPrim}`);
+  // AC-6: the workspace toolbar has one solid primary (Run); Tab from it reaches a ghost button with a 2px solid ring.
+  await page.locator('cx-code-toolbar').nth(2).getByRole('button', { name: 'Open in workspace' }).click();
+  await ws.locator('#panel').waitFor({ state: 'visible' });
+  await page.waitForTimeout(1200);
+  const choice = ws.locator('.choice').first();
+  if (await choice.isVisible().catch(() => false)) await choice.click();
+  await page.waitForTimeout(600);
+  const prim = await ws.locator('.code-view .toolbar .btn.primary').evaluateAll((els) => els.filter((e) => e.getClientRects().length).map((e) => e.textContent.trim()));
+  assert(prim.length === 1 && /Run/.test(prim[0]), `workspace toolbar primaries: ${prim}`);
+  await ws.locator('.code-view .toolbar .btn.primary').focus();
+  const focused = () =>
+    page.evaluate(() => {
+      const a = document.getElementById('claude-java-ide-host').shadowRoot.activeElement;
+      const s = getComputedStyle(a);
+      return { text: a.textContent.trim().slice(0, 40), ghost: a.classList.contains('ghost'), fv: a.matches(':focus-visible'), w: s.outlineWidth, st: s.outlineStyle };
+    });
+  let ring = await focused();
+  assert(/Run/.test(ring.text), `Run did not take focus: ${JSON.stringify(ring)}`);
+  for (let i = 0; i < 6 && !ring.ghost; i += 1) {
+    await page.keyboard.press('Tab');
+    ring = await focused();
+  }
+  assert(ring.ghost && ring.fv && ring.w === '2px' && ring.st === 'solid', `focus ring: ${JSON.stringify(ring)}`);
+  // AC-8: the workspace (dark) muted and chip text.
+  const wsLow = await lowContrast(page, 'claude-java-ide-host', '#panel', ['--muted', '--ok', '--error', '--warn', '--text']);
+  assert(!wsLow.length, `workspace contrast: ${wsLow.join('; ')}`);
+  // AC-1: run in this chat, then open another chat: its Output says no run yet (not this chat's run).
+  await ws.locator('.code-view .toolbar .btn.primary').click();
+  await ws.locator('.run-status').waitFor({ timeout: 30000 });
+  assert(/exit code/.test(await ws.locator('.bottom-body').innerText()), 'no run output in this chat');
+  const go = (p) =>
+    page.evaluate((p) => {
+      history.pushState({}, '', p);
+      document.body.append(document.createElement('div'));
+    }, p);
+  await go('/chat/7a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d');
+  await page.waitForTimeout(2000);
+  await ws.getByRole('tab', { name: 'Output' }).click();
+  const other = await ws.locator('.bottom-body').innerText();
+  assert(/No run yet for this chat/.test(other), `chat B Output: ${other.slice(0, 200)}`);
+  await go(new URL(LESSON).pathname);
+  await page.waitForTimeout(2000);
+});
+
 await check('collect: Claude\'s latest files win over a broken extra file and a file re-declaring their classes; it compiles', async () => {
   const typeFile = async (name, code) => {
     await ws.locator('button[title="New file"], button[aria-label="New file"]').first().click();
@@ -374,6 +507,16 @@ await check('collect: Claude\'s latest files win over a broken extra file and a 
   assert(refs.some((r) => r.includes("Broken (not in Claude's latest)")), `refs: ${refs}`);
   assert(refs.some((r) => r.includes('Shapes (before Collect)')), `refs: ${refs}`);
   assert(files.some((f) => f.includes('Shapes.java')), 'Shapes.java (still holds Square) should stay');
+  // AC-3: after Collect, the first and last line numbers sit on their content lines (within 1px).
+  await page.waitForTimeout(300);
+  const gutter = await page.evaluate(() => {
+    const ed = [...document.getElementById('claude-java-ide-host').shadowRoot.querySelectorAll('.cm-editor')].find((e) => e.getClientRects().length);
+    const nums = [...ed.querySelectorAll('.cm-lineNumbers .cm-gutterElement')].filter((e) => e.offsetHeight && /^\d+$/.test(e.textContent.trim()));
+    const lines = [...ed.querySelectorAll('.cm-content .cm-line')];
+    const off = (g) => g.getBoundingClientRect().top - lines[Number(g.textContent) - 1].getBoundingClientRect().top;
+    return { n: nums.length, lines: lines.length, first: off(nums[0]), last: off(nums[nums.length - 1]) };
+  });
+  assert(gutter.n > 1 && Math.abs(gutter.first) <= 1 && Math.abs(gutter.last) <= 1, `gutter vs lines: ${JSON.stringify(gutter)}`);
 });
 
 await check('problems: plain words under the error; Hint then Smallest fix are answered in the helper card by the error (hint code folded), More help steps on; never the lesson chat', async () => {
@@ -839,6 +982,226 @@ await check('palette: finds actions with their shortcuts (prompt searches unchan
   await card.getByRole('button', { name: 'Got it' }).click();
 });
 
+// ---- UI upgrades: tab keys, palette Go to / Recent / footer, overlay focus, live regions, Run card ----
+const toolsState = () =>
+  page.evaluate(() => {
+    const root = document.querySelector('#ccp-tools-host').shadowRoot;
+    const tabs = [...root.querySelectorAll('[role="tab"]')];
+    const strip = root.querySelector('.tabs').getBoundingClientRect();
+    const sel = tabs.find((t) => t.getAttribute('aria-selected') === 'true');
+    const act = root.activeElement;
+    const box = (act ?? sel)?.getBoundingClientRect();
+    return {
+      selected: sel?.dataset.tab,
+      tabindex: tabs.map((t) => t.tabIndex).join(','),
+      labelled: root.querySelector('#ccp-panel').getAttribute('aria-labelledby'),
+      active: act?.id ?? '',
+      inView: !!box && box.left >= strip.left - 1 && box.right <= strip.right + 1,
+      titles: tabs.map((t) => t.title),
+    };
+  });
+
+await check('tools tabs: arrows reach Export inside the strip, Alt+Shift+1..8 jump, titles carry the keys', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  await page.locator('.ProseMirror').click();
+  await page.keyboard.press('Alt+Shift+KeyL');
+  await tools.locator('#ccp-tab-plan').waitFor({ timeout: 3000 });
+  await tools.locator('#ccp-tab-plan').focus();
+  for (let i = 0; i < 7; i += 1) await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(500);
+  const st = await toolsState();
+  assert(st.selected === 'export' && st.active === 'ccp-tab-export' && st.inView, `after 7 x ArrowRight: ${JSON.stringify(st)}`);
+  assert(st.tabindex === '-1,-1,-1,-1,-1,-1,-1,0' && st.labelled === 'ccp-tab-export', JSON.stringify(st));
+  assert(st.titles[6] === 'Notes (Alt+Shift+7)' && st.titles[0] === 'Plan (Alt+Shift+1)', st.titles.join('|'));
+  await page.keyboard.press('Home');
+  await page.waitForTimeout(300);
+  assert((await toolsState()).selected === 'plan', 'Home did not select Plan');
+  // Chords match the physical digit key; plain Alt+digit and Ctrl/Meta combinations do nothing.
+  await page.keyboard.press('Alt+Shift+Digit7');
+  await page.waitForTimeout(400);
+  assert((await toolsState()).selected === 'notes', 'Alt+Shift+7 did not open Notes');
+  await page.keyboard.press('Alt+Digit2');
+  await page.keyboard.press('Control+Alt+Shift+Digit2');
+  await page.keyboard.press('Meta+Alt+Shift+Digit2');
+  await page.waitForTimeout(300);
+  assert((await toolsState()).selected === 'notes', 'a wrong chord moved the tab');
+  for (const [i, id] of ['plan', 'concepts', 'interview', 'outline', 'prompts', 'bookmarks', 'notes', 'export'].entries()) {
+    await page.keyboard.press(`Alt+Shift+Digit${i + 1}`);
+    await page.waitForTimeout(150);
+    assert((await toolsState()).selected === id, `Alt+Shift+${i + 1} -> ${(await toolsState()).selected}`);
+  }
+  await page.keyboard.press('Escape');
+  // Closed panel: the chord opens it on that tab.
+  await page.locator('.ProseMirror').click();
+  await page.keyboard.press('Alt+Shift+Digit4');
+  await tools.locator('.panel').waitFor({ state: 'visible', timeout: 3000 });
+  assert((await toolsState()).selected === 'outline', 'chord did not open the closed panel on Outline');
+  await page.keyboard.press('Escape');
+});
+
+await check('palette: Go to actions with aliases, Recent (max 3, memory only), footer hints, key cap, focus kept and returned', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  const open = async () => {
+    await page.locator('.ProseMirror').click();
+    await page.keyboard.press('Alt+Shift+KeyP');
+    await tools.locator('.pal-input').waitFor({ state: 'visible', timeout: 3000 });
+    await page.waitForFunction(() => document.querySelector('#ccp-tools-host').shadowRoot.activeElement?.classList.contains('pal-input'), null, { timeout: 3000 });
+  };
+  await open();
+  assert((await tools.locator('.pal-row .keycap').count()) === 1, 'no key cap in the palette input row');
+  assert((await tools.locator('.palette').getAttribute('aria-label')) && (await tools.locator('.palette').getAttribute('role')) === 'dialog', 'palette is not a labelled dialog');
+  for (let i = 0; i < 10; i += 1) await page.keyboard.press('Tab');
+  assert(await tools.locator('.pal-input').evaluate((el) => el.getRootNode().activeElement === el), 'Tab left the palette');
+  await tools.locator('.pal-input').fill('docx');
+  const first = tools.locator('.pal-item').first();
+  assert(/Go to Export/.test(await first.innerText()) && /docx/.test(await first.innerText()), await first.innerText());
+  const foot = (await tools.locator('.pal-foot').innerText()).replace(/\s+/g, ' ');
+  assert(/Enter/.test(foot) && /Esc/.test(foot) && /Alt\s*Shift\s*8/.test(foot), `footer: ${foot}`);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(400);
+  assert((await toolsState()).selected === 'export', 'Go to Export did not open Export');
+  await page.keyboard.press('Escape');
+  await open();
+  const groups = await tools.locator('.pal-group').evaluateAll((els) => els.map((e) => e.textContent));
+  assert(groups[0] === 'Recent' && groups[1] === 'All actions', `groups: ${groups}`);
+  assert(/Go to Export/.test(await tools.locator('.pal-item').first().innerText()), 'Recent does not start with the last action');
+  await page.keyboard.press('Escape');
+  for (const q of ['concepts', 'notes', 'outline']) {
+    await open();
+    await tools.locator('.pal-input').fill(`go to ${q}`);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Escape');
+  }
+  await open();
+  const recent = await tools.locator('.palette').evaluate((p) => {
+    const kids = [...p.querySelectorAll('.pal-list > li')];
+    const from = kids.findIndex((k) => k.classList.contains('pal-group') && k.textContent === 'Recent');
+    const to = kids.findIndex((k, i) => i > from && k.classList.contains('pal-group'));
+    return kids.slice(from + 1, to).map((k) => k.textContent.split('(')[0].trim());
+  });
+  assert(recent.length === 3 && /Outline/.test(recent[0]), `recent: ${recent}`);
+  await page.keyboard.press('Escape');
+  assert(await page.evaluate(() => document.activeElement?.classList.contains('ProseMirror')), 'focus did not return to the message box');
+  const keys = await sw.evaluate(async () => Object.keys(await chrome.storage.local.get(null)));
+  assert(!keys.some((k) => /recent/i.test(k)), `a recents key was stored: ${keys}`);
+});
+
+await check('keyboard shortcuts card: a labelled dialog that holds Tab, lists Alt+Shift+1..8 and gives focus back on Esc', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  await page.locator('.ProseMirror').click();
+  await page.keyboard.press('Alt+Shift+KeyP');
+  await tools.locator('.pal-input').waitFor({ state: 'visible', timeout: 3000 });
+  await tools.locator('.pal-input').fill('keyboard');
+  await page.keyboard.press('Enter');
+  const card = tools.locator('.welcome[role="dialog"]');
+  await card.waitFor({ timeout: 3000 });
+  assert((await card.getAttribute('aria-labelledby')) === 'ccp-card-title', 'card is not labelled');
+  assert(/Alt\s*\+\s*Shift\s*\+\s*1…8/.test(await card.innerText()), await card.innerText());
+  for (let i = 0; i < 4; i += 1) await page.keyboard.press('Tab');
+  assert(await page.evaluate(() => document.querySelector('#ccp-tools-host').shadowRoot.activeElement?.textContent === 'Got it'), 'Tab left the card');
+  await page.keyboard.press('Escape');
+  assert((await card.count()) === 0, 'Esc did not close the card');
+  assert(await page.evaluate(() => document.activeElement?.classList.contains('ProseMirror')), 'focus did not return to the opener');
+});
+
+await check('live regions: the alert region has no aria-live of its own; no inline style attributes in the extension shadow roots', async () => {
+  await page.goto(LESSON);
+  await page.waitForTimeout(1800);
+  const r = await page.evaluate(() => {
+    const root = document.querySelector('#ccp-tools-host').shadowRoot;
+    const alert = root.querySelector('[role="alert"].sr-only');
+    const status = root.querySelector('[role="status"].sr-only');
+    const styled = [...document.querySelectorAll('#ccp-tools-host, cx-run')].flatMap((h) => [...(h.shadowRoot?.querySelectorAll('[style]') ?? [])].map((e) => `${h.tagName}>${e.outerHTML.slice(0, 80)}`));
+    return { alertLive: alert?.hasAttribute('aria-live'), hasAlert: !!alert, hasStatus: !!status, styled };
+  });
+  assert(r.hasAlert && r.hasStatus && !r.alertLive, JSON.stringify(r));
+  assert(!r.styled.length, `inline style attributes: ${r.styled}`);
+});
+
+await check('chat Run card: key cap, status region, Copy output (copied / blocked), Previous runs capped at 5 and cleared on chat switch, elapsed seconds', async () => {
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://claude.ai' });
+  if (await ws.locator('#panel').isVisible()) await ws.locator('#close').click();
+  const card = () => page.locator('cx-run').last();
+  const read = (sel) => card().evaluate((r, sel) => r.shadowRoot.querySelector(sel)?.textContent ?? '', sel);
+  await page.locator('cx-code-toolbar').last().getByRole('button', { name: '▶ Run' }).click();
+  await page.locator('cx-run .box').last().locator('.status.ok, .status.err').waitFor({ timeout: 30000 });
+  assert((await page.locator('cx-run').last().evaluate((r) => !!r.shadowRoot.querySelector('button.primary .keycap'))), 'Run again has no key cap');
+  assert(/Ctrl|⌘/.test(await card().evaluate((r) => r.shadowRoot.querySelector('button.primary').title)), 'Run again title has no key');
+  const region = await card().evaluate((r) => {
+    const live = r.shadowRoot.querySelector('[role="status"]');
+    return { live: live?.textContent, chip: r.shadowRoot.querySelector('.status').textContent, hasLive: live?.hasAttribute('aria-live') };
+  });
+  assert(region.live && region.live === region.chip && !region.hasLive, JSON.stringify(region));
+  // Copy output: granted + a real click copies; an untrusted click without permission is blocked.
+  const shown = await card().evaluate((r) => [...r.shadowRoot.querySelectorAll('pre')].map((p) => p.textContent).join('\n'));
+  const copy = card().locator('.bar button').first();
+  assert((await copy.innerText()) === 'Copy output', 'first bar button is not Copy output');
+  await copy.click();
+  await page.waitForTimeout(300);
+  assert((await copy.innerText()) === 'Copied', `copy label: ${await copy.innerText()}`);
+  const clip = await page.evaluate(() => navigator.clipboard.readText());
+  assert(clip.length > 0 && shown.includes(clip.split('\n')[0]), `clipboard ${JSON.stringify(clip)} vs ${JSON.stringify(shown)}`);
+  // Denied: the clipboard call is stubbed to reject inside the extension's own (isolated) JS world.
+  await page.waitForTimeout(1700);
+  assert((await copy.innerText()) === 'Copy output', 'the label did not return to Copy output');
+  const cdp = await ctx.newCDPSession(page);
+  const worlds = [];
+  cdp.on('Runtime.executionContextCreated', (e) => e.context.auxData?.type === 'isolated' && /^chrome-extension:/.test(e.context.origin) && worlds.push(e.context.id));
+  await cdp.send('Runtime.enable');
+  const stub = (expression) => Promise.all(worlds.map((contextId) => cdp.send('Runtime.evaluate', { contextId, expression })));
+  await stub("navigator.clipboard.writeText = () => Promise.reject(new DOMException('denied', 'NotAllowedError'))");
+  await copy.click();
+  await page.waitForTimeout(300);
+  const blocked = await copy.innerText();
+  await stub('delete navigator.clipboard.writeText');
+  await cdp.detach();
+  assert(worlds.length > 0 && blocked === 'Copy blocked', `no Copy blocked after a denied copy (${worlds.length} worlds): ${blocked}`);
+  // History: hidden after the first run, appears after the second, never more than 5.
+  assert((await card().evaluate((r) => !!r.shadowRoot.querySelector('.history'))) === false, 'history shown after one run');
+  for (let i = 0; i < 6; i += 1) {
+    await card().evaluate((r) => r.shadowRoot.querySelector('button.primary').click());
+    await page.waitForTimeout(150);
+    await page.locator('cx-run .box').last().locator('.status.ok, .status.err').waitFor({ timeout: 30000 });
+    await page.waitForTimeout(150);
+  }
+  const hist = await card().evaluate((r) => r.shadowRoot.querySelector('.history summary')?.textContent ?? '');
+  assert(hist === 'Previous runs (5)', `history: ${hist}`);
+  // A different chat: the same card starts over (nothing was saved).
+  await page.evaluate(() => history.pushState({}, '', '/chat/aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb'));
+  await card().evaluate((r) => r.shadowRoot.querySelector('button.primary').click());
+  await page.locator('cx-run .box').last().locator('.status.ok, .status.err').waitFor({ timeout: 30000 });
+  assert((await card().evaluate((r) => !!r.shadowRoot.querySelector('.history'))) === false, 'history survived a chat switch');
+  await page.evaluate((u) => history.pushState({}, '', new URL(u).pathname), LESSON);
+  // Elapsed seconds on a slow run; gone when it ends.
+  await page.evaluate(() => {
+    const code = [...document.querySelectorAll('pre code')].pop();
+    code.textContent = 'public class Main { public static void main(String[] a) throws Exception { Thread.sleep(2600); System.out.println("done"); } }';
+  });
+  await page.waitForTimeout(500);
+  await page.locator('cx-code-toolbar').last().getByRole('button', { name: '▶ Run' }).click();
+  await page.waitForFunction(() => /Running… \d+ s/.test([...document.querySelectorAll('cx-run')].pop()?.shadowRoot?.querySelector('.status')?.textContent ?? ''), null, { timeout: 8000 });
+  await page.locator('cx-run .box').last().locator('.status.ok, .status.err').waitFor({ timeout: 30000 });
+  assert(!/Running/.test(await read('.status')), `status after the run: ${await read('.status')}`);
+});
+
+await check('notes: word count and reading time beside the save chip, updated after typing, pictures ignored', async () => {
+  const tools = page.locator('#ccp-tools-host');
+  await page.keyboard.press('Alt+Shift+Digit7');
+  const ta = tools.locator('.n-ta');
+  await ta.waitFor({ timeout: 4000 });
+  await ta.fill('');
+  await ta.fill('one two three four five\n\n![Pasted image](ccp-img:abc123)\n');
+  await page.waitForTimeout(700);
+  const stats = await tools.locator('.n-stats').innerText();
+  assert(stats === '5 words · 1 min read', `stats: ${stats}`);
+  assert(!(await tools.locator('.n-stats').getAttribute('role')), 'the count is announced');
+  await ta.fill('');
+  await page.waitForTimeout(500);
+  assert(await tools.locator('.n-stats').isHidden(), 'stats shown for an empty note');
+  await page.keyboard.press('Escape');
+});
+
 await check('palettes: Graphite repaints the page and code blocks; self-check confirms on the fixture', async () => {
   await sw.evaluate(async () => {
     const { chatPrefs = {} } = await chrome.storage.local.get('chatPrefs');
@@ -1253,6 +1616,20 @@ await check('notes: paste HTML and a screenshot, autosave survives a reload, .do
   const title = tools.getByRole('textbox', { name: 'Note title' });
   const text = tools.getByRole('textbox', { name: 'Note text' });
   await text.waitFor({ timeout: 4000 });
+  // AC-5: at 1280x720 the Notes tab is fully visible and the panel ends above the reply box.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.waitForTimeout(300);
+  const geo = await page.evaluate(() => {
+    const root = document.getElementById('ccp-tools-host').shadowRoot;
+    const tab = root.querySelector('#ccp-tab-notes').getBoundingClientRect();
+    const strip = root.querySelector('#ccp-tab-notes').parentElement.getBoundingClientRect();
+    const panel = root.querySelector('.panel').getBoundingClientRect();
+    const box = document.querySelector('div.ProseMirror[contenteditable="true"]').closest('fieldset').getBoundingClientRect();
+    return { tabIn: tab.left >= strip.left - 0.5 && tab.right <= strip.right + 0.5, panelBottom: panel.bottom, boxTop: box.top };
+  });
+  assert(geo.tabIn, 'Notes tab label clipped at 1280x720');
+  assert(geo.panelBottom <= geo.boxTop, `panel covers the reply box: ${JSON.stringify(geo)}`);
+  await page.setViewportSize({ width: 1400, height: 900 });
   assert((await title.inputValue()) === 'Sum of N numbers', `title: ${await title.inputValue()}`);
   assert((await text.getAttribute('placeholder')).startsWith('Paste text or a screenshot'), 'placeholder');
   await page.waitForTimeout(900);
@@ -1304,7 +1681,37 @@ await check('notes: paste HTML and a screenshot, autosave survives a reload, .do
     return bmp.width;
   }, stored.key);
   assert(w <= 1600 && w > 1000, `stored width ${w}`);
-  assert(/Saved \d\d:\d\d/.test(await tools.locator('.n-status').innerText()), 'status after save');
+  const st = await tools.locator('.n-status').innerText();
+  assert(/Saved on this device/.test(st), `status after save: ${JSON.stringify(st)}`);
+  assert((await tools.locator('.n-foot .btn.primary').allInnerTexts()).join('|') === 'Download all notes .docx', 'one primary action in the Notes footer');
+  // AC-8: the tools panel in the dark theme, Notes open with its status chip.
+  const toolsLow = await lowContrast(page, 'ccp-tools-host', '.panel', ['--muted', '--ok', '--error', '--warn', '--accent-text', '--text'], true);
+  assert(!toolsLow.length, `tools contrast: ${toolsLow.join('; ')}`);
+  // AC-7: a failed save shows Failed with Retry and stays failed; Retry after storage is back shows Saved.
+  const cdp = await ctx.newCDPSession(page);
+  const worlds = [];
+  cdp.on('Runtime.executionContextCreated', (e) => worlds.push(e.context));
+  await cdp.send('Runtime.enable');
+  await page.waitForTimeout(300);
+  const extWorlds = worlds.filter((w) => /^chrome-extension:/.test(w.origin)).map((w) => w.id);
+  assert(extWorlds.length, 'no extension world found');
+  const evalIn = (expression) => Promise.all(extWorlds.map((contextId) => cdp.send('Runtime.evaluate', { contextId, expression }).catch(() => null)));
+  await evalIn("globalThis.__realSet = chrome.storage.local.set; chrome.storage.local.set = () => Promise.reject(new Error('storage down'))");
+  try {
+    await text.evaluate((ta) => ta.setSelectionRange(ta.value.length, ta.value.length));
+    await text.focus();
+    await page.keyboard.type(' x');
+    await tools.locator('.n-status', { hasText: 'Failed' }).waitFor({ timeout: 5000 });
+    await page.waitForTimeout(1500);
+    assert((await tools.locator('.n-status').innerText()) === 'Failed', 'Failed did not persist');
+    assert(await tools.locator('.n-fail', { hasText: 'Not saved' }).getByRole('button', { name: 'Retry' }).isVisible(), 'Retry not shown');
+  } finally {
+    await evalIn('if (globalThis.__realSet) chrome.storage.local.set = globalThis.__realSet');
+  }
+  await tools.locator('.n-fail', { hasText: 'Not saved' }).getByRole('button', { name: 'Retry' }).click();
+  await tools.locator('.n-status', { hasText: 'Saved on this device' }).waitFor({ timeout: 5000 });
+  assert(await tools.locator('.n-fail', { hasText: 'Not saved' }).isHidden(), 'failure bar stayed after a successful Retry');
+  await cdp.detach();
   // Type, then reload at once: the pagehide flush keeps the last words.
   await text.evaluate((ta) => {
     ta.focus();

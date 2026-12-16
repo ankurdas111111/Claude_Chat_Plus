@@ -169,3 +169,9 @@ test('image helpers', () => {
   assert.equal(decodeDataUrl('data:image/png;base64,@@@'), null);
   assert.deepEqual(imageEmu(1000, 500, 4 * 914400), { cx: 3657600, cy: 1828800 });
 });
+
+test('consecutive plain lines stay in one paragraph with one line break each, like the Read view', () => {
+  const notes = [newNote({ id: 'p', title: 'Lines', md: 'int a = 1;\nint b = 2;\n\nnext para', now: 0 })];
+  const doc = new TextDecoder().decode(readZip(buildDocx({ notes, images: {}, now: 0 })).find((f) => f.name === 'word/document.xml').data);
+  assert.match(doc, /<w:t xml:space="preserve">int a = 1;<\/w:t><w:br\/><w:t xml:space="preserve">int b = 2;<\/w:t>/);
+});

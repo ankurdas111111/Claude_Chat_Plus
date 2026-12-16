@@ -10,7 +10,7 @@ import { buildDocx, decodeDataUrl, DOCX_MIME } from '../prep/docx.js';
 import {
   NOTES_KEY, noteImgKey, noteBodyKey, isNoteBodyKey, joinNotes, bodyKeys, notesIndex, noteWrite, newNote, newNoteId,
   listNotes, sortNotes, noteForChat, displayTitle, formatNoteDate, formatNoteTime, imageCount, externalChange,
-  createSaver, unusedImages,
+  createSaver, unusedImages, noteStats, statsLabel,
 } from '../prep/notes.js';
 import { shrinkImage } from './image-shrink.js';
 import { htmlToMarkdown, clipboardImages, isBlockText, spaced } from './paste.js';
@@ -235,6 +235,16 @@ export class NotesView {
     this.rev += 1;
     this.dirty = true;
     this.saver.change(this.snapshot());
+    clearTimeout(this.statsTimer);
+    this.statsTimer = setTimeout(() => this.paintStats(), 250);
+  }
+
+  /** '412 words · 2 min read' beside the save chip (Markdown text only, pictures not counted). */
+  paintStats() {
+    if (!this.statsEl || !this.cur) return;
+    const label = statsLabel(noteStats(this.cur.md));
+    this.statsEl.textContent = label;
+    this.statsEl.hidden = !label;
   }
 
   /** Write one note: its text and the small index (other notes' texts are not rewritten). */
@@ -273,6 +283,26 @@ export class NotesView {
 
   flush() {
     return this.saver.flush();
+  }
+
+  /** The way out of a failed save: drop the unsaved edits (back to the stored copy) so another note can open. Undo puts them back. */
+  discard() {
+    const lost = this.cur;
+    this.saver.discard();
+    const kept = this.stored ? this.notes[lost.id] : null;
+    const back = kept ? { ...kept } : newNote({ chatKey: this.curKey, title: lost.title });
+    this.cur = back;
+    this.dirty = false;
+    this.state = 'idle';
+    this.paint();
+    this.api.toast('Unsaved changes discarded.', 'warn', false, {
+      label: 'Undo',
+      run: () => {
+        if (this.cur?.id !== back.id) return; // another note is open now
+        this.touch({ title: lost.title, md: lost.md });
+        this.paint();
+      },
+    });
   }
 
   /** chrome.storage.onChanged (called by the tools panel). Returns true when the view must be redrawn. */
@@ -327,8 +357,10 @@ export class NotesView {
       onInput: () => this.touch({ title: this.titleEl.value }),
       onBlur: () => this.saver.flush(),
     });
-    this.statusEl = h('span', { class: 'meta n-status' });
-    this.failEl = h('div', { class: 'bar n-fail', hidden: true }, h('span', { class: 'err', role: 'alert' }), h('button', { type: 'button', class: 'btn small', onClick: () => this.saver.retry() }, 'Retry'));
+    this.statusEl = h('span', { class: 'status n-status', role: 'status' });
+    this.statsEl = h('span', { class: 'n-stats' }); // not a live region: counts are not announced while typing
+    this.retryBtn = h('button', { type: 'button', class: 'btn small', onClick: () => this.saver.retry() }, 'Retry');
+    this.failEl = h('div', { class: 'bar n-fail', hidden: true }, h('span', { class: 'err', role: 'alert' }), this.retryBtn, h('button', { type: 'button', class: 'btn small ghost', onClick: () => navigator.clipboard?.writeText(this.ta.value).then(() => this.api.toast('Note text copied.'), () => {}) }, 'Copy text'), h('button', { type: 'button', class: 'btn small ghost', onClick: () => this.discard() }, 'Discard changes'));
     this.bannerEl = h('div', { class: 'bar n-banner', hidden: true }, h('span', {}, 'Changed in another tab.'), h('button', { type: 'button', class: 'btn small', onClick: () => this.adopt(this.notes[this.cur.id] ?? this.cur) }, 'Load latest'), h('button', { type: 'button', class: 'btn small ghost', onClick: () => this.keepMine() }, 'Keep mine'));
     this.pickBtn = h('button', { type: 'button', class: 'btn small', 'aria-expanded': 'false', 'aria-controls': 'ccp-note-picker', onClick: () => this.setPicker(!this.pick.open, true) });
     this.writeBtn = h('button', { type: 'button', class: 'btn small', onClick: () => this.setMode('write') }, 'Write');
@@ -350,7 +382,7 @@ export class NotesView {
     this.msgRow = h('div', { class: 'bar n-fail', hidden: true }, this.msgEl, h('button', { type: 'button', class: 'btn small ghost', onClick: () => this.setMsg('') }, 'Dismiss'));
     this.footEl = h('div', { class: 'bar n-foot' });
     this.root.replaceChildren(
-      h('div', { class: 'bar n-head' }, this.titleEl, this.statusEl),
+      h('div', { class: 'bar n-head' }, this.titleEl, this.statsEl, this.statusEl),
       this.failEl,
       this.msgRow,
       this.bannerEl,
@@ -362,6 +394,7 @@ export class NotesView {
       this.footEl,
     );
     this.paintStatus();
+    this.paintStats();
     this.paintBanner();
     this.paintMode();
     this.paintStrip(true);
@@ -382,10 +415,15 @@ export class NotesView {
     if (!this.statusEl) return;
     const dead = !extensionAlive();
     const stamp = this.savedTime || (this.stored ? this.cur.updatedAt : 0);
-    this.statusEl.textContent = this.state === 'failed' || (dead && this.dirty) ? '' : this.state === 'saving' ? 'Saving…' : stamp ? `Saved ${formatNoteTime(stamp)}` : '';
+    const failed = this.state === 'failed' || (dead && this.dirty);
+    const kind = failed ? 'bad' : this.state === 'saving' ? 'run' : stamp ? 'ok' : '';
+    this.statusEl.textContent = failed ? 'Failed' : this.state === 'saving' ? 'Saving' : stamp ? 'Saved on this device' : '';
+    this.statusEl.className = `status n-status${kind ? ` ${kind}` : ''}`;
+    this.statusEl.title = !failed && stamp && this.state !== 'saving' ? `Saved ${formatNoteTime(stamp)}` : '';
+    this.statusEl.hidden = !kind;
     this.failEl.hidden = !(this.state === 'failed' || (dead && this.dirty));
     this.failEl.firstChild.textContent = dead ? 'Not saved. Reload the page to keep saving; your text is still here.' : 'Not saved: storage is full or unavailable.';
-    this.failEl.lastChild.hidden = dead;
+    this.retryBtn.hidden = dead; // a dead extension cannot save: Copy text and Discard stay
   }
 
   paintBanner() {
@@ -415,7 +453,7 @@ export class NotesView {
       // The formatted view is built only when asked for, from the same parser the .docx uses.
       this.resetIo('read');
       const md = this.cur.md.replace(MARK, '');
-      this.readEl.replaceChildren(md.trim() ? blocksNode(parseMarkdown(md), (id, alt) => this.imageNode(id, alt, 'n-img', 'read')) : h('p', { class: 'empty' }, 'Nothing written yet.'));
+      this.readEl.replaceChildren(md.trim() ? blocksNode(parseMarkdown(md), (id, alt) => this.imageNode(id, alt, 'n-img', 'read')) : h('p', { class: 'empty' }, 'Nothing written yet. Switch to Write, then paste text or a screenshot.'));
     } else this.readEl.replaceChildren();
   }
 
@@ -585,14 +623,14 @@ export class NotesView {
               h('button', { type: 'button', class: 'jump n-item', 'aria-current': n.id === this.cur?.id ? 'true' : null, onClick: () => this.choosePicked(n.id) }, h('span', { class: 'n-item-title' }, displayTitle(n)), h('span', { class: 'meta' }, `${formatNoteDate(n.updatedAt)}${imgs ? ` · ${imgs} image${imgs === 1 ? '' : 's'}` : ''}`)),
             );
           })
-        : [h('li', { class: 'empty' }, this.pick.query ? 'No notes match.' : this.pick.scope === 'chat' ? 'No note for this chat yet.' : 'No notes yet.')]),
+        : [h('li', { class: 'empty' }, this.pick.query ? 'No notes match this search. Try All notes.' : this.pick.scope === 'chat' ? 'No note for this chat yet. Press New note to start one.' : 'No notes yet. Press New note to start one.')]),
     );
   }
 
   async choosePicked(id) {
     const note = this.notes[id];
     if (!note) return;
-    if (!(await this.open({ note: { ...note }, stored: true }, conversationKey(location.pathname) ?? '', true))) return this.api.toast('Not saved yet, so this note stays open. Press Retry.', 'warn');
+    if (!(await this.open({ note: { ...note }, stored: true }, conversationKey(location.pathname) ?? '', true))) return this.api.toast('Not saved yet, so this note stays open. Press Retry, or Discard changes.', 'warn');
     this.pick.open = false;
     this.mode = 'write';
     this.paint();
@@ -601,7 +639,7 @@ export class NotesView {
 
   async newDraft() {
     const key = conversationKey(location.pathname) ?? '';
-    if (!(await this.open({ note: newNote({ chatKey: key, title: '' }), stored: false }, key, true))) return this.api.toast('Not saved yet, so this note stays open. Press Retry.', 'warn');
+    if (!(await this.open({ note: newNote({ chatKey: key, title: '' }), stored: false }, key, true))) return this.api.toast('Not saved yet, so this note stays open. Press Retry, or Discard changes.', 'warn');
     this.pick.open = false;
     this.mode = 'write';
     this.paint();
@@ -622,8 +660,8 @@ export class NotesView {
       return;
     }
     const has = this.stored || this.cur.md.trim() || this.cur.title.trim();
-    const dl = (scope, label) => h('button', { type: 'button', class: 'btn small', disabled: !!this.busy || (scope === 'one' && !has), onClick: () => this.exportDocx(scope === 'all') }, this.busy === scope ? 'Preparing…' : label);
-    this.footEl.replaceChildren(dl('one', 'Download this note .docx'), dl('all', 'Download all notes .docx'), h('span', { class: 'spacer' }), h('button', { type: 'button', class: 'btn small danger', disabled: !this.stored, onClick: () => this.setConfirm(true) }, 'Delete'));
+    const dl = (scope, label) => h('button', { type: 'button', class: `btn small ${scope === 'all' ? 'primary' : 'ghost'}`, disabled: !!this.busy || (scope === 'one' && !has), onClick: () => this.exportDocx(scope === 'all') }, this.busy === scope ? 'Preparing…' : label);
+    this.footEl.replaceChildren(dl('all', 'Download all notes .docx'), dl('one', 'Download this note .docx'), h('span', { class: 'spacer' }), h('button', { type: 'button', class: 'btn small ghost danger', disabled: !this.stored, onClick: () => this.setConfirm(true) }, 'Delete'));
   }
 
   setConfirm(on) {

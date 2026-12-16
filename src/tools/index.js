@@ -2,8 +2,8 @@
 // Started by the core (src/core/content.js) with the shared message-box helpers.
 import { conversationMarkdown, allCode, safeFileName, toMarkdown } from './markdown.js';
 import { DEFAULT_PROMPTS, PROMPTS_KEY, normalizePrompts, fillPrompt, needsInput, searchPrompts, newId } from './prompts.js';
-import { listTurns, headings, reveal, conversationId, conversationTitle, isChatPage, isDarkPage, isStreaming, download, copyText } from './page.js';
-import { applyDock } from './dock.js';
+import { listTurns, collectExchangeEls, headings, reveal, conversationId, conversationTitle, isChatPage, isDarkPage, isStreaming, download, copyText } from './page.js';
+import { applyDock, composerRect } from './dock.js';
 import { conversationPath } from './route.js';
 import { CSS } from './style.js';
 import { h, store, insertFailed, extensionAlive, focusKey, restoreFocus, rovingTabs, onTablistKey } from './dom.js';
@@ -26,6 +26,7 @@ import { BACKUP_KEYS } from '../prep/backup.js';
 import { studyNotesMarkdown, ankiCsv } from '../prep/study.js';
 import { startHelperTab, isHelperTab } from './helper-tab.js';
 import { NotesView, downloadAllNotes } from './notes-view.js';
+import { MOD } from './ux.js';
 
 const BOOKMARKS_KEY = 'ccpBookmarks';
 const MAX_BOOKMARKS = BACKUP_KEYS[BOOKMARKS_KEY].cap; // the backup merge keeps the same number
@@ -44,12 +45,27 @@ const TAB_KEYS = {
   notes: [], // the Notes view is told about storage changes itself: a redraw would drop the caret while typing
   export: [],
 };
+/** The panel's tabs in order: Alt+Shift+1..8 open them (matched on the physical key, e.code). */
+const TABS = [
+  ['plan', 'Plan'],
+  ['concepts', 'Concepts'],
+  ['interview', 'Interview'],
+  ['outline', 'Outline'],
+  ['prompts', 'Prompts'],
+  ['bookmarks', 'Saved'],
+  ['notes', 'Notes'],
+  ['export', 'Export'],
+];
+/** Other names a tab goes by: typing "docx" finds Export. Shown as Title (alias). */
+const TAB_ALIASES = { plan: 'study, drills, review', concepts: 'topics', interview: 'interview kit, mock', outline: 'search this chat', prompts: 'saved prompts', bookmarks: 'bookmarks, passages', notes: 'notebook, screenshots', export: 'docx, markdown, anki, json' };
+const tabKeys = (id) => `Alt+Shift+${TABS.findIndex(([t]) => t === id) + 1}`;
 /** <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> */
 const kbd = (...keys) => keys.flatMap((x, i) => (i ? ['+', h('kbd', {}, x)] : [h('kbd', {}, x)]));
 
 const SHORTCUTS = [
   ['Alt+Shift+P', 'find any action or saved prompt'],
   ['Alt+Shift+O', 'chat tools: plan, concepts, outline, notes, saved, export'],
+  ['Alt+Shift+1…8', 'open a tools tab: Plan, Concepts, Interview, Outline, Prompts, Saved, Notes, Export'],
   ['Alt+Shift+L', 'study plan'],
   ['Alt+Shift+W', 'open or close the code workspace'],
   ['Alt+Shift+D', 'switch between the lesson and its doubts chat'],
@@ -115,6 +131,8 @@ class Tools {
     this.prompts = DEFAULT_PROMPTS;
     this.bookmarks = [];
     this.query = '';
+    /** Titles of the last palette actions used, newest first (kept in memory only: no storage key). */
+    this.recentActions = [];
     /** @type {(v?: unknown) => void} */
     this.builtOk = () => {};
     /** @type {(e: unknown) => void} */
@@ -154,11 +172,24 @@ class Tools {
       if (!this.panel.hidden && (notesRedraw && this.tab === 'notes' ? true : (TAB_KEYS[this.tab] ?? []).some((k) => changes[k]))) this.render({ keepScroll: true });
     });
     let timer = null;
+    let first = 0;
+    let lastHide = 0;
     this.observer = new MutationObserver((records) => {
       if (!extensionAlive()) return this.retire();
       if (records.every((r) => this.host.contains(r.target) || r.target === this.host || ownInsert(r))) return;
+      // Hide Collect pairs before the browser paints them (observer callbacks run before paint); throttled for long chats.
+      const now = Date.now();
+      if (this.enabled && now - lastHide > 150 && records.some((r) => r.addedNodes.length) && isChatPage()) {
+        lastHide = now;
+        this.hideCollect();
+      }
+      // claude.ai redraws for seconds while a chat loads: run at least every 1.5 s instead of waiting for quiet.
+      first ||= now;
       clearTimeout(timer);
-      timer = setTimeout(() => this.onPageChange(), 400);
+      timer = setTimeout(() => {
+        first = 0;
+        this.onPageChange();
+      }, Math.max(0, Math.min(400, first + 1500 - now)));
     });
     // The end of an answer can be only data-is-streaming flipping to "false", with no node added.
     this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-is-streaming'] });
@@ -166,6 +197,8 @@ class Tools {
     window.addEventListener('resize', () => !this.retired && applyDock(this.host), { passive: true });
     this.intervals = [
       setInterval(() => (extensionAlive() ? this.syncShift() : this.retire()), 1000),
+      // A Collect in progress moves on (Claude finished, code loaded) without touching the page: refresh its marker.
+      setInterval(() => this.collectBusy && this.enabled && isChatPage() && this.hideCollect(), 1000),
       // The system-design round guide shows elapsed minutes: refresh it while it is on screen.
       setInterval(() => !this.panel.hidden && this.tab === 'interview' && this.interviewState.section === 'hld' && this.render({ keepScroll: true }), 30000),
     ];
@@ -198,19 +231,36 @@ class Tools {
     this.showCard(
       'Keyboard shortcuts',
       SHORTCUTS.map(([keys, what]) => [kbd(...keys.split('+')), ` ${what}`]),
+      { dialog: true },
     );
   }
 
-  showCard(title, rows) {
+  /** dialog: a labelled dialog that takes focus, keeps Tab inside and gives focus back on Esc or Got it. */
+  showCard(title, rows, { dialog = false } = {}) {
     this.host.shadowRoot.querySelector('.welcome')?.remove();
+    const opener = /** @type {HTMLElement | null} */ (this.host.shadowRoot.activeElement ?? document.activeElement);
+    const done = h('button', { type: 'button', class: 'btn small primary' }, 'Got it');
+    const heading = h('h2', { id: 'ccp-card-title' }, title);
     const card = h(
       'section',
-      { class: 'welcome', role: 'region', 'aria-label': `Claude Chat Plus: ${title}` },
-      h('h2', {}, title),
+      dialog ? { class: 'welcome', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': 'ccp-card-title' } : { class: 'welcome', role: 'region', 'aria-label': `Claude Chat Plus: ${title}` },
+      heading,
       h('ul', {}, rows.map((r) => h('li', {}, r))),
-      h('button', { type: 'button', class: 'btn small primary', onClick: () => card.remove() }, 'Got it'),
+      done,
     );
+    const dismiss = () => {
+      card.remove();
+      if (dialog && opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+    done.addEventListener('click', dismiss);
+    if (dialog) {
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), dismiss());
+        else if (e.key === 'Tab') (e.preventDefault(), done.focus()); // its one control
+      });
+    }
     this.host.shadowRoot.append(card);
+    if (dialog) done.focus();
     return card;
   }
 
@@ -229,12 +279,7 @@ class Tools {
       ['Syntax drills', '', plan('drills')],
       ['Review: mistakes and topics due', '', plan('review')],
       ['Progress', '', plan('progress')],
-      ['Concepts', '', () => this.open('concepts')],
-      ['Interview kit', '', () => this.open('interview')],
-      ['Outline: search this chat', '', () => this.open('outline')],
-      ['Saved messages and passages', '', () => this.open('bookmarks')],
-      ['Notes', '', () => this.open('notes')],
-      ['Export this chat', '', () => this.open('export')],
+      ...TABS.map(([id, label]) => [`Go to ${label}`, tabKeys(id), () => this.goTab(id), TAB_ALIASES[id]]),
       ['Bigger text', 'Alt+Shift+=', () => this.nudgeSize(1)],
       ['Smaller text', 'Alt+Shift+-', () => this.nudgeSize(-1)],
       ['Wider lines', 'Alt+Shift+]', () => this.nudgeWidth(1)],
@@ -242,7 +287,7 @@ class Tools {
       ['Keyboard shortcuts', '', () => this.showShortcuts()],
     ]
       .filter(Boolean)
-      .map(([title, keys, run]) => ({ title: String(title), keys: String(keys), run: /** @type {() => void} */ (run) }));
+      .map(([title, keys, run, alias]) => ({ title: String(title), keys: String(keys), alias: alias ? String(alias) : '', run: /** @type {() => void} */ (run) }));
   }
 
   /** Alt+Shift+= / - / W: change the reading prefs from the page (the popup shows the same values). */
@@ -287,22 +332,13 @@ class Tools {
     for (const t of ['keydown', 'keypress', 'keyup']) this.host.addEventListener(t, (e) => e.stopPropagation());
 
     this.fab = h('button', { class: 'fab', type: 'button', title: 'Chat tools: study plan, concepts, interview, outline, prompts, notes, saved, export (Alt+Shift+O; plan: Alt+Shift+L)', 'aria-label': 'Chat tools', 'aria-expanded': 'false', onClick: () => this.toggle() }, '☰');
-    this.tabButtons = [
-      ['plan', 'Plan'],
-      ['concepts', 'Concepts'],
-      ['interview', 'Interview'],
-      ['outline', 'Outline'],
-      ['prompts', 'Prompts'],
-      ['bookmarks', 'Saved'],
-      ['notes', 'Notes'],
-      ['export', 'Export'],
-    ].map(([id, label]) => h('button', { class: 'tab', type: 'button', role: 'tab', id: `ccp-tab-${id}`, 'aria-controls': 'ccp-panel', 'data-tab': id, onClick: () => this.openTab(id) }, label));
+    this.tabButtons = TABS.map(([id, label]) => h('button', { class: 'tab', type: 'button', role: 'tab', id: `ccp-tab-${id}`, title: `${label} (${tabKeys(id)})`, 'aria-keyshortcuts': tabKeys(id), 'aria-controls': 'ccp-panel', 'data-tab': id, onClick: () => this.openTab(id) }, label));
     this.body = h('div', { class: 'body', role: 'tabpanel', id: 'ccp-panel', tabindex: '-1' });
     // Toasts are shown visually and announced through two regions that stay in the page (a region that only
     // appears with its message is often not announced): polite for news, assertive for errors.
     this.toastEl = h('div', { class: 'toast', hidden: true, 'aria-hidden': 'true' });
     this.live = h('div', { class: 'sr-only', role: 'status', 'aria-live': 'polite' });
-    this.liveAlert = h('div', { class: 'sr-only', role: 'alert', 'aria-live': 'assertive' });
+    this.liveAlert = h('div', { class: 'sr-only', role: 'alert' }); // role=alert is already assertive
     this.panel = h(
       'section',
       { class: 'panel', 'aria-label': 'Chat tools', hidden: true },
@@ -320,6 +356,8 @@ class Tools {
     chrome.runtime.onMessage.addListener((msg) => {
       if (msg?.type === 'doubt:switch-key') this.doubts.switchWindow();
     });
+    this.panel.querySelector('.tabs')?.addEventListener('scroll', () => this.fadeTabs(), { passive: true });
+    window.addEventListener('resize', () => this.placePanel(), { passive: true });
     this.panel.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -340,11 +378,36 @@ class Tools {
     this.syncShift();
   }
 
+  /** The open tab stays inside the strip (it scrolls when the panel is narrow), clear of the fade at its edge. */
+  revealTab() {
+    this.tabButtons.find((b) => b.dataset.tab === this.tab)?.scrollIntoView?.({ inline: 'center', block: 'nearest' });
+    this.fadeTabs();
+  }
+
+  /** Fade the strip's right edge only while more tabs are hidden there. */
+  fadeTabs() {
+    const t = this.tabButtons[0]?.parentElement;
+    if (t) t.classList.toggle('fade', t.scrollWidth > t.clientWidth + 1 && t.scrollLeft + t.clientWidth < t.scrollWidth - 1);
+  }
+
+  /** Keep the panel above the message box and inside the window: it scrolls inside instead of covering the box. */
+  placePanel() {
+    if (this.panel.hidden) return;
+    const vh = window.innerHeight;
+    const box = composerRect();
+    const home = parseFloat(getComputedStyle(this.host).getPropertyValue('--fab-bottom')) || 62;
+    const bottom = Math.max(home + 46, box && box.top < vh ? vh - box.top + 8 : 0);
+    // Set on the host (outside the shadow root) so the panel itself carries no inline style.
+    this.host.style.setProperty('--panel-bottom', `${Math.round(bottom)}px`);
+    this.host.style.setProperty('--panel-cap', `${Math.max(240, Math.round(vh - bottom - 16))}px`);
+  }
+
   /** Step aside while the code workspace is open (its panel owns the right edge). */
   syncShift() {
     const panel = this.api.workspace?.panel;
     this.host.toggleAttribute('data-shift', !!panel && !panel.hidden);
     applyDock(this.host);
+    this.placePanel();
   }
 
   /**
@@ -378,17 +441,25 @@ class Tools {
       this.doubts.refreshRole();
     }
     this.sync();
-    if (this.enabled && isChatPage()) hideCollectTurns(listTurns(), isStreaming());
+    if (this.enabled && isChatPage()) this.hideCollect();
     if (this.enabled && isChatPage()) markDrillBlocks(isStreaming(), (text) => this.addDrillsFrom([text]));
     if (this.enabled && isChatPage()) this.learnFromPage().catch((e) => console.warn('[Claude Chat Plus] Reading the chat for learning records failed:', e));
     if (!this.panel.hidden && (this.tab === 'outline' || this.tab === 'export')) this.render({ keepScroll: true });
+  }
+
+  /** Hide ⇣ Collect pairs and show which stage the newest one is in. */
+  hideCollect() {
+    const pending = !!this.api.workspace?.project?.pendingSnapshot;
+    this.collectBusy = hideCollectTurns(listTurns(), isStreaming(), pending);
   }
 
   /** Once Claude has finished writing: read quiz grading, note lesson topics, count doubts typed in the doubts chat. */
   async learnFromPage() {
     // The code-helper chat answers questions about your code; it is not a lesson to learn from.
     if (isStreaming() || (await isHelperTab())) return;
-    const turns = listTurns();
+    // ⇣ Collect pairs hold your own code, not the lesson: never count them as topics seen, quizzes or doubts.
+    const collect = new Set(collectExchangeEls());
+    const turns = listTurns().filter((t) => !collect.has(t.el));
     const claude = turns.filter((t) => t.role === 'assistant');
     const last = claude[claude.length - 1];
     if (!last) return;
@@ -435,6 +506,7 @@ class Tools {
       BracketLeft: () => this.nudgeWidth(-1),
       BracketRight: () => this.nudgeWidth(1),
       KeyL: () => (!this.panel.hidden && this.tab === 'plan' ? this.close() : (store.set('ccpToolsTab', 'plan'), this.open('plan'))),
+      ...Object.fromEntries(TABS.map(([id], i) => [`Digit${i + 1}`, () => this.goTab(id)])),
     }[e.code];
     if (!action) return;
     e.preventDefault();
@@ -463,6 +535,13 @@ class Tools {
     this.panel.hidden = true;
     this.fab.setAttribute('aria-expanded', 'false');
     this.fab.focus();
+  }
+
+  /** Open the panel on a tab, or switch the open panel to it (Alt+Shift+1..8, palette "Go to"). */
+  goTab(id) {
+    store.set('ccpToolsTab', id);
+    if (this.panel.hidden) this.open(id);
+    else this.openTab(id);
   }
 
   openTab(id) {
@@ -527,8 +606,8 @@ class Tools {
       b.setAttribute('aria-selected', String(on));
     }
     rovingTabs(this.tabButtons[0].parentElement);
-    // On a narrow screen the strip scrolls: keep the open tab in view.
-    this.tabButtons.find((b) => b.dataset.tab === this.tab)?.scrollIntoView?.({ inline: 'center', block: 'nearest' });
+    this.revealTab();
+    this.placePanel();
     this.body.setAttribute('aria-labelledby', `ccp-tab-${this.tab}`);
     const scroll = keepScroll ? this.body.querySelector('.scroll')?.scrollTop : 0;
     // The control that had focus is found again in the rebuilt view (chips, grade buttons, stars, selects…),
@@ -542,6 +621,7 @@ class Tools {
       this.focusOnRender = false;
       // Typing code needs room: the panel widens while a drill is on screen.
       this.panel.classList.toggle('wide', this.tab === 'notes' || (this.tab === 'plan' && this.planState.section === 'drills' && !!this.planState.drill));
+      this.revealTab(); // the panel's width just changed: the strip may now overflow
     };
     const asyncView = {
       plan: () =>
@@ -1038,53 +1118,71 @@ class Tools {
     let index = 0;
     let paletteFound = [];
     const actions = pick ? [] : this.paletteActions();
-    // An action matches when every word typed starts a word of its name ("wid" → Wider lines), so a prompt
-    // search like "hint" or "mock lld" is not crowded out by actions.
+    // An action matches when every word typed starts a word of its name or alias ("wid" → Wider lines,
+    // "docx" → Go to Export), so a prompt search like "hint" or "mock lld" is not crowded out by actions.
     const matching = (q) => {
       const words = q.toLowerCase().split(/\s+/).filter(Boolean);
       return actions.filter((a) => {
-        const own = a.title.toLowerCase().split(/[^a-z0-9]+/);
+        const own = `${a.title} ${a.alias}`.toLowerCase().split(/[^a-z0-9]+/);
         return words.every((w) => own.some((o) => o.startsWith(w)));
       });
     };
+    const cap = (text) => h('kbd', { class: 'keycap' }, text);
     const input = h('input', { class: 'pal-input', type: 'text', 'aria-label': 'Search actions and prompts', autocomplete: 'off', role: 'combobox', 'aria-expanded': 'true', 'aria-autocomplete': 'list', 'aria-controls': 'ccp-pal-list' });
-    const hint = h('p', { class: 'pal-hint', id: 'ccp-pal-hint' });
+    const foot = h('footer', { class: 'pal-foot', id: 'ccp-pal-hint' });
     const list = h('ul', { class: 'pal-list', role: 'listbox', id: 'ccp-pal-list', 'aria-label': 'Actions and saved prompts' });
     input.setAttribute('aria-describedby', 'ccp-pal-hint');
+    const hint = (keys, what) => h('span', { class: 'pal-hint' }, keys.map(cap), ` ${what}`);
     const draw = () => {
       if (mode === 'input') {
         input.removeAttribute('aria-activedescendant');
         input.setAttribute('aria-label', `${chosen.title}: fill in the blank`);
         input.placeholder = `${chosen.title}: what should {{input}} be? (e.g. "Parking Lot", "graphs")`;
-        hint.textContent = 'Enter: add to message · ⌘/Ctrl+Enter: add and send · Esc: back';
+        foot.replaceChildren(hint(['Enter'], 'add to message'), hint([`${MOD}+Enter`], 'add and send'), hint(['Esc'], 'back'));
         list.replaceChildren(h('li', { class: 'pal-preview' }, fillPrompt(chosen.body, { selection, code: '…', input: input.value || '…' }).slice(0, 400)));
         return;
       }
       input.setAttribute('aria-label', 'Search actions and prompts');
       input.placeholder = 'Search actions and prompts…';
-      hint.textContent = '↑↓ choose · Enter: run the action or add the prompt · ⌘/Ctrl+Enter: add and send · Esc: close';
+      const q = input.value.trim();
+      // With nothing typed: the last actions used, then all of them, then saved prompts. Typing lists the matches.
+      const hits = matching(input.value);
+      const recent = q ? [] : this.recentActions.map((t) => hits.find((a) => a.title === t)).filter(Boolean);
+      const rest = hits.filter((a) => !recent.includes(a));
       // The cap is for saved prompts: the fixed actions must not push them off the list.
-      const found = [...matching(input.value), ...searchPrompts(this.prompts, input.value).slice(0, 40)];
+      const saved = searchPrompts(this.prompts, input.value).slice(0, 40);
+      const found = [...recent, ...rest, ...saved];
+      const heads = new Map();
+      if (!q) {
+        if (recent.length) heads.set(0, 'Recent');
+        if (rest.length) heads.set(recent.length, 'All actions');
+        if (saved.length) heads.set(recent.length + rest.length, 'Saved prompts');
+      }
       index = Math.min(index, Math.max(found.length - 1, 0));
-      list.replaceChildren(
-        ...(found.length
-          ? found.map((p, i) =>
-              h(
-                'li',
-                { class: `pal-item${p.run ? ' pal-act' : ''}${i === index ? ' sel' : ''}`, role: 'option', id: `ccp-pal-opt-${i}`, 'aria-selected': String(i === index), onMousedown: (e) => (e.preventDefault(), choose(p, e.metaKey || e.ctrlKey)) },
-                h('strong', {}, p.title),
-                p.run ? h('span', {}, p.keys ? ['Action · ', kbd(...p.keys.split('+'))] : 'Action') : h('span', {}, p.body.replace(/\s+/g, ' ').slice(0, 110)),
-              ),
-            )
-          : [h('li', { class: 'pal-empty' }, 'No action or prompt matches. Add prompts in the Prompts tab.')]),
-      );
+      const rows = [];
+      found.forEach((p, i) => {
+        if (heads.has(i)) rows.push(h('li', { class: 'pal-group', role: 'presentation' }, heads.get(i)));
+        rows.push(
+          h(
+            'li',
+            { class: `pal-item${p.run ? ' pal-act' : ''}${i === index ? ' sel' : ''}`, role: 'option', id: `ccp-pal-opt-${i}`, 'aria-selected': String(i === index), onMousedown: (e) => (e.preventDefault(), choose(p, e.metaKey || e.ctrlKey)) },
+            h('strong', {}, p.alias ? `${p.title} (${p.alias})` : p.title),
+            p.run ? h('span', {}, p.keys ? ['Action · ', kbd(...p.keys.split('+'))] : 'Action') : h('span', {}, p.body.replace(/\s+/g, ' ').slice(0, 110)),
+          ),
+        );
+      });
+      list.replaceChildren(...(found.length ? rows : [h('li', { class: 'pal-empty' }, q ? `No action or prompt matches “${q}”. Add prompts in the Prompts tab.` : 'No action or prompt matches. Add prompts in the Prompts tab.')]));
       list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
       if (found.length) input.setAttribute('aria-activedescendant', `ccp-pal-opt-${index}`);
       else input.removeAttribute('aria-activedescendant');
       paletteFound = found;
+      // The key hints, and the shortcut of the highlighted row (what the palette teaches).
+      const on = found[index];
+      foot.replaceChildren(hint(['↑', '↓'], 'move'), hint(['Enter'], on && !on.run ? 'add prompt' : 'run'), hint(['Esc'], 'close'), h('span', { class: 'pal-hint pal-short' }, on?.run && on.keys ? ['Shortcut ', ...on.keys.split('+').map(cap)] : null));
     };
     const choose = async (p, sendNow) => {
       if (p.run) {
+        this.recentActions = [p.title, ...this.recentActions.filter((t) => t !== p.title)].slice(0, 3);
         this.closePalette();
         p.run();
         return;
@@ -1128,10 +1226,10 @@ class Tools {
         } else if (paletteFound[index]) await choose(paletteFound[index], sendNow);
       }
     });
-    this.palette.replaceChildren(h('div', { class: 'palette', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Actions and saved prompts' }, input, list, hint));
+    this.palette.replaceChildren(h('div', { class: 'palette', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Actions and saved prompts' }, h('div', { class: 'pal-row' }, input, h('kbd', { class: 'keycap', 'aria-hidden': 'true' }, 'Esc')), list, foot));
     this.palette.hidden = false;
     draw();
-    requestAnimationFrame(() => input.focus());
+    input.focus();
   }
 
   closePalette() {

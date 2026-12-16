@@ -451,6 +451,58 @@ await check('workspace: compile and run the starter with input', async () => {
   assert(/exit code 0/.test(out) && /^0$/m.test(out), out.slice(0, 300));
 });
 
+await check('workspace: Run key cap, Tests empty cause and starter, elapsed seconds, Copy output, Problems badge and jump to line', async () => {
+  const chipText = () => ws.locator('.chip').first().innerText();
+  const setCode = async (code) => {
+    await ws.locator('.cm-content').first().click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText(code);
+    await page.waitForTimeout(200);
+  };
+  const runBtn = ws.locator('.code-view .toolbar .btn.primary');
+  assert((await runBtn.locator('.keycap').count()) === 1 && /Ctrl|⌘/.test((await runBtn.getAttribute('title')) ?? ''), 'Run has no key cap or key in its title');
+  // Tests tab before any test run: the cause, the starter action and the Run key.
+  await ws.locator('.btab', { hasText: 'Tests' }).click();
+  const empty = ws.locator('.bottom-body');
+  assert(/No tests yet/.test(await empty.innerText()) && (await empty.getByRole('button', { name: 'Insert test starter' }).count()) === 1 && (await empty.locator('.keycap').count()) === 1, await empty.innerText());
+  // A slow run counts seconds; the empty Tests copy never shows while it runs; the count is gone after.
+  await setCode('public class Main { public static void main(String[] a) throws Exception { Thread.sleep(2600); System.out.println("slept"); } }');
+  await runBtn.click();
+  await page.waitForFunction(() => /^Running… \d+ s/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.chip')?.textContent ?? ''), null, { timeout: 8000 });
+  await ws.locator('.btab', { hasText: 'Tests' }).click();
+  assert(!/Insert test starter|No tests yet/.test(await empty.innerText()), 'empty Tests copy shown during a run');
+  await ws.locator('.run-status').waitFor({ timeout: 30000 });
+  const after = await chipText();
+  assert(/^Ran/.test(after) && !/Running/.test(after) && (await ws.locator('.chip .elapsed').count()) === 0, `chip after the run: ${after}`);
+  // Output: Copy output.
+  const copy = ws.locator('.output').getByRole('button', { name: 'Copy output' });
+  await copy.click();
+  await page.waitForTimeout(300);
+  assert((await ws.locator('.output .run-status .btn').innerText()) === 'Copied', 'Copy output did not say Copied');
+  // Problems: a compile error shows a count badge on the tab; the row jumps to its line; a fix removes the badge.
+  await setCode('public class Main {\n    public static void main(String[] a) {\n        int x = "s";\n    }\n}');
+  await ws.getByRole('button', { name: 'Compile', exact: true }).click();
+  await page.waitForFunction(() => /Compilation failed/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.chip')?.textContent ?? ''), null, { timeout: 30000 });
+  await ws.locator('.btab', { hasText: 'Output' }).click();
+  assert((await ws.locator('.btab .count.err').innerText()) === '1', 'no error badge on the Problems tab while another tab is open');
+  // The tab row stays on one line: badge beside the label, cursor info on one row.
+  const row = await ws.locator('.bottom-tabs').evaluate((bar) => {
+    const box = (el) => el.getBoundingClientRect();
+    const p = box(bar.querySelector('.btab')), b = box(bar.querySelector('.btab .count')), o = box(bar.querySelectorAll('.btab')[1]), c = box(bar.querySelector('.cursor-info'));
+    return { badgeBeside: b.left >= p.left + 20 && b.bottom <= p.bottom, sameHeight: Math.abs(p.height - o.height) < 2, cursorOneLine: c.height < 20 };
+  });
+  assert(row.badgeBeside && row.sameHeight && row.cursorOneLine, `tab row wraps: ${JSON.stringify(row)}`);
+  await ws.locator('.bottom-tabs').screenshot({ path: path.join(shots, 'workspace-problems-header.png') });
+  await ws.locator('.btab', { hasText: 'Problems' }).click();
+  await ws.locator('.problem-loc').first().click();
+  await page.waitForTimeout(300);
+  assert(/Ln 3,/.test(await ws.locator('.cursor-info').getAttribute('title')), `cursor after the jump: ${await ws.locator('.cursor-info').getAttribute('title')}`);
+  await setCode('public class Main {\n    public static void main(String[] a) {\n        int x = 1;\n        System.out.println(x);\n    }\n}');
+  await ws.getByRole('button', { name: 'Compile', exact: true }).click();
+  await page.waitForFunction(() => /^Compiled/.test(document.querySelector('#claude-java-ide-host').shadowRoot.querySelector('.chip')?.textContent ?? ''), null, { timeout: 30000 });
+  assert((await ws.locator('.btab .count').count()) === 0, 'a badge stayed after the fix');
+});
+
 await check('editor: Format re-indents the file, toolbar fits on one row, design tabs explain themselves', async () => {
   await ws.locator('.cm-content').first().click();
   await page.keyboard.press('ControlOrMeta+a');

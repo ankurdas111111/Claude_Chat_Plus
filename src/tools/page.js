@@ -1,7 +1,7 @@
 // claude.ai page adapter for the chat tools. Every selector the tools depend on lives here.
 import { conversationKey, isConversationPath } from './route.js';
 import { PALETTES } from './look.js';
-import { mentionsSnapshotRequest } from '../prep/collect.js';
+import { mentionsSnapshotRequest, isSnapshotRequest } from '../prep/collect.js';
 
 const USER_SEL = '[data-testid="user-message"]';
 const ASSISTANT_SEL = [
@@ -45,6 +45,20 @@ export function listTurns() {
 
 /** Claude's replies, in page order. */
 export const assistantTurns = () => listTurns().filter((t) => t.role === 'assistant');
+
+/** ⇣ Collect requests and their replies (what hide-collect.js hides), found from the text, so callers need not wait for the hiding. */
+export function collectExchangeEls() {
+  const turns = listTurns();
+  const out = [];
+  turns.forEach((t, i) => {
+    // A Collect reply also gives itself away by its ```mastery rating, even when its request is not drawn yet.
+    if (t.role === 'assistant' && t.el.querySelector('code.language-mastery')) return out.push(t.el);
+    if (t.role !== 'user' || !(isSnapshotRequest(t.el.textContent) || mentionsSnapshotRequest(t.el.textContent))) return;
+    out.push(t.el);
+    if (turns[i + 1]?.role === 'assistant') out.push(turns[i + 1].el);
+  });
+  return [...new Set(out)];
+}
 
 const COMPOSER_SEL = 'div.ProseMirror[contenteditable="true"], [contenteditable="true"][role="textbox"]';
 /** Claude's message box: the page adapter's finder when it has one. @param {{ findComposer?: () => Element | null }} api */
