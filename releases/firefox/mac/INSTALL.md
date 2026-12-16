@@ -1,8 +1,8 @@
-# Claude Chat Plus 1.10.1 for Firefox on macOS
+# Claude Chat Plus 1.11.0 for Firefox on macOS
 
 ## 1. Install the add-on
 
-1. Download `claude-chat-plus-firefox-1.10.1.xpi` from this folder.
+1. Download `claude-chat-plus-firefox-1.11.0.xpi` from this folder.
 2. Drag it onto any Firefox window and click **Add**,
    or open `about:addons` → ⚙ → **Install Add-on From File…** → choose the file.
 3. Refresh your claude.ai tab.
@@ -19,4 +19,4 @@ Needs a JDK 17 or newer (`brew install openjdk@21`, or any JDK from adoptium.net
 
 Remove it again with `bash java-runner/install.sh --uninstall`.
 
-SHA-256 of `claude-chat-plus-firefox-1.10.1.xpi`: `23d203f66221851b58b21a5a4e716989cdca75a84cef8ec4a2469cbacf0d8a59`
+SHA-256 of `claude-chat-plus-firefox-1.11.0.xpi`: `3871bcc52a54f5fd3971682cea62d9a5c3f1d6500118c35de4e9b64a21c64365`

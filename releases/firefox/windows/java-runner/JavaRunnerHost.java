@@ -519,6 +519,7 @@ public class JavaRunnerHost {
                 }
                 compile.put("sanitized", sanitize);
                 res.put("compile", compile);
+                if (Boolean.TRUE.equals(compile.get("success"))) unquarantine(bin);
                 if (!Boolean.TRUE.equals(compile.get("success")) || action.equals("compile")) return res;
 
                 long timeout = timeoutOf(req);
@@ -548,6 +549,21 @@ public class JavaRunnerHost {
             } finally {
                 deleteRecursively(dir);
                 workDir = null;
+            }
+        }
+
+        /**
+         * macOS: a host started by Firefox inherits its download quarantine, so the program it just built is
+         * quarantined and Gatekeeper refuses to run it ("could not verify"). Lift the flag from that one file.
+         */
+        static void unquarantine(Path bin) {
+            if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac")) return;
+            try {
+                Process p = new ProcessBuilder("/usr/bin/xattr", "-d", "com.apple.quarantine", bin.toString()).redirectErrorStream(true).start();
+                p.getInputStream().readAllBytes();
+                p.waitFor(5, TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+                // no quarantine to lift (Chrome, a terminal) or no xattr: running reports any real problem
             }
         }
 
